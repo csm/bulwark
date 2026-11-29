@@ -3,10 +3,11 @@ use super::{ORIGIN, Waker, drive_until, evaluate};
 use anyhow::{Result, ensure};
 use servo::{
     BrowsingContextId, ConsoleLogLevel, CreateNewWebViewRequest, DocumentIdentity,
-    DocumentJavaScriptResult, DocumentLifecycle, FailedFrame, FrameFailure, JSValue,
-    JavaScriptEvaluationError, LoadStatus, Opts, PipelineId, RenderingContext, Servo, ServoBuilder,
-    ServoDelegate, ServoError, SoftwareRenderingContext, TraversalId, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate,
+    DocumentJavaScriptResult, DocumentLifecycle, FailedFrame, FrameFailure,
+    FramePath as EnginePath, FramePathStep, JSValue, JavaScriptEvaluationError, LoadStatus, Opts,
+    PipelineId, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
+    SoftwareRenderingContext, TraversalId, WebResourceLoad, WebResourceResponse, WebView,
+    WebViewBuilder, WebViewDelegate,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -1689,18 +1690,66 @@ impl ParseFailure {
     }
 }
 
-// The engine's notice of a contained frame failure. It names the view's surviving document,
-// each failed frame, and the reason. A notice is no authority, and the host keeps its scope.
+// The expected notice entry for one failed frame. `root` is the top-level document that holds
+// the frame tree, and `active` is whether it is the view's active document. `steps` lists each
+// frame from that document down to the failed frame, as (browsing context, pipeline) pairs. The
+// root is not always the active document: an inactive back or forward entry can hold the frame.
+fn frame_at(
+    root: DocumentIdentity,
+    active: bool,
+    steps: &[(BrowsingContextId, PipelineId)],
+) -> FailedFrame {
+    let last = steps.last().expect("A frame path has at least one frame");
+    FailedFrame {
+        browsing_context_id: last.0,
+        pipeline_id: last.1,
+        path: EnginePath {
+            document: Some(root),
+            active,
+            frames: steps
+                .iter()
+                .map(|&(browsing_context_id, pipeline_id)| FramePathStep {
+                    browsing_context_id,
+                    pipeline_id,
+                })
+                .collect(),
+        },
+    }
+}
+
+// The expected steps from the top-level document down to one frame in the constellation's
+// record: the ancestors' browsing contexts and current pipelines, then the frame itself.
+fn steps_to(
+    frames: &[ChildFrame],
+    target: &ChildFrame,
+    pipeline: PipelineId,
+) -> Vec<(BrowsingContextId, PipelineId)> {
+    let mut steps = vec![(target.context, pipeline)];
+    let mut parent = target.parent;
+    while let Some(context) = parent {
+        let Some(ancestor) = frames.iter().find(|frame| frame.context == context) else {
+            break;
+        };
+        steps.push((ancestor.context, ancestor.pipeline));
+        parent = ancestor.parent;
+    }
+    steps.reverse();
+    steps
+}
+
+// The engine's notice of a contained frame failure. `parent` is the view's active document when
+// the engine handled the failure, which is context only. Each failed frame carries its own path
+// from the document that holds it. A notice is no authority, and the host keeps its scope.
 fn frame_notice(
     notices: &[FrameFailure],
     parent: DocumentIdentity,
-    frame: FailedFrame,
+    frame: &FailedFrame,
     failure: ParseFailure,
 ) -> Result<()> {
     ensure!(
         notices.len() == 1
             && notices[0].document == Some(parent)
-            && notices[0].frames == [frame]
+            && notices[0].frames.as_slice() == std::slice::from_ref(frame)
             && failure.reported(&notices[0].reason),
         "Unexpected frame failure notices: {notices:?}; expected {frame:?} for {parent:?}"
     );
@@ -2181,10 +2230,7 @@ fn frame_parse_failure(
         before.1 && before.2.is_none() && !before.3,
         "Unexpected child frame state before the failure: {before:?}"
     );
-    let failed_frame = FailedFrame {
-        browsing_context_id: frame_ids(&view)?.0,
-        pipeline_id: before.0,
-    };
+    let failed_frame = frame_at(parent, true, &[(frame_ids(&view)?.0, before.0)]);
     let ticket = delegate.ticket(parent)?;
     let reply = scoped(servo, &view, deadline, parent, "'before-frame-failure'")?;
     ensure!(reply.is_ok(), "Frame parse control failed");
@@ -2282,7 +2328,7 @@ fn frame_parse_failure(
         failure.how()
     );
     // The engine notice precedes the frame's crash navigation, which waits for the parent.
-    frame_notice(&notices, parent, failed_frame, failure)?;
+    frame_notice(&notices, parent, &failed_frame, failure)?;
     // The failed frame pipeline is closed. The frame cannot navigate while the parent waits.
     ensure!(
         frame_held
@@ -2430,7 +2476,7 @@ fn frame_parse_failure(
     frame_notice(
         &delegate.frame_failures.borrow(),
         parent,
-        failed_frame,
+        &failed_frame,
         failure,
     )?;
     no_frame_notice("parent-loop popup", &parent_loop_delegate)?;
@@ -2757,10 +2803,9 @@ fn frame_pending_failure(
     );
     // The failed pipeline is the frame's pending pipeline.
     let failed_frame = match frame_ids(&view)? {
-        (browsing_context_id, Some(pipeline_id)) => FailedFrame {
-            browsing_context_id,
-            pipeline_id,
-        },
+        (browsing_context_id, Some(pipeline_id)) => {
+            frame_at(parent, true, &[(browsing_context_id, pipeline_id)])
+        }
         ids => anyhow::bail!("The frame had no pending pipeline: {ids:?}"),
     };
     let ticket = delegate.ticket(parent)?;
@@ -3067,7 +3112,7 @@ fn frame_pending_failure(
         failure.how()
     );
     // The engine notice precedes the frame's crash navigation, which waits for the parent.
-    frame_notice(&notices, parent, failed_frame, failure)?;
+    frame_notice(&notices, parent, &failed_frame, failure)?;
     // The pending pipeline is closed, and the old child is still current. The frame cannot
     // navigate while the parent waits.
     ensure!(
@@ -3212,7 +3257,7 @@ fn frame_pending_failure(
     frame_notice(
         &delegate.frame_failures.borrow(),
         parent,
-        failed_frame,
+        &failed_frame,
         failure,
     )?;
     no_frame_notice("parent-loop popup", &parent_loop_delegate)?;
@@ -3615,25 +3660,22 @@ fn frame_path_failure(
     // In the child's same-site path, the current and the pending pipeline fail together, and the
     // notice names the frame once, with either of them.
     let same_site_pending = match (path, frame_ids(&view)?) {
-        (FramePath::ChildSameSite, (browsing_context_id, Some(pipeline_id))) => Some(FailedFrame {
-            browsing_context_id,
-            pipeline_id,
-        }),
+        (FramePath::ChildSameSite, (browsing_context_id, Some(pipeline_id))) => Some(frame_at(
+            parent,
+            true,
+            &[(browsing_context_id, pipeline_id)],
+        )),
         (FramePath::ChildSameSite, ids) => {
             anyhow::bail!("The frame had no pending pipeline: {ids:?}")
         }
         _ => None,
     };
     let mut failed_frame = match (path, frame_ids(&view)?) {
-        (FramePath::Initial, (browsing_context_id, Some(pipeline_id))) => FailedFrame {
-            browsing_context_id,
-            pipeline_id,
-        },
+        (FramePath::Initial, (browsing_context_id, Some(pipeline_id))) => {
+            frame_at(parent, true, &[(browsing_context_id, pipeline_id)])
+        }
         (FramePath::Initial, ids) => anyhow::bail!("The frame had no pending pipeline: {ids:?}"),
-        (_, (browsing_context_id, _)) => FailedFrame {
-            browsing_context_id,
-            pipeline_id: before.0,
-        },
+        (_, (browsing_context_id, _)) => frame_at(parent, true, &[(browsing_context_id, before.0)]),
     };
     let ticket = delegate.ticket(parent)?;
     let reply = scoped(servo, &view, deadline, parent, "'before-frame-failure'")?;
@@ -3745,15 +3787,16 @@ fn frame_path_failure(
         failure.how()
     );
     // The engine notice precedes the frame's crash navigation, which waits for the parent.
-    let named_pending = same_site_pending.is_some_and(|pending| {
+    // Either way the path has the same structure: the active parent, then one step for the frame.
+    let named_pending = same_site_pending.as_ref().is_some_and(|pending| {
         notices
             .first()
-            .is_some_and(|notice| notice.frames == [pending])
+            .is_some_and(|notice| notice.frames == [pending.clone()])
     });
     if named_pending {
         failed_frame = same_site_pending.unwrap();
     }
-    frame_notice(&notices, parent, failed_frame, failure)?;
+    frame_notice(&notices, parent, &failed_frame, failure)?;
     ensure!(
         frame_held.as_ref().is_some_and(gone),
         "The failed frame pipeline was not closed: {frame_held:?}"
@@ -3866,7 +3909,7 @@ fn frame_path_failure(
     frame_notice(
         &delegate.frame_failures.borrow(),
         parent,
-        failed_frame,
+        &failed_frame,
         failure,
     )?;
     no_frame_notice("parent-loop popup", &parent_loop_delegate)?;
@@ -4312,10 +4355,7 @@ fn frame_group_failure(
     );
     let expected: Vec<FailedFrame> = outermost
         .iter()
-        .map(|frame| FailedFrame {
-            browsing_context_id: frame.context,
-            pipeline_id: frame.pipeline,
-        })
+        .map(|frame| frame_at(parent, true, &steps_to(&before, frame, frame.pipeline)))
         .collect();
     // This popup's `about:blank` document shares the parent's event loop.
     let (parent_loop, parent_loop_delegate, parent_loop_document) =
@@ -4641,7 +4681,8 @@ const HEALTHY_FRAME_PARENT: &str = "/frame-healthy-frame-parent";
 // host fails that event loop through the popup, because the probes that fail a frame read only
 // the active document's direct child. A popup of the outer frame's site shares the outer frame's
 // event loop, and the host holds that script thread, because the inner frame's crash navigation
-// goes to its parent frame's script thread. The notice for this layout is an observed rule.
+// goes to its parent frame's script thread. The notice's path runs through the healthy outer
+// frame, as the recorded owner decision requires.
 #[allow(clippy::too_many_arguments)]
 fn frame_in_healthy_frame_failure(
     servo: &Servo,
@@ -4698,10 +4739,15 @@ fn frame_in_healthy_frame_failure(
             && outer.event_loop != inner.event_loop,
         "The frames did not run in separate event loops: {before:?}"
     );
-    let failed_frame = FailedFrame {
-        browsing_context_id: inner.context,
-        pipeline_id: inner.pipeline,
-    };
+    // The path runs from the top-level document through the healthy outer frame.
+    let failed_frame = frame_at(
+        parent,
+        true,
+        &[
+            (outer.context, outer.pipeline),
+            (inner.context, inner.pipeline),
+        ],
+    );
     // This popup loads the outer frame's site, and the next loads the inner frame's site.
     let (outer_loop, outer_loop_delegate, _) =
         open_popup(servo, &view, &delegate, context.clone(), deadline, parent)?;
@@ -4851,7 +4897,7 @@ fn frame_in_healthy_frame_failure(
     // Observed rule: one notice names the parent's document and the failed frame inside the
     // healthy frame. The frame belongs to the outer frame's document, which the notice does not
     // name, so the owner may want another identity.
-    frame_notice(&notices, parent, failed_frame, failure)?;
+    frame_notice(&notices, parent, &failed_frame, failure)?;
     ensure!(
         gone(&frames_held) && frames_held.contains(&outer),
         "The inner frame pipeline was not closed, or the outer frame changed: {frames_held:?}"
@@ -4965,7 +5011,7 @@ fn frame_in_healthy_frame_failure(
     frame_notice(
         &delegate.frame_failures.borrow(),
         parent,
-        failed_frame,
+        &failed_frame,
         failure,
     )?;
     no_frame_notice("parent-loop popup", &parent_loop_delegate)?;
@@ -5078,7 +5124,8 @@ enum ParentEntry {
 // keeps the old document with its live frame. A popup of the frame's site shares the frame's
 // event loop, and the host fails that event loop through the popup, because the probes that
 // fail a frame read only the active document's frames. The active document is in another
-// event loop. The notice for this layout is an observed rule, not an owner decision.
+// event loop. The notice's path starts at the inactive document that holds the frame, as the
+// recorded owner decision requires.
 // The future entry layout starts at a plain page, loads the parent, and goes back, so the parent
 // is the entry that forward restores. The readiness of the document that back reactivates is an
 // observed value: the fixture records it before the failure and requires it not to change.
@@ -5174,10 +5221,9 @@ fn frame_inactive_parent_failure(
         "Unexpected child frames before the navigation: {before:?}"
     );
     let failed_loop = before[0].event_loop.clone();
-    let failed_frame = FailedFrame {
-        browsing_context_id: frame_context,
-        pipeline_id: before[0].pipeline,
-    };
+    // The frame's document is the first one. It is inactive after the navigation, so the path
+    // starts there and not at the active document.
+    let failed_frame = frame_at(first, false, &[(frame_context, before[0].pipeline)]);
     // Navigate away. Session history keeps the first document and its live frame. A future entry
     // goes back to the plain page, so the parent stays as the entry that forward restores.
     if future {
@@ -5307,9 +5353,14 @@ fn frame_inactive_parent_failure(
         "The inactive parent's frame {} revoked the active document: calls={calls}, active={active:?}, crashes={crashes:?}",
         failure.how()
     );
-    // Observed rule: one notice names the active document and the failed frame of the inactive
-    // document. The owner has not decided whether such a notice belongs to the active document.
-    frame_notice(&notices, second, failed_frame, failure)?;
+    // One notice names the active document as context. The failed frame's path starts at the
+    // inactive document that holds it, not at the active document.
+    frame_notice(&notices, second, &failed_frame, failure)?;
+    // The inactive root grants no scope: the host admits only the active document.
+    ensure!(
+        delegate.ticket(first).is_err() && delegate.active.get() == Some(second),
+        "The notice's inactive root admitted host scope"
+    );
     ensure!(
         gone(&frames_held),
         "The failed frame pipeline was not closed: {frames_held:?}"
@@ -5317,6 +5368,8 @@ fn frame_inactive_parent_failure(
     // The active document's held callbacks complete in the same document.
     drive_until(servo, deadline, || audit.calls.get() == 8)?;
     audit.check_completed(second)?;
+    // The engine still rejects the inactive root's identity that the notice named.
+    stale(scoped(servo, &view, deadline, first, "'after-notice'")?)?;
     // The child-site popup's own top-level document ran in the failed event loop.
     child_loop_audit.check()?;
     drive_until(servo, deadline, || child_loop_delegate.crashed.get())?;
@@ -5408,7 +5461,7 @@ fn frame_inactive_parent_failure(
     frame_notice(
         &delegate.frame_failures.borrow(),
         second,
-        failed_frame,
+        &failed_frame,
         failure,
     )?;
     no_frame_notice("active-loop popup", &second_loop_delegate)?;
@@ -5525,7 +5578,7 @@ fn frame_inactive_parent_failure(
         "Inactive parent recovery repeated callbacks"
     );
     Ok(format!(
-        "{}, active document kept its document, scope, and retained reply, 8 held callbacks completed, one frame notice ({:?}) that names the active document and the failed frame of the {} document, child-site popup revoked before 8 callbacks, active-loop popup kept scope, the {} document's frame got a crash page in a new event loop, {} restored the first document with a new identity and the same crash page, reload and new URL recover, survivor usable{}",
+        "{}, active document kept its document, scope, and retained reply, 8 held callbacks completed, one frame notice ({:?}) whose frame path starts at the {} document and names the failed frame, child-site popup revoked before 8 callbacks, active-loop popup kept scope, the {} document's frame got a crash page in a new event loop, {} restored the first document with a new identity and the same crash page, reload and new URL recover, survivor usable{}",
         failure.how(),
         notices[0].reason,
         if future { "future-entry" } else { "inactive" },
@@ -5608,10 +5661,7 @@ fn frame_traversal_failure(
         second.1 && second.2.is_none() && !second.3,
         "Unexpected child frame state before the first failure: {second:?}"
     );
-    let first_failed = FailedFrame {
-        browsing_context_id: frame_context,
-        pipeline_id: second.0,
-    };
+    let first_failed = frame_at(parent, true, &[(frame_context, second.0)]);
     let processes = if multiprocess {
         let host = std::process::id();
         let parent_process = view.content_process_id_for_document_scope_probe();
@@ -5709,10 +5759,7 @@ fn frame_traversal_failure(
                 .is_none(),
         "The pending traversal changed the parent or created a top-level pipeline"
     );
-    let failed_pending = FailedFrame {
-        browsing_context_id: frame_context,
-        pipeline_id: pending.unwrap(),
-    };
+    let failed_pending = frame_at(parent, true, &[(frame_context, pending.unwrap())]);
     if let Some((parent_process, _)) = processes {
         let pending_process = view.pending_frame_content_process_id_for_document_scope_probe();
         ensure!(
@@ -5799,7 +5846,7 @@ fn frame_traversal_failure(
     ensure!(
         notices.len() == 2
             && notices[1].document == Some(parent)
-            && notices[1].frames == [failed_pending]
+            && notices[1].frames == [failed_pending.clone()]
             && failure.reported(&notices[1].reason),
         "Unexpected frame failure notices: {notices:?}; expected {failed_pending:?} for {parent:?}"
     );
@@ -5900,7 +5947,7 @@ fn frame_traversal_failure(
     // The parent has exactly one notice for each failure. Nothing else receives one.
     ensure!(
         delegate.frame_failures.borrow().len() == 2
-            && delegate.frame_failures.borrow()[1].frames == [failed_pending],
+            && delegate.frame_failures.borrow()[1].frames == [failed_pending.clone()],
         "Unexpected frame failure notices after the late response: {:?}",
         delegate.frame_failures.borrow()
     );

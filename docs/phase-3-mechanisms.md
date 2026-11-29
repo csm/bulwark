@@ -249,6 +249,7 @@ A frame's crash load always fetches the error page, so a `srcdoc` frame does not
 Containment also holds for a frame's first navigation, a failed frame with a healthy pending navigation, and frame history after the failure.
 These paths need no engine change. Back inside the frame rebuilds a closed history entry, and forward restores the error page.
 A contained failure now sends one frame failure notice for the surviving view. The notice revokes nothing.
+The notice names each failed frame by a path from the document that holds the frame tree, which can be an inactive back or forward entry. The path grants no scope.
 A failed send to a frame's pipeline now stays inside that frame. Servo's send-error path had replaced the whole view.
 Crash recovery now removes an inactive `javascript:` URL history entry, so back and forward cannot render its result again.
 Other construction failures and remaining replacement paths stay open.

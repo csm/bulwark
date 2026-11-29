@@ -853,9 +853,47 @@ The view keeps its document and its scope. The notification does not revoke the 
 
 The experimental patch adds `WebViewDelegate::notify_frame_failure` and a `FrameFailure` record.
 The record holds the view's active document identity, each outermost failed frame, the failure reason, and the backtrace.
-Each failed frame is a `FailedFrame` with the frame's browsing context and the failed pipeline.
+Each failed frame is a `FailedFrame` with the frame's browsing context, the failed pipeline, and a structured path.
 The failed pipeline is the frame's current pipeline, or its pending pipeline for a failed navigation.
 The patch exports `BrowsingContextId` and `PipelineId` from the `servo` crate for this record.
+The record's `document` field is context only. It is the view's active document, and it is not the root of any path.
+
+### Frame path
+
+The owner decided on 2026-11-28 that the notice must name each failed frame by a structured path, not by the top-level document alone.
+The patch adds two plain data types to `servo-embedder-traits`, and `servo` re-exports them:
+
+- `FramePath { document: Option<DocumentIdentity>, active: bool, frames: Vec<FramePathStep> }`
+- `FramePathStep { browsing_context_id, pipeline_id }`
+
+`FailedFrame` gains a `path: FramePath` field. Its two earlier fields stay, and they equal the path's last step. `FailedFrame` is no longer `Copy`, because the path holds a vector.
+
+The path's root is the top-level document that contains the frame tree. It is the document whose session-history entry holds the frame, so it can be an inactive back or forward entry.
+The root is never inferred from the view's active document.
+`frames` lists each frame from that document down to the failed frame, outermost first.
+Each step names a frame's browsing context and the pipeline that holds the next step. The last step names the failed frame and its failed pipeline.
+A frame that is a direct child of the root document has a path of one step. A frame inside a healthy frame has two steps: the healthy frame, then the failed frame.
+The engine builds the path when it finds the failed frame, from the constellation's parent links, before any pipeline closes.
+If a parent link is missing, the path holds only the failed frame and has no root document. A live frame has no missing link, so no fixture reaches that fallback.
+
+The path is plain structured data. The product maps it into its own model, and the host must not infer a location from the top-level identity.
+It grants no scope. A browsing context or a pipeline is not a host scope, and neither is a root identity.
+
+#### Identity of an inactive root
+
+The root carries the identity that the engine last issued to the root document's pipeline, plus `active: false`.
+That is the pipeline and the incarnation that the document had when it was last active, and the host already knew that identity from its earlier lifecycle events.
+The engine keeps that identity for a pipeline until the pipeline exits.
+This choice has three consequences:
+
+- History reactivation issues a fresh incarnation. An inactive root's identity therefore never matches a later active document, and the notice cannot be read as scope for the document that back or forward restores.
+- The host's admission check accepts only the view's active document. A ticket for an inactive root fails, a reply that carries an inactive root's identity fails the allocation check, and the engine still answers a scoped evaluation for it with a stale-document error. The fixture asserts all three.
+- The notice revokes nothing, replaces nothing, and sends no lifecycle event. Existing revocation semantics do not change.
+
+The `active` flag tells the host which case it has without a lookup. It is true when the root is the view's active document when the engine built the path.
+The flag is a snapshot, and later lifecycle events govern scope.
+The root's `document` is `None` only if the engine never issued an identity to that pipeline.
+A root that is a future entry is the same as an inactive back entry: the identity is the last one that the engine issued for the parent's pipeline.
 
 The panic handler sends one notice for each surviving view and failure. The notice lists every failed frame of that view.
 It sends the notices after the failed pipelines close and before it sends any crash navigation.
@@ -878,13 +916,12 @@ Page JavaScript cannot supply these values.
 
 Every contained case now requires the notice: seven frames cases, the frame send case, and fourteen processes cases.
 Inside the barrier, the parent's script thread still waits, so its frame cannot navigate yet. The notice has already arrived.
-It names the parent's identity, the failed frame's browsing context and pipeline, and the exact reason.
+It names the parent's identity as context, the failed frame's path, and the exact reason. For a frame of the parent, the path's root is the parent and its one step is the frame's browsing context and pipeline.
 After the error page loads, the late data, and 300 milliseconds, the parent still has exactly one notice.
 The parent-loop popup, the child-site popup, and the independent view receive no notice.
 In the same-site pending cases, the parent's own document fails. Neither the parent nor the parent-loop popup receives a notice.
 The [frame group failure](#frame-group-failure) section covers a view with several failed frames in one failure, and a failed frame inside a failed frame.
-The [inactive parent](#frame-in-an-inactive-parent) section records a notice that names the active document for a failed frame of an inactive document. No owner decision covers it.
-The [frame inside a healthy frame](#frame-inside-a-healthy-frame) section records a notice that names the top-level document for a failed frame whose parent is another frame. No owner decision covers it either.
+The [inactive parent](#frame-in-an-inactive-parent), [future-entry parent](#frame-in-a-future-entry-parent), and [frame inside a healthy frame](#frame-inside-a-healthy-frame) sections record the path for a failed frame of an inactive document and for a failed frame whose parent is another frame.
 The [nested failure across event loops](#nested-failure-across-event-loops) section covers a failed frame whose inner frame runs in a healthy event loop.
 The [local evidence](#local-evidence) section describes the negative control.
 
@@ -1022,7 +1059,7 @@ A group has no failed-send fixture. The content-process id probe (`frame_content
 The [frame failure notice](#frame-failure-notice) review left one layout open: a failed frame whose parent document is no longer the view's active document.
 The view navigated away, and session history keeps the old document and its live frame.
 The failed event loop then holds no frame of the active document.
-This checkpoint adds a fixture and changes no patch behavior. It records what the constellation does and leaves one policy to the owner.
+The checkpoint that added this fixture changed no patch behavior and recorded what the constellation did. The 2026-11-28 owner decision then required the notice's path to start at the inactive document, and the patch now builds that path.
 
 The existing probes that fail a frame read only the active document's frames, so the fixture fails the frame's event loop through a popup.
 A popup loads the frame's site, so its top-level document and the frame share one event loop.
@@ -1051,13 +1088,13 @@ The patch needs no change for these outcomes.
 The panic handler already finds the frame through its pipeline, and the crash navigation reaches the inactive parent's script thread.
 The frame element of an inactive document accepts the error page as its own navigation.
 
-The notice is the observed rule that no owner decision covers.
-The view receives one frame failure notice. It names the active document's identity, and its frame is the failed frame of the inactive document.
-The named document is not the frame's parent, so the notice's contract sentence "The named document is still active" holds, while the sentence that each named frame belongs to it does not.
-A host that treats the notice as an event of the active document would attribute the failure to a page that never contained the frame.
-Whether the host should receive a notice for an inactive document, and which identity it should name, is open for the owner.
-Options are no notice, a notice with no document, or a notice that names the inactive document's own identity, which the host no longer holds as active.
-The fixture asserts the observed notice and labels it so. A policy change must change that assertion.
+The owner decided on 2026-11-28 that the engine notifies the host at once, and that the path starts at the inactive document, not at the active one.
+The view receives one frame failure notice. Its `document` field still names the active document, as context.
+The failed frame's path has the first document as its root, with `active` false and the identity that the engine last issued for that document. Its one step is the frame's browsing context and failed pipeline.
+The fixture asserts that exact path. See [identity of an inactive root](#identity-of-an-inactive-root) for the choice.
+The notice grants no scope to the inactive document. Right after the notice, the host's admission check rejects the root's identity and the active document stays the second one.
+After release, the engine still rejects a scoped evaluation for the root's identity with a stale-document error.
+Back then restores the first document with a fresh identity, which differs from the root's identity in the notice.
 
 The first negative control in the [local evidence](#local-evidence) makes the crash navigation skip frames whose parent is not the active document.
 The case then fails, so it depends on the patch's handling of the inactive parent's frame.
@@ -1177,13 +1214,11 @@ The inner frame then has a new live pipeline with crash details that begin with 
 The top-level document keeps its readiness, and the count of frames that it reads stays one. Nothing changes after 300 milliseconds, and the engine reports no error.
 Reload replaces the top-level document, and both frames load again without crash details. The inner-site popup recovers with a new URL.
 
-The notice is an observed rule that no owner decision covers.
-It names the top-level document's identity and the inner frame's browsing context and failed pipeline. The frame's own parent is the outer frame's document, which the notice does not name.
-The contract sentence that each named frame belongs to the named document holds only in the sense that the frame is in that document's tree.
-Whether the notice should name the frame's parent document, and how the host can identify a nested frame, is open for the owner.
-The fixture asserts the observed notice and labels it so. A policy change must change that assertion.
+The owner decided on 2026-11-28 that the notice names a nested frame by a path from the containing document.
+The path's root is the top-level document, which is active. It has two steps: the healthy outer frame with its browsing context and pipeline, then the failed inner frame with its browsing context and failed pipeline.
+The fixture asserts that exact path. A notice that names only the inner frame fails the case.
 
-The patch needs no change. The panic handler finds the inner frame through its pipeline, and the crash navigation reaches the outer frame's script thread.
+The panic handler finds the inner frame through its pipeline, and the crash navigation reaches the outer frame's script thread.
 The second negative control in the [local evidence](#local-evidence) restricts contained frames to direct children of the top-level document, and the case then fails with no notice.
 
 ## JavaScript URL crash page
@@ -1458,11 +1493,11 @@ Fixture markers establish test order, without authentication claims.
 | Frame healthy pending navigation failure | A loaded cross-site child unwinds while the frame's next navigation waits in a third event loop. The parent keeps its document and scope. The healthy pending pipeline closes, and an error page replaces the child. The late navigation response reaches no document. Reload and a new URL recover. |
 | Frame history after failure | A frame's second child unwinds with the first child in history. The error page replaces the second child's entry. Back rebuilds the first child in a new pipeline, forward restores the same error page, and the parent keeps its scope. Top-level back restores the parent with a fresh identity and the same error page. |
 | Frame path process exit and kill (multiprocess only) | The failed pipeline's process exits or is killed in each of the three frame paths. The same scope results, callbacks, error pages, late-data, history, and recovery checks pass. |
-| Frame failure notice | Every contained case delivers exactly one notice to the parent before the frame's crash navigation. It names the parent's identity, the failed frame's browsing context and pipeline, and the exact reason. Popups, the independent view, and a parent whose own document fails receive none. |
+| Frame failure notice | Every contained case delivers exactly one notice to the parent before the frame's crash navigation. It names the parent's identity as context, the failed frame's path, and the exact reason. For a frame of the parent, the path's root is the parent and its one step is the frame's browsing context and pipeline. Popups, the independent view, and a parent whose own document fails receive none. |
 | Frame group failure | One failure ends two sibling frames of a view, or a frame and the frame inside it, while the parent runs in another event loop. The parent keeps its document and scope, and eight held callbacks succeed. It receives one notice that names every outermost failed frame, and only those frames get error pages. A healthy sibling keeps its pipeline. |
 | Frame group process exit and kill (multiprocess only) | The failed frames' shared process exits or is killed in both layouts. The same notice, scope, callback, error page, and recovery checks pass. |
 | Frame send failure | A send to a loaded child's event loop fails in the constellation's send helper. The parent keeps its document and scope, eight held callbacks succeed, and one notice carries `Send failed (`. Only the frame gets an error page. Reload and a new URL recover. |
-| Frame in an inactive parent | A popup of the frame's site fails the frame's event loop after the view navigated away from the frame's parent. The active document keeps its scope, and eight held callbacks succeed. The inactive document's frame gets an error page, and back restores that document with a new identity and the same error page. The one notice that names the active document is an observed rule, not an owner decision. |
+| Frame in an inactive parent | A popup of the frame's site fails the frame's event loop after the view navigated away from the frame's parent. The active document keeps its scope, and eight held callbacks succeed. The inactive document's frame gets an error page, and back restores that document with a new identity and the same error page. The one notice names the active document as context, and its frame's path starts at the inactive document. |
 | Frame in an inactive parent process exit and kill (multiprocess only) | The frame's shared process exits or is killed. The same checks pass. |
 | Child-started frame navigation | A cross-site child assigns its own `location`, to a third site or within its site, and its response is withheld. The child's event loop fails. The parent keeps its document, one notice names the frame, the pending navigation closes, history gains no entry, and the error page replaces the child. |
 | Child-started frame navigation process exit and kill (multiprocess only) | The same two cases end the child's process. In the same-site case, the probe shows the pending pipeline in the failed process. |
@@ -1527,12 +1562,11 @@ The restored parent's frame shows the same error page pipeline with the same cra
 Reload loads the child again, and a new URL recovers. The popup recovers with a new URL, and the active document's popup and the independent view keep their scope.
 
 The readiness of the reactivated plain page is an observed value. History reactivation reports neither `dom-ready` nor `load-complete` again, so the fixture records the empty list before the failure and requires it not to change.
-The notice is an observed rule that no owner decision covers, as for a past-entry parent.
-It names the active document's identity and the failed frame of the future document, which does not contain the frame.
-Whether the host should receive a notice for a frame of a non-active document, and which identity it should name, stays open for the owner.
-The fixture asserts the observed notice and labels it so. A policy change must change that assertion.
+The notice's `document` field names the plain page that back reactivated, as context.
+The failed frame's path starts at the future parent, with `active` false and the identity that the engine last issued for it, as for a past-entry parent.
+The fixture asserts that exact path, and the same checks that the notice grants no scope. The root's identity differs from the one that forward later restores.
 
-The patch needs no change. The panic handler finds the frame through its pipeline whether its parent entry lies before or after the current entry, and the crash navigation reaches the future parent's script thread.
+The panic handler finds the frame through its pipeline whether its parent entry lies before or after the current entry, and the crash navigation reaches the future parent's script thread.
 The negative control in the [local evidence](#local-evidence) makes `contained_failed_frames` skip a frame whose parent appears in the history's future list.
 The case then fails with no notice, and the past-entry case still passes.
 
@@ -1581,8 +1615,9 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [whole-view crash history evidence](../experiments/phase3/document-view-crash-history-evidence-2026-11-28.json) records the current runs, source hashes, binary hashes, the negative control, and local checks.
-Its baseline is `d848856`; the runs used the working tree that followed it. The engine patch is byte-identical to that commit's.
+The [frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) records the current runs, source hashes, binary hashes, the two negative controls, and local checks.
+Its baseline is `079e3da`; the runs used the working tree that followed it. The engine patch hash changed from `0fb160a5…` to `a7e2e8fe…`.
+The [whole-view crash history evidence](../experiments/phase3/document-view-crash-history-evidence-2026-11-28.json) preserves the previous checkpoint, its negative control, and its local checks. Its baseline is `d848856`, and its patch hash is `0fb160a5…`.
 The [future-entry parent evidence](../experiments/phase3/document-future-parent-evidence-2026-11-28.json) preserves the previous checkpoint, its negative control, and its local checks. Its baseline is `ebbfabf`.
 The [nested failure evidence](../experiments/phase3/document-nested-failure-evidence-2026-11-28.json) preserves the previous checkpoint, its two negative controls, and its local checks. Its baseline is `548a587`.
 The [inactive parent evidence](../experiments/phase3/document-inactive-parent-evidence-2026-11-27.json) preserves the previous checkpoint, its four negative controls, and its local checks.
@@ -1614,6 +1649,35 @@ The [audit evidence](../experiments/phase3/document-audit-evidence-2026-11-23.js
 The [lifecycle evidence](../experiments/phase3/document-lifecycle-evidence-2026-11-23.json) preserves the sixteen-case checkpoint.
 The [earlier evidence](../experiments/phase3/document-scope-evidence-2026-11-22.json) preserves the nine-case checkpoint before lifecycle notifications.
 That earlier checkpoint retained identities across history activation. The current prototype deliberately changes that policy.
+
+All seventy-two shared cases passed in three single-process runs on macOS arm64 with software rendering.
+All one hundred twenty-one cases passed in three multiprocess runs. The case counts did not change.
+Each run has three parts in multiprocess mode and two parts in single-process mode. Each part ran in its own engine process.
+In multiprocess mode, the documents part took 35.8 to 35.9 seconds, the frames part 54.4 seconds, and the processes part 35.4 to 35.5 seconds.
+Their margins to the 80-second fixture deadline are about 44, 26, and 44 seconds. The frames part's margin was about 23 seconds at the previous checkpoint.
+In single-process mode, the documents part took 6.2 to 9.1 seconds, and the frames part took 15.8 to 15.9 seconds, within the 30-second fixture deadline.
+Both backend loss cases passed in three separate engine runs in each mode. Cleanup completed 1,509 to 1,520 milliseconds after the crash request.
+Both existing Servo controls, all 61 portable tests, formatting, and portable and probe Clippy passed locally.
+The probe command exits with status 0 and prints 18 warnings, all in copied Servo package sources, as before. The fixture crate has no warnings.
+Python syntax checks and twelve runner tests also passed.
+
+Two negative controls changed only copied engine sources in one control preparation, after the preparation script applied the final patch.
+The runner accepts them because it checks the patch file's hash, so the repository patch was never modified.
+Each control ran through the runner from its own binary hash, built from the final fixture source. Each failed in all three runs of each mode, and its documents part passed.
+- The first control roots each path at the view's active document, with `active` true, instead of the document that contains the frame tree.
+  The frames part passes fourteen cases, through `frame-in-healthy-frame-failure`, and fails at `frame-inactive-parent-failure`.
+  The notice's path root is the active document where the fixture expects the first, inactive document.
+  In multiprocess mode, the processes part passes thirty-five cases and fails at `frame-inactive-parent-process-exit` the same way.
+  The future-entry case follows in order, so the first failure hides it. Only the cases with an inactive parent detect this control.
+- The second control keeps only the failed frame's step and drops the intermediate frames.
+  The frames part passes twelve cases, through `frame-nested-cross-failure`, and fails at `frame-in-healthy-frame-failure`, where the path has one step and the fixture expects two.
+  In multiprocess mode, the processes part passes thirty-four cases and fails at `frame-in-healthy-frame-process-exit`.
+  Every case that has a direct child of the top-level document has a one-step path, so only the frame-inside-a-healthy-frame cases detect this control.
+All runs of both controls exited with status 1.
+The final runs used a fresh preparation and build in `target/phase3-framepath-v2`, after a review made the `FramePath` documentation precise and added a warning to the broken-chain fallback. Earlier runs of the previous patch (hash `2878dbc9…`) in `target/phase3-framepath-run` passed the same cases. Both negative controls were built from that earlier patch and were not rerun against the final patch. Their edits are elsewhere in `frame_path`, so their failure points are unaffected. An earlier preparation, `target/phase3-framepath-final`, was made before the fixture edits and never ran. Its build failed on the old fixture source, so it is no evidence.
+The fixture needed two compile fixes after the first development build, because `FailedFrame` is no longer `Copy`.
+
+The whole-view crash history checkpoint's results follow.
 
 All seventy-two shared cases passed in three single-process runs on macOS arm64 with software rendering.
 All one hundred twenty-one cases passed in three multiprocess runs.
@@ -1866,11 +1930,11 @@ Two more fixtures send to a really dead script thread and to a killed content pr
 The send path treats every send error to such a pipeline as a failure of its event loop for that view. A serialization error to a live event loop has no fixture, and the other send-error callers have none.
 A frame's first navigation, a failed frame with a healthy pending navigation, and frame history after a contained failure now have evidence.
 A failed frame in an inactive parent document, a navigation that the child starts, and a pending traversal inside a frame now have evidence.
-The inactive parent's notice is an observed rule that names the active document. The owner has not decided it.
-A failed frame in a parent that is a future entry now has evidence too, with the same observed notice. A child frame's navigation of the top-level document has no fixture.
+The notice for a failed frame names the frame by a path from the document that contains it, including an inactive back or forward entry, as the owner decided.
+A failed frame in a parent that is a future entry now has evidence too, with the same kind of path. A child frame's navigation of the top-level document has no fixture.
 Error-page recovery through reload, back, forward, and a new URL has evidence for top-level history.
 Back and forward inside a frame after a contained failure also have evidence. A frame's error page cannot be reloaded alone through the embedding API.
-A whole-view crash with a cross-site frame in history now has evidence too: the crash page replaces the parent's and the frame's entries, and reload loads the parent and a new live frame. The history result is an observed rule that the owner has not decided.
+A whole-view crash with a cross-site frame in history now has evidence too: the crash page replaces the parent's and the frame's entries, and reload loads the parent and a new live frame. The owner accepted that history for now, and a recursive history that keeps frame history is future work.
 Embedder interception no longer replaces crash error pages. Crash pages for `about:blank` documents remain blank. They have the origin `null` and run inserted scripts.
 Script-thread unwinds after response headers now cover a top-level document before its DOM exists and while its parser is blocked.
 Script-thread unwinds now also cover `about:blank`, a same-thread `srcdoc` child, `document.write`, `document.open()`, and `javascript:` URL construction.

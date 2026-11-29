@@ -891,7 +891,7 @@
      /// considered to be positioned at the screen's origin.
 --- a/servo-constellation/constellation.rs
 +++ b/servo-constellation/constellation.rs
-@@ -108,8 +108,9 @@
+@@ -108,8 +108,10 @@
  use embedder_traits::resources::{self, Resource};
  use embedder_traits::user_contents::{UserContentManagerId, UserContents};
  use embedder_traits::{
@@ -899,11 +899,12 @@
 -    GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome, JSValue,
 +    AnimationState, DocumentIdentity, DocumentJavaScriptResult, DocumentLifecycle,
 +    EmbedderControlId, EmbedderControlResponse, EmbedderProxy, FailedFrame, FocusSequenceNumber,
-+    FrameFailure, GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome,
++    FrameFailure, FramePath, FramePathStep, GenericEmbedderProxy, InputEvent, InputEventAndId,
++    InputEventOutcome,
      JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
      MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
      NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails, WakeLockDelegate, WakeLockType,
-@@ -190,6 +191,17 @@
+@@ -190,6 +191,19 @@
  use crate::serviceworker::ServiceWorkerUnprivilegedContent;
  use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
 
@@ -914,6 +915,8 @@
 +    /// The failed pipeline that the frame showed or was loading.
 +    pipeline_id: PipelineId,
 +    parent_pipeline_id: PipelineId,
++    /// The frame's path from the document that contains its frame tree.
++    path: FramePath,
 +    /// The crash load for the frame's error page.
 +    load_data: LoadData,
 +}
@@ -1473,7 +1476,7 @@
              self.handle_panic_in_webview(webview_id, &reason, &backtrace);
          }
 
-@@ -3050,6 +3467,317 @@
+@@ -3050,6 +3467,374 @@
              // confirmation from the event loop.
              self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
          }
@@ -1500,6 +1503,7 @@
 +                .map(|other| FailedFrame {
 +                    browsing_context_id: other.browsing_context_id,
 +                    pipeline_id: other.pipeline_id,
++                    path: other.path.clone(),
 +                })
 +                .collect();
 +            self.constellation_to_embedder_proxy
@@ -1527,6 +1531,60 @@
 +                NavigationHistoryBehavior::Replace,
 +                TargetSnapshotParams::default(),
 +            ));
++        }
++    }
++
++    /// Experimental S1 helper: the path from the top-level document that contains a frame tree
++    /// down to one frame. The root document may be an inactive back or forward entry, so it is
++    /// not the view's active document. Its identity is the last one that the engine issued
++    /// for its pipeline. History reactivation issues a fresh incarnation, so an inactive
++    /// root's identity never matches a later active document. The path grants no scope.
++    fn frame_path(
++        &self,
++        webview_id: WebViewId,
++        browsing_context_id: BrowsingContextId,
++        pipeline_id: PipelineId,
++    ) -> FramePath {
++        let top = BrowsingContextId::from(webview_id);
++        let mut frames = vec![FramePathStep {
++            browsing_context_id,
++            pipeline_id,
++        }];
++        let mut parent = self
++            .browsing_contexts
++            .get(&browsing_context_id)
++            .and_then(|context| context.parent_pipeline_id);
++        while let Some(parent_pipeline_id) = parent {
++            let Some(pipeline) = self.pipelines.get(&parent_pipeline_id) else {
++                break;
++            };
++            if pipeline.browsing_context_id == top {
++                return FramePath {
++                    document: self.document_identities.get(&parent_pipeline_id).copied(),
++                    active: self
++                        .browsing_contexts
++                        .get(&top)
++                        .is_some_and(|context| context.pipeline_id == parent_pipeline_id),
++                    frames: frames.into_iter().rev().collect(),
++                };
++            }
++            frames.push(FramePathStep {
++                browsing_context_id: pipeline.browsing_context_id,
++                pipeline_id: parent_pipeline_id,
++            });
++            parent = self
++                .browsing_contexts
++                .get(&pipeline.browsing_context_id)
++                .and_then(|context| context.parent_pipeline_id);
++        }
++        // The chain is broken, so the frame is the only step that the engine can name.
++        warn!(
++            "{browsing_context_id}: Frame path has no root, the parent chain of {pipeline_id} is broken"
++        );
++        FramePath {
++            document: None,
++            active: false,
++            frames: frames.into_iter().rev().collect(),
 +        }
 +    }
 +
@@ -1601,11 +1659,13 @@
 +            let Some(old_load_data) = self.refresh_load_data(*pipeline_id) else {
 +                continue;
 +            };
++            let path = self.frame_path(pipeline.webview_id, context.id, *pipeline_id);
 +            frames.push(ContainedFrame {
 +                webview_id: pipeline.webview_id,
 +                browsing_context_id: context.id,
 +                pipeline_id: *pipeline_id,
 +                parent_pipeline_id,
++                path,
 +                load_data: LoadData {
 +                    crash: Some(
 +                        backtrace
@@ -2247,7 +2307,7 @@
      /// Sends the generated image key to the image cache associated with this pipeline.
 --- a/servo-embedder-traits/lib.rs
 +++ b/servo-embedder-traits/lib.rs
-@@ -1033,6 +1033,71 @@
+@@ -1033,6 +1033,104 @@
  #[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
  pub struct JavaScriptEvaluationId(pub usize);
 
@@ -2300,7 +2360,9 @@
 +/// the view's own document. The engine sends one notice per surviving view and failure.
 +#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 +pub struct FrameFailure {
-+    /// The view's active top-level document when the engine handled the failure.
++    /// The view's active top-level document when the engine handled the failure. It is context
++    /// only. A failed frame can belong to an inactive document, so the host locates each frame
++    /// by its own path and never assumes that a path starts at this document.
 +    pub document: Option<DocumentIdentity>,
 +    /// Each outermost failed frame. Each one then navigates to an error page.
 +    pub frames: Vec<FailedFrame>,
@@ -2310,8 +2372,39 @@
 +}
 +
 +/// A child frame and the failed pipeline that it showed or was loading.
-+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
++#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 +pub struct FailedFrame {
++    pub browsing_context_id: servo_base::id::BrowsingContextId,
++    pub pipeline_id: PipelineId,
++    /// Where the frame is, from the document that contains the frame tree. The last step names
++    /// the same frame and pipeline as the two fields above.
++    pub path: FramePath,
++}
++
++/// Experimental S1 location of a frame: the top-level document that contains the frame tree,
++/// then each frame from that document down to the frame. It is plain data for the host to map
++/// into its own model. It grants no scope, and it never revokes or replaces anything.
++#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
++pub struct FramePath {
++    /// The top-level document that holds the frame tree. It is the active document, or an
++    /// inactive document that session history keeps for a back or forward entry. For an
++    /// inactive document, it is the last identity that the engine issued for that pipeline.
++    /// Reactivation issues a fresh incarnation, so it never matches a later active document.
++    /// It is `None` in two cases. The engine never issued an identity to the root pipeline, or
++    /// the parent chain could not be followed to the top-level pipeline. In the second case
++    /// there is no root, and `frames` holds only the failed frame.
++    pub document: Option<DocumentIdentity>,
++    /// Whether the root was the view's active document when the engine built the path.
++    /// It is false when there is no root.
++    pub active: bool,
++    /// The frames below the root, outermost first. Each names a browsing context and the
++    /// pipeline that contains the next step. The last step names the failed frame itself.
++    pub frames: Vec<FramePathStep>,
++}
++
++/// One frame of a [`FramePath`].
++#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
++pub struct FramePathStep {
 +    pub browsing_context_id: servo_base::id::BrowsingContextId,
 +    pub pipeline_id: PipelineId,
 +}
