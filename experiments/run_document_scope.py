@@ -74,6 +74,7 @@ PROCESS_CASES = {
     "frame-child-navigation-process-exit", "frame-child-navigation-process-kill",
     "frame-child-same-site-navigation-process-exit",
     "frame-child-same-site-navigation-process-kill",
+    "frame-parent-loop-pending-process-exit", "frame-parent-loop-pending-process-kill",
     "frame-traversal-process-exit", "frame-traversal-process-kill",
     "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
 }

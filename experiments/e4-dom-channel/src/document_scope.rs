@@ -9390,7 +9390,8 @@ fn process_cases(
         }
     }
     // A child exits or is killed while its frame's parent is inactive, while its own navigation
-    // is pending, or while a history traversal inside the frame is pending.
+    // is pending (alone, or in the top-level document's event loop), or while a history
+    // traversal inside the frame is pending.
     for (mode, kind) in [
         (ParseFailure::ProcessExit, "exit"),
         (ParseFailure::ProcessKill, "kill"),
@@ -9431,6 +9432,7 @@ fn process_cases(
         for (path, name) in [
             (FramePath::ChildNavigation, "frame-child-navigation"),
             (FramePath::ChildSameSite, "frame-child-same-site-navigation"),
+            (FramePath::ParentLoopPending, "frame-parent-loop-pending"),
         ] {
             let detail = frame_path_failure(
                 servo,
@@ -9485,7 +9487,7 @@ fn process_cases(
 const DOCUMENT_CASES: usize = 52;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 12;
-const PROCESS_CASES: usize = 49;
+const PROCESS_CASES: usize = 51;
 
 enum ScopePart {
     Frames,

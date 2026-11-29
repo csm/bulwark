@@ -184,9 +184,9 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         self.assertEqual(len(runner.DOCUMENT_CASES), 52)
         self.assertEqual(len(runner.FRAME_CASES), 10)
         self.assertEqual(len(runner.FRAME_PATH_CASES), 12)
-        self.assertEqual(len(runner.PROCESS_CASES), 49)
+        self.assertEqual(len(runner.PROCESS_CASES), 51)
         self.assertEqual(len(runner.SHARED_CASES), 74)
-        self.assertEqual(len(runner.MULTIPROCESS_CASES), 123)
+        self.assertEqual(len(runner.MULTIPROCESS_CASES), 125)
 
     def test_timeout_stops_content_processes(self):
         with tempfile.TemporaryDirectory() as directory:
