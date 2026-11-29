@@ -5062,12 +5062,26 @@ fn frame_in_healthy_frame_failure(
 const INACTIVE_PARENT: &str = "/frame-inactive-parent";
 const INACTIVE_NEXT: &str = "/frame-inactive-next";
 const INACTIVE_CHILD: &str = "/frame-inactive-child";
+const FUTURE_FIRST: &str = "/frame-future-first";
+const FUTURE_PARENT: &str = "/frame-future-parent";
+
+// Which history entry holds the failed frame's parent document.
+#[derive(Clone, Copy, PartialEq)]
+enum ParentEntry {
+    // The view navigated forward, so the parent is an earlier entry.
+    Past,
+    // The view went back, so the parent is a later entry that forward restores.
+    Future,
+}
 
 // A frame of a document that is no longer active. The view navigated away, and session history
 // keeps the old document with its live frame. A popup of the frame's site shares the frame's
 // event loop, and the host fails that event loop through the popup, because the probes that
 // fail a frame read only the active document's frames. The active document is in another
 // event loop. The notice for this layout is an observed rule, not an owner decision.
+// The future entry layout starts at a plain page, loads the parent, and goes back, so the parent
+// is the entry that forward restores. The readiness of the document that back reactivates is an
+// observed value: the fixture records it before the failure and requires it not to change.
 #[allow(clippy::too_many_arguments)]
 fn frame_inactive_parent_failure(
     servo: &Servo,
@@ -5076,25 +5090,54 @@ fn frame_inactive_parent_failure(
     engine_errors: &BackendErrors,
     multiprocess: bool,
     survivor: (&WebView, DocumentIdentity),
+    entry: ParentEntry,
     failure: ParseFailure,
 ) -> Result<String> {
     ensure!(!failure.is_send(), "Only frame paths cover a failed send");
     let reason = failure.reason();
+    let future = entry == ParentEntry::Future;
+    let parent_path = if future {
+        FUTURE_PARENT
+    } else {
+        INACTIVE_PARENT
+    };
     let delegate = Rc::new(Delegate::default());
     *delegate.frame_markup.borrow_mut() = Some((
-        INACTIVE_PARENT.into(),
+        parent_path.into(),
         format!(
             "{FRAME_LISTENER}<iframe {FRAME_LOADS} src='{FRAME_ORIGIN}{INACTIVE_CHILD}'></iframe>"
         ),
     ));
     let view = WebViewBuilder::new(servo, context.clone())
-        .url(url::Url::parse(&format!("{ORIGIN}{INACTIVE_PARENT}"))?)
+        .url(url::Url::parse(&format!(
+            "{ORIGIN}{}",
+            if future {
+                FUTURE_FIRST
+            } else {
+                INACTIVE_PARENT
+            }
+        ))?)
         .delegate(delegate.clone())
         .build();
     drive_until(servo, deadline, || delegate.active.get().is_some())?;
-    wait_marker(servo, &view, deadline, INACTIVE_PARENT)?;
+    // A future entry's parent loads after a plain first page, which stays the earlier entry.
+    let plain = if future {
+        wait_marker(servo, &view, deadline, FUTURE_FIRST)?;
+        let plain = identity(servo, &view, deadline)?;
+        load(servo, &view, deadline, FUTURE_PARENT)?;
+        Some(plain)
+    } else {
+        None
+    };
+    wait_marker(servo, &view, deadline, parent_path)?;
     let first = identity(servo, &view, deadline)?;
-    let loaded = format!("{INACTIVE_CHILD}|1|1|SecurityError");
+    ensure!(
+        plain.is_none_or(|plain| plain != first),
+        "Loading the parent kept the first page's scope"
+    );
+    // The parent's history length counts the plain page before it.
+    let before_length = if future { 2 } else { 1 };
+    let loaded = format!("{INACTIVE_CHILD}|1|{before_length}|SecurityError");
     wait_text(servo, &view, deadline, first, FRAME_VIEW, &loaded)?;
     drive_until(servo, deadline, || {
         readiness(&delegate, first).contains(&"load-complete")
@@ -5135,14 +5178,26 @@ fn frame_inactive_parent_failure(
         browsing_context_id: frame_context,
         pipeline_id: before[0].pipeline,
     };
-    // Navigate away. Session history keeps the first document and its live frame.
-    load(servo, &view, deadline, INACTIVE_NEXT)?;
+    // Navigate away. Session history keeps the first document and its live frame. A future entry
+    // goes back to the plain page, so the parent stays as the entry that forward restores.
+    if future {
+        let traversal = view.go_back(1);
+        drive_until(servo, deadline, || {
+            delegate.traversals.borrow().contains(&traversal)
+        })?;
+        wait_marker(servo, &view, deadline, FUTURE_FIRST)?;
+    } else {
+        load(servo, &view, deadline, INACTIVE_NEXT)?;
+    }
     let second = identity(servo, &view, deadline)?;
     ensure!(
-        second != first,
-        "The navigation kept the first document's scope"
+        second != first && plain != Some(second),
+        "The navigation kept an earlier document's scope"
     );
     stale(scoped(servo, &view, deadline, first, "'obsolete'")?)?;
+    if let Some(plain) = plain {
+        stale(scoped(servo, &view, deadline, plain, "'obsolete'")?)?;
+    }
     ensure!(
         same_frames(&child_frames(&view), &before)
             && view.frame_state_for_document_scope_probe().is_none(),
@@ -5176,6 +5231,17 @@ fn frame_inactive_parent_failure(
         "'child-loop-retained'",
     )?;
     ensure!(child_loop_reply.is_ok(), "Child-loop popup control failed");
+    // Observed: history reactivation reports no new dom-ready or load-complete, so the
+    // plain page that back reactivated has an empty readiness. A change fails the case.
+    let second_readiness = readiness(&delegate, second);
+    ensure!(
+        if future {
+            second_readiness.is_empty()
+        } else {
+            second_readiness == ["dom-ready", "load-complete"]
+        },
+        "Unexpected readiness of the active document: {second_readiness:?}"
+    );
     let gone = |frames: &[ChildFrame]| {
         frames.iter().any(|frame| {
             frame.context == frame_context && frame.pipeline == before[0].pipeline && !frame.live
@@ -5309,7 +5375,7 @@ fn frame_inactive_parent_failure(
         );
     }
     ensure!(
-        readiness(&delegate, second) == ["dom-ready", "load-complete"]
+        readiness(&delegate, second) == second_readiness
             && delegate.active.get() == Some(second)
             && delegate.generation.get() == ticket.generation
             && !delegate.crashed.get()
@@ -5347,17 +5413,21 @@ fn frame_inactive_parent_failure(
     )?;
     no_frame_notice("active-loop popup", &second_loop_delegate)?;
     no_frame_notice("child-site popup", &child_loop_delegate)?;
-    // Back restores the first document with a new identity. Its frame shows the same error
-    // page, and no dead pipeline returns.
-    let traversal = view.go_back(1);
+    // Back, or forward for a future entry, restores the first document with a new identity.
+    // Its frame shows the same error page, and no dead pipeline returns.
+    let traversal = if future {
+        view.go_forward(1)
+    } else {
+        view.go_back(1)
+    };
     drive_until(servo, deadline, || {
         delegate.traversals.borrow().contains(&traversal)
     })?;
-    wait_marker(servo, &view, deadline, INACTIVE_PARENT)?;
+    wait_marker(servo, &view, deadline, parent_path)?;
     let restored = identity(servo, &view, deadline)?;
     ensure!(
-        restored != first && restored != second,
-        "Back to the inactive parent kept an old scope"
+        restored != first && restored != second && plain != Some(restored),
+        "Traversal to the inactive parent kept an old scope"
     );
     stale(scoped(servo, &view, deadline, first, "'obsolete'")?)?;
     stale(scoped(servo, &view, deadline, second, "'obsolete'")?)?;
@@ -5374,14 +5444,14 @@ fn frame_inactive_parent_failure(
     )?;
     ensure!(
         delegate.crash_reasons.borrow().is_empty() && delegate.frame_failures.borrow().len() == 1,
-        "Back changed the failure notifications"
+        "The traversal changed the failure notifications"
     );
     // Reload loads the child again. A new URL recovers.
     view.reload();
     drive_until(servo, deadline, || {
         delegate.active.get().is_some_and(|id| id != restored)
     })?;
-    wait_marker(servo, &view, deadline, INACTIVE_PARENT)?;
+    wait_marker(servo, &view, deadline, parent_path)?;
     let reloaded = identity(servo, &view, deadline)?;
     ensure!(
         reloaded != restored,
@@ -5455,9 +5525,17 @@ fn frame_inactive_parent_failure(
         "Inactive parent recovery repeated callbacks"
     );
     Ok(format!(
-        "{}, active document kept its document, scope, and retained reply, 8 held callbacks completed, one frame notice ({:?}) that names the active document and the failed frame of the inactive document, child-site popup revoked before 8 callbacks, active-loop popup kept scope, the inactive document's frame got a crash page in a new event loop, back restored the first document with a new identity and the same crash page, reload and new URL recover, survivor usable",
+        "{}, active document kept its document, scope, and retained reply, 8 held callbacks completed, one frame notice ({:?}) that names the active document and the failed frame of the {} document, child-site popup revoked before 8 callbacks, active-loop popup kept scope, the {} document's frame got a crash page in a new event loop, {} restored the first document with a new identity and the same crash page, reload and new URL recover, survivor usable{}",
         failure.how(),
         notices[0].reason,
+        if future { "future-entry" } else { "inactive" },
+        if future { "future-entry" } else { "inactive" },
+        if future { "forward" } else { "back" },
+        if future {
+            format!(", the document that back reactivated reported {second_readiness:?}")
+        } else {
+            String::new()
+        },
     ))
 }
 
@@ -8234,9 +8312,22 @@ fn frame_cases(
         engine_errors,
         multiprocess,
         (failure, recovered),
+        ParentEntry::Past,
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-inactive-parent-failure: PASS ({detail})");
+    // The failed frame's parent is a future history entry, which forward restores.
+    let detail = frame_inactive_parent_failure(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+        ParentEntry::Future,
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 frame-future-parent-failure: PASS ({detail})");
     for (path, name) in [
         (FramePath::ChildNavigation, "frame-child-navigation-failure"),
         (
@@ -8843,9 +8934,21 @@ fn process_cases(
             engine_errors,
             multiprocess,
             (failure, recovered),
+            ParentEntry::Past,
             mode,
         )?;
         println!("S1 frame-inactive-parent-process-{kind}: PASS ({detail})");
+        let detail = frame_inactive_parent_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            ParentEntry::Future,
+            mode,
+        )?;
+        println!("S1 frame-future-parent-process-{kind}: PASS ({detail})");
         for (path, name) in [
             (FramePath::ChildNavigation, "frame-child-navigation"),
             (FramePath::ChildSameSite, "frame-child-same-site-navigation"),
@@ -8891,8 +8994,8 @@ fn process_cases(
 
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 52;
-const FRAME_CASES: usize = 18;
-const PROCESS_CASES: usize = 45;
+const FRAME_CASES: usize = 19;
+const PROCESS_CASES: usize = 47;
 
 // Each part runs in its own engine process, so each part has its own deadline.
 pub(super) fn run(multiprocess: bool, part: Option<&str>) -> Result<()> {

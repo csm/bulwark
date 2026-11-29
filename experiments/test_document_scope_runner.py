@@ -179,10 +179,10 @@ class DocumentScopeRunnerTests(unittest.TestCase):
     def test_documented_case_counts(self):
         # The scope guide and handoff state these counts. Keep them in step with the markers.
         self.assertEqual(len(runner.DOCUMENT_CASES), 52)
-        self.assertEqual(len(runner.FRAME_CASES), 18)
-        self.assertEqual(len(runner.PROCESS_CASES), 45)
-        self.assertEqual(len(runner.SHARED_CASES), 70)
-        self.assertEqual(len(runner.MULTIPROCESS_CASES), 115)
+        self.assertEqual(len(runner.FRAME_CASES), 19)
+        self.assertEqual(len(runner.PROCESS_CASES), 47)
+        self.assertEqual(len(runner.SHARED_CASES), 71)
+        self.assertEqual(len(runner.MULTIPROCESS_CASES), 118)
 
     def test_timeout_stops_content_processes(self):
         with tempfile.TemporaryDirectory() as directory:

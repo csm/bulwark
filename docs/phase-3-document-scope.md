@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All seventy shared cases also run in multiprocess mode, including queued cancellation, active interruption, construction failures, and history recovery.
+All seventy-one shared cases also run in multiprocess mode, including queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -330,7 +330,8 @@ The [frame path audit](#frame-path-audit) adds six cases.
 The [frame group failure](#frame-group-failure) cases add four more.
 The [dead event loop](#frame-send-to-a-dead-event-loop) cases add one in each part.
 The [inactive parent](#frame-in-an-inactive-parent), [child-started navigation](#navigation-that-a-frame-starts), and [pending traversal](#pending-traversal-inside-a-frame) cases add four shared cases and eight multiprocess cases, for one hundred nine cases in total with the shared cases of that checkpoint.
-The [nested failure across event loops](#nested-failure-across-event-loops) and [frame inside a healthy frame](#frame-inside-a-healthy-frame) cases add two shared cases and four multiprocess cases, for one hundred fifteen cases in total with the current shared cases.
+The [nested failure across event loops](#nested-failure-across-event-loops) and [frame inside a healthy frame](#frame-inside-a-healthy-frame) cases add two shared cases and four multiprocess cases, for one hundred fifteen cases in total with the shared cases of that checkpoint.
+The [future-entry parent](#frame-in-a-future-entry-parent) cases add one shared case and two multiprocess cases, for one hundred eighteen cases in total with the current shared cases.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -1489,21 +1490,56 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 The scope cases run in three parts. Each part runs in its own engine process with its own deadline.
-The documents part has fifty-two cases, and the frames part has eighteen cases. Both parts run in each mode.
-The processes part has forty-five cases. It runs only in multiprocess mode.
+The documents part has fifty-two cases, and the frames part has nineteen cases. Both parts run in each mode.
+The processes part has forty-seven cases. It runs only in multiprocess mode.
 The frames and processes parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover seventy cases in single-process mode or one hundred fifteen cases in multiprocess mode, each case once.
+Each repeat must cover seventy-one cases in single-process mode or one hundred eighteen cases in multiprocess mode, each case once.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
 The injected crash calls the existing constellation panic handler through an experimental probe method.
 The separate script-thread fixture terminates the receiving thread through a Rust unwind. Neither fixture proves process-failure detection.
 
+## Frame in a future-entry parent
+
+The [inactive parent](#frame-in-an-inactive-parent) fixture leaves its parent as an earlier history entry, because the view navigated forward.
+This layout makes the parent a later entry: the view loads a plain page, loads the parent with one cross-site frame, and goes back to the plain page.
+Session history then keeps the parent as the entry that forward restores, with its live frame.
+This checkpoint adds a fixture and changes no patch behavior. It records what the constellation does and leaves the notice policy to the owner.
+
+The fixture is the inactive parent function with a `ParentEntry` argument, so both layouts share their checks. Only the parts that differ are listed here.
+The frame probes read only the active document's frames, so the fixture fails the frame's event loop through a popup of the frame's site, as the inactive parent fixture does.
+The popup's own top-level document shares the frame's event loop. In multiprocess mode the fixture asserts that the popup and the frame run in one content process that differs from the parent's, the host's, and the independent view's.
+In single-process mode no probe reads the popup's event loop, so the closed frame pipeline is the evidence that the failure reached it.
+Before the failure, the child frames probe shows the future parent's frame live with no crash details, and the active document has no child frame.
+The parent's history length is 2 before the failure, because it counts the plain page, where the past layout reports 1.
+
+`frame-future-parent-failure` runs in the frames part, and `frame-future-parent-process-exit` and `frame-future-parent-process-kill` run in the processes part.
+Inside the barrier, the active document, which is the plain page that back reactivated, has no revocation, crash notification, or terminal callback, and exactly one frame notice.
+The future document's frame pipeline is closed.
+After release, the active document's eight callbacks succeed in the same document, and its retained reply passes the host allocation check.
+The frame has a new live pipeline with crash details that begin with the reason, in another event loop.
+The active document's readiness, scope, and pending table do not change after 300 milliseconds, and the engine reports no error.
+Forward restores the parent with a fresh identity. The engine rejects the parent's and the plain page's earlier identities.
+The restored parent's frame shows the same error page pipeline with the same crash details. No dead pipeline returns, and no second failure or notice follows.
+Reload loads the child again, and a new URL recovers. The popup recovers with a new URL, and the active document's popup and the independent view keep their scope.
+
+The readiness of the reactivated plain page is an observed value. History reactivation reports neither `dom-ready` nor `load-complete` again, so the fixture records the empty list before the failure and requires it not to change.
+The notice is an observed rule that no owner decision covers, as for a past-entry parent.
+It names the active document's identity and the failed frame of the future document, which does not contain the frame.
+Whether the host should receive a notice for a frame of a non-active document, and which identity it should name, stays open for the owner.
+The fixture asserts the observed notice and labels it so. A policy change must change that assertion.
+
+The patch needs no change. The panic handler finds the frame through its pipeline whether its parent entry lies before or after the current entry, and the crash navigation reaches the future parent's script thread.
+The negative control in the [local evidence](#local-evidence) makes `contained_failed_frames` skip a frame whose parent appears in the history's future list.
+The case then fails with no notice, and the past-entry case still passes.
+
 ## Local evidence
 
-The [nested failure evidence](../experiments/phase3/document-nested-failure-evidence-2026-11-28.json) records the current runs, source hashes, binary hashes, negative controls, and local checks.
-Its baseline is `548a587`; the runs used the working tree that followed it. The engine patch is byte-identical to that commit's.
+The [future-entry parent evidence](../experiments/phase3/document-future-parent-evidence-2026-11-28.json) records the current runs, source hashes, binary hashes, the negative control, and local checks.
+Its baseline is `ebbfabf`; the runs used the working tree that followed it. The engine patch is byte-identical to that commit's.
+The [nested failure evidence](../experiments/phase3/document-nested-failure-evidence-2026-11-28.json) preserves the previous checkpoint, its two negative controls, and its local checks. Its baseline is `548a587`.
 The [inactive parent evidence](../experiments/phase3/document-inactive-parent-evidence-2026-11-27.json) preserves the previous checkpoint, its four negative controls, and its local checks.
 The [dead event loop evidence](../experiments/phase3/document-dead-send-evidence-2026-11-27.json) preserves the previous checkpoint, its negative controls, and its local checks.
 The [frame group evidence](../experiments/phase3/document-frame-groups-evidence-2026-11-27.json) preserves the previous checkpoint and its two negative controls.
@@ -1533,6 +1569,32 @@ The [audit evidence](../experiments/phase3/document-audit-evidence-2026-11-23.js
 The [lifecycle evidence](../experiments/phase3/document-lifecycle-evidence-2026-11-23.json) preserves the sixteen-case checkpoint.
 The [earlier evidence](../experiments/phase3/document-scope-evidence-2026-11-22.json) preserves the nine-case checkpoint before lifecycle notifications.
 That earlier checkpoint retained identities across history activation. The current prototype deliberately changes that policy.
+
+All seventy-one shared cases passed in three single-process runs on macOS arm64 with software rendering.
+All one hundred eighteen cases passed in three multiprocess runs.
+Each run has three parts in multiprocess mode and two parts in single-process mode. Each part ran in its own engine process.
+In multiprocess mode, the documents part took 37.7 to 37.8 seconds, the frames part 53.6 to 53.7 seconds, and the processes part 32.8 to 32.9 seconds.
+Their margins to the 80-second fixture deadline are about 42, 26, and 47 seconds.
+In single-process mode, the documents part took 6.3 to 8.7 seconds, and the frames part took 14.9 seconds, within the 30-second fixture deadline.
+The runner times each part's whole process. The new cases added about 3 seconds to the multiprocess frames part and about 2 seconds to the processes part.
+This checkpoint keeps all fixture and runner deadlines.
+Both backend loss cases passed in three separate engine runs in each mode. Cleanup completed 1,485 to 1,511 milliseconds after the crash request.
+Both existing Servo controls, all 61 portable tests, formatting, and portable and probe Clippy passed locally.
+The probe command exits with status 0 and prints the same 18 warnings as the previous checkpoint, all in copied Servo package sources, because the patch is byte-identical.
+The fixture crate has no warnings.
+Python syntax checks and twelve runner tests also passed. The runner test pins each part's documented case count and the totals.
+
+One negative control changed only a copied engine source in a separate control preparation, after the preparation script applied the unchanged final patch.
+The runner accepts it because it checks the patch file's hash, so the repository patch and fixture were never modified.
+The control ran through the runner from its own binary hash. Its binary was built from the fixture source before a final change that makes the future path assert the observed empty readiness. It was not rerun, because its failure precedes that assertion. It failed in all three runs of each mode, and its documents part passed.
+- The control makes `contained_failed_frames` skip a frame whose parent pipeline appears in a diff of the view's history future list.
+  The frames part passes fifteen cases, including `frame-inactive-parent-failure` and `frame-in-healthy-frame-failure`, and fails at `frame-future-parent-failure` with `Unexpected frame failure notices: []`.
+  In multiprocess mode, the processes part passes thirty-six cases, including `frame-inactive-parent-process-exit`, and fails at `frame-future-parent-process-exit` the same way.
+  The past-entry case still passes, so only the new case detects this change.
+One single-process frames run of the control exited with signal 11 during teardown, after it printed its error. The other runs exited with status 1.
+A review required the future path to assert the observed empty readiness instead of accepting any value, and the final runs followed that change. Development ran the frames part directly once in multiprocess mode, and the new case passed at its first run. The final runs used a fresh preparation and build in `target/phase3-future-backend`.
+
+The nested failure checkpoint's results follow.
 
 All seventy shared cases passed in three single-process runs on macOS arm64 with software rendering.
 All one hundred fifteen cases passed in three multiprocess runs.
@@ -1733,7 +1795,7 @@ The send path treats every send error to such a pipeline as a failure of its eve
 A frame's first navigation, a failed frame with a healthy pending navigation, and frame history after a contained failure now have evidence.
 A failed frame in an inactive parent document, a navigation that the child starts, and a pending traversal inside a frame now have evidence.
 The inactive parent's notice is an observed rule that names the active document. The owner has not decided it.
-A child frame's navigation of the top-level document, a failed frame in a parent that is a future entry, and a reload of a frame's error page have no fixture.
+A failed frame in a parent that is a future entry now has evidence too, with the same observed notice. A child frame's navigation of the top-level document and a reload of a frame's error page have no fixture.
 Error-page recovery through reload, back, forward, and a new URL has evidence for top-level history.
 Back and forward inside a frame after a contained failure also have evidence. Reload of a frame's error page has no fixture.
 Embedder interception no longer replaces crash error pages. Crash pages for `about:blank` documents remain blank. They have the origin `null` and run inserted scripts.

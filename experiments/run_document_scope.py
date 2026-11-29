@@ -42,7 +42,8 @@ FRAME_CASES = {
     "frame-healthy-pending-navigation-failure", "frame-history-failure", "frame-send-failure",
     "frame-send-dead-thread", "frame-siblings-failure", "frame-nested-failure",
     "frame-nested-cross-failure", "frame-in-healthy-frame-failure",
-    "frame-inactive-parent-failure", "frame-child-navigation-failure",
+    "frame-inactive-parent-failure", "frame-future-parent-failure",
+    "frame-child-navigation-failure",
     "frame-child-same-site-navigation-failure", "frame-traversal-failure",
 }
 PROCESS_CASES = {
@@ -64,6 +65,7 @@ PROCESS_CASES = {
     "frame-nested-cross-process-exit", "frame-nested-cross-process-kill",
     "frame-in-healthy-frame-process-exit", "frame-in-healthy-frame-process-kill",
     "frame-inactive-parent-process-exit", "frame-inactive-parent-process-kill",
+    "frame-future-parent-process-exit", "frame-future-parent-process-kill",
     "frame-child-navigation-process-exit", "frame-child-navigation-process-kill",
     "frame-child-same-site-navigation-process-exit",
     "frame-child-same-site-navigation-process-kill",
