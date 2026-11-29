@@ -191,9 +191,9 @@ P3.4 remains gated by R1. The P3.7 bridge remains gated by S2 and the D6 disposi
 P3.5 can use deferred allow/deny, while its complete redirect/rewrite API depends on S3.
 The next mechanism work targets scoped engine evaluation, evaluator authority, and protocol-source binding, with the listed regressions.
 
-The [document scope follow-up](phase-3-document-scope.md) adds an isolated Servo patch and seventy-two shared regression cases.
+The [document scope follow-up](phase-3-document-scope.md) adds an isolated Servo patch and 73 shared regression cases.
 Multiprocess mode adds forty-nine cases, for unexpected content-process exit, forced termination of a fixture-owned child process, shared-process teardown, pending-process failure, process loss during parsing, process loss of a child frame's pending pipeline, process loss in three more frame paths, process loss of a group of sibling frames and of a frame inside a failed frame, a send that reaches a killed content process before the lifeline, process loss of a frame in an inactive parent, process loss of a child frame that has started its own navigation, process loss of a pending traversal inside a frame, process loss of a frame that closes with a failed parent in another event loop, process loss of a frame inside a healthy frame, process loss of a frame in a parent that is a future history entry, and process loss of a whole view that has a frame in history.
-The cases run in three parts, each in its own engine process.
+Both modes run three shared parts. Multiprocess mode runs one additional part. Each part runs in its own engine process.
 The prototype checks document incarnations at execution and after serialization.
 Lifecycle snapshots identify the top document and invalidate obsolete replies at a host allocation check.
 History reactivation receives a fresh incarnation before script resumes.

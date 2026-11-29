@@ -48,7 +48,7 @@ FRAME_PATH_CASES = {
     "frame-inactive-parent-failure", "frame-future-parent-failure",
     "frame-child-navigation-failure",
     "frame-child-same-site-navigation-failure", "frame-traversal-failure",
-    "frame-view-crash-history",
+    "frame-view-crash-history", "frame-three-step-path-failure",
 }
 PROCESS_CASES = {
     "content-process-failure", "content-process-kill", "shared-process-close",
@@ -193,7 +193,8 @@ def main():
                   "a send that reaches a dead script thread or a killed content process before "
                   "the panic report or lifeline, "
                   "several sibling frames that fail together, and a frame inside a failed frame, "
-                  "with one frame failure notice for each surviving view, "
+                  "with one frame failure notice for each surviving view and an exact path "
+                  "for a failed frame under two healthy ancestors, "
                   "callback and delegate unwind safety, and constellation loss in a separate engine. "
                   "Remaining replacement audits remain open."),
         "cases": [],

@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All seventy-two shared cases also run in multiprocess mode, including queued cancellation, active interruption, construction failures, and history recovery.
+All 73 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -332,7 +332,8 @@ The [dead event loop](#frame-send-to-a-dead-event-loop) cases add one in each pa
 The [inactive parent](#frame-in-an-inactive-parent), [child-started navigation](#navigation-that-a-frame-starts), and [pending traversal](#pending-traversal-inside-a-frame) cases add four shared cases and eight multiprocess cases, for one hundred nine cases in total with the shared cases of that checkpoint.
 The [nested failure across event loops](#nested-failure-across-event-loops) and [frame inside a healthy frame](#frame-inside-a-healthy-frame) cases add two shared cases and four multiprocess cases, for one hundred fifteen cases in total with the shared cases of that checkpoint.
 The [future-entry parent](#frame-in-a-future-entry-parent) cases add one shared case and two multiprocess cases, for one hundred eighteen cases in total with the shared cases of that checkpoint.
-The [whole-view crash history](#whole-view-crash-with-a-frame-in-history) cases add one shared case and two multiprocess cases, for one hundred twenty-one cases in total with the current shared cases.
+The [whole-view crash history](#whole-view-crash-with-a-frame-in-history) cases add one shared case and two multiprocess cases. That checkpoint totals 121 cases in multiprocess mode.
+The [three-step frame path](#three-step-frame-path) adds one shared case, for a total of 122 cases in multiprocess mode.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -873,6 +874,7 @@ The root is never inferred from the view's active document.
 `frames` lists each frame from that document down to the failed frame, outermost first.
 Each step names a frame's browsing context and the pipeline that holds the next step. The last step names the failed frame and its failed pipeline.
 A frame that is a direct child of the root document has a path of one step. A frame inside a healthy frame has two steps: the healthy frame, then the failed frame.
+The [three-step fixture](#three-step-frame-path) adds a second healthy ancestor to the path.
 The engine builds the path when it finds the failed frame, from the constellation's parent links, before any pipeline closes.
 If a parent link is missing, the path holds only the failed frame and has no root document. A live frame has no missing link, so no fixture reaches that fallback.
 
@@ -1226,6 +1228,24 @@ The fixture asserts that exact path. A notice that names only the inner frame fa
 The panic handler finds the inner frame through its pipeline, and the crash navigation reaches the outer frame's script thread.
 The second negative control in the [local evidence](#local-evidence) restricts contained frames to direct children of the top-level document, and the case then fails with no notice.
 
+### Three-step frame path
+
+`frame-three-step-path-failure` runs last in `frame-paths` in both modes.
+It reuses the two-step fixture and adds a middle frame on the outer frame's site.
+The frame probe checks that the outer and middle frames share an event loop and that the innermost frame uses a different one.
+The host fails the innermost frame's script thread through a popup of its site.
+A popup in the two ancestors' event loop holds the crash navigation at the barrier.
+
+The fixture reads the three frame records before the failure and uses them to check the notice at the barrier.
+It requires one notice with the active top-level document as the root and `active: true`.
+It checks the steps in order from the outer frame through the middle frame to the failed frame.
+Each step must match the frame's browsing context and pipeline.
+After the barrier, the failed frame must get an error page in a new pipeline under the same middle frame.
+Both ancestor frame records must match their records before the failure.
+The top-level document and the independent view keep their scopes.
+
+Native runs for this fixture remain pending. Content-process exit and kill use the existing two-step fixture.
+
 ## JavaScript URL crash page
 
 The owner decided that crash recovery must not render a `javascript:` URL document's result again, per the [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-26).
@@ -1531,11 +1551,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (52 cases), `frames` (10 cases), and `frame-paths` (10 cases), in that order.
+Both modes run `documents` (52 cases), `frames` (10 cases), and `frame-paths` (11 cases), in that order.
 Multiprocess mode then runs `processes` (49 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover seventy-two cases in single-process mode or one hundred twenty-one cases in multiprocess mode, each case once.
+Each repeat must cover each case once. Single-process mode runs 73 cases. Multiprocess mode runs 122 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.

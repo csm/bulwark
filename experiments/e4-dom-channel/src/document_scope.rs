@@ -1,6 +1,6 @@
 //! Isolated S1 prototype regressions. Requires the experimental Servo patch.
 use super::{ORIGIN, Waker, drive_until, evaluate};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use servo::{
     BrowsingContextId, ConsoleLogLevel, CreateNewWebViewRequest, DocumentIdentity,
     DocumentJavaScriptResult, DocumentLifecycle, FailedFrame, FrameFailure,
@@ -256,9 +256,10 @@ impl WebViewDelegate for Delegate {
             // The outer frame of a nested group contains a frame of its own site.
             let inner = match url.path() {
                 NESTED_OUTER => format!("<iframe src='{NESTED_INNER}'></iframe>"),
-                NESTED_CROSS_OUTER => {
+                NESTED_CROSS_OUTER | NESTED_DEEP_MIDDLE => {
                     format!("<iframe src='{INNER_ORIGIN}{NESTED_CROSS_INNER}'></iframe>")
                 }
+                NESTED_DEEP_OUTER => format!("<iframe src='{NESTED_DEEP_MIDDLE}'></iframe>"),
                 // The child starts its own navigation when its parent asks.
                 CHILD_NAV_CROSS => format!(
                     "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {CHILD_NAV_CROSS_TARGET:?} }})</script>"
@@ -4137,6 +4138,8 @@ const NESTED_OUTER: &str = "/frame-nested-outer";
 const NESTED_INNER: &str = "/frame-nested-inner";
 const NESTED_CROSS_OUTER: &str = "/frame-nested-cross-outer";
 const NESTED_CROSS_INNER: &str = "/frame-nested-cross-inner";
+const NESTED_DEEP_OUTER: &str = "/frame-nested-deep-outer";
+const NESTED_DEEP_MIDDLE: &str = "/frame-nested-deep-middle";
 const INNER_ORIGIN: &str = "https://inner-site.invalid";
 // The parent's view of its frames, one entry for each: the frame's URL, or the error that a
 // cross-origin read raises with the number of frames that the cross-origin window reports.
@@ -4676,13 +4679,14 @@ fn frame_group_failure(
 
 const HEALTHY_FRAME_PARENT: &str = "/frame-healthy-frame-parent";
 
-// A frame inside a healthy frame. The parent's frame runs in one event loop, and its own frame
-// runs in a second one. A popup of the second site shares the inner frame's event loop, and the
-// host fails that event loop through the popup, because the probes that fail a frame read only
-// the active document's direct child. A popup of the outer frame's site shares the outer frame's
-// event loop, and the host holds that script thread, because the inner frame's crash navigation
-// goes to its parent frame's script thread. The notice's path runs through the healthy outer
-// frame, as the recorded owner decision requires.
+enum NestedFrameDepth {
+    TwoSteps,
+    ThreeSteps,
+}
+
+// The nested leaf runs in a separate event loop from its healthy ancestors. A popup of the
+// leaf's site fails that event loop, because the frame failure probes reach only direct children.
+// The host holds a popup in the ancestors' event loop to delay the leaf's crash navigation.
 #[allow(clippy::too_many_arguments)]
 fn frame_in_healthy_frame_failure(
     servo: &Servo,
@@ -4691,14 +4695,19 @@ fn frame_in_healthy_frame_failure(
     engine_errors: &BackendErrors,
     multiprocess: bool,
     survivor: (&WebView, DocumentIdentity),
+    depth: NestedFrameDepth,
     failure: ParseFailure,
 ) -> Result<String> {
     ensure!(!failure.is_send(), "Only frame paths cover a failed send");
     let reason = failure.reason();
+    let outer_path = match depth {
+        NestedFrameDepth::TwoSteps => NESTED_CROSS_OUTER,
+        NestedFrameDepth::ThreeSteps => NESTED_DEEP_OUTER,
+    };
     let delegate = Rc::new(Delegate::default());
     *delegate.frame_markup.borrow_mut() = Some((
         HEALTHY_FRAME_PARENT.into(),
-        format!("{FRAME_LISTENER}<iframe src='{FRAME_ORIGIN}{NESTED_CROSS_OUTER}'></iframe>"),
+        format!("{FRAME_LISTENER}<iframe src='{FRAME_ORIGIN}{outer_path}'></iframe>"),
     ));
     let view = WebViewBuilder::new(servo, context.clone())
         .url(url::Url::parse(&format!("{ORIGIN}{HEALTHY_FRAME_PARENT}"))?)
@@ -4718,36 +4727,46 @@ fn frame_in_healthy_frame_failure(
         GROUP_VIEW,
         "SecurityError:1",
     )?;
-    // The outer frame is the parent's only direct child. The inner frame is its child.
+    // The outer frame is the parent's only direct child. Read each expected descendant from
+    // the frame probe before the failure, independently of the notice's path.
     let before = child_frames(&view);
     let (outer_context, _) = frame_ids(&view)?;
-    let outer = before.iter().find(|frame| frame.context == outer_context);
-    let inner = before
+    let outer = before
         .iter()
-        .find(|frame| frame.parent == Some(outer_context));
-    let (Some(outer), Some(inner)) = (outer, inner) else {
-        anyhow::bail!("Unexpected child frames before the failure: {before:?}");
+        .find(|frame| frame.context == outer_context)
+        .with_context(|| format!("Outer frame missing before the failure: {before:?}"))?;
+    let child_of = |ancestor: &ChildFrame| {
+        before
+            .iter()
+            .find(|frame| frame.parent == Some(ancestor.context))
+            .with_context(|| format!("Child of {:?} missing in {before:?}", ancestor.context))
     };
-    let (outer, inner) = (outer.clone(), inner.clone());
+    let child = child_of(outer)?;
+    let (ancestors, inner) = match depth {
+        NestedFrameDepth::TwoSteps => (vec![outer], child),
+        NestedFrameDepth::ThreeSteps => (vec![outer, child], child_of(child)?),
+    };
+    let frame_count = ancestors.len() + 1;
     ensure!(
-        before.len() == 2
+        before.len() == frame_count
             && before
                 .iter()
                 .all(|frame| frame.live && frame.crash.is_none() && !frame.pending)
             && outer.event_loop.is_some()
+            && ancestors
+                .iter()
+                .all(|frame| frame.event_loop == outer.event_loop)
             && inner.event_loop.is_some()
             && outer.event_loop != inner.event_loop,
         "The frames did not run in separate event loops: {before:?}"
     );
-    // The path runs from the top-level document through the healthy outer frame.
-    let failed_frame = frame_at(
-        parent,
-        true,
-        &[
-            (outer.context, outer.pipeline),
-            (inner.context, inner.pipeline),
-        ],
-    );
+    let steps: Vec<_> = ancestors
+        .iter()
+        .copied()
+        .chain([inner])
+        .map(|frame| (frame.context, frame.pipeline))
+        .collect();
+    let failed_frame = frame_at(parent, true, &steps);
     // This popup loads the outer frame's site, and the next loads the inner frame's site.
     let (outer_loop, outer_loop_delegate, _) =
         open_popup(servo, &view, &delegate, context.clone(), deadline, parent)?;
@@ -4823,8 +4842,8 @@ fn frame_in_healthy_frame_failure(
             frame.context == inner.context && frame.pipeline == inner.pipeline && !frame.live
         })
     };
-    // Hold the outer frame's script thread, so the inner frame's crash navigation cannot reach
-    // its parent until the constellation has handled the failure.
+    // The outer-site popup shares the script thread of the failed frame's parent. Hold that
+    // thread until the constellation sends the notice and closes the failed pipeline.
     let (outer_audit, inner_audit, handled, held) = outer_loop
         .with_paused_script_for_document_scope_probe(|| {
             let outer_audit = CleanupAudit::queue(
@@ -4894,13 +4913,10 @@ fn frame_in_healthy_frame_failure(
         "The inner frame's {} revoked a healthy document: calls={outer_calls}, active={active:?}, crashes={crashes:?}",
         failure.how()
     );
-    // Observed rule: one notice names the parent's document and the failed frame inside the
-    // healthy frame. The frame belongs to the outer frame's document, which the notice does not
-    // name, so the owner may want another identity.
     frame_notice(&notices, parent, &failed_frame, failure)?;
     ensure!(
-        gone(&frames_held) && frames_held.contains(&outer),
-        "The inner frame pipeline was not closed, or the outer frame changed: {frames_held:?}"
+        gone(&frames_held) && ancestors.iter().all(|frame| frames_held.contains(frame)),
+        "The inner frame pipeline was not closed, or an ancestor frame changed: {frames_held:?}"
     );
     // The outer frame's held callbacks complete in the same document.
     drive_until(servo, deadline, || outer_audit.calls.get() == 8)?;
@@ -4954,10 +4970,10 @@ fn frame_in_healthy_frame_failure(
             .as_deref()
             .is_some_and(|crash| crash.starts_with(reason))
             && crashed.event_loop != inner.event_loop
-            && crashed.parent == Some(outer.context)
-            && after.len() == 2
-            && after.contains(&outer),
-        "The inner frame did not get a crash page, or the outer frame changed: {after:?}"
+            && crashed.parent == inner.parent
+            && after.len() == frame_count
+            && ancestors.iter().all(|frame| after.contains(frame)),
+        "The inner frame did not get a crash page, or an ancestor frame changed: {after:?}"
     );
     if let Some((parent_process, outer_process, inner_process)) = processes {
         ensure!(
@@ -5017,7 +5033,7 @@ fn frame_in_healthy_frame_failure(
     no_frame_notice("parent-loop popup", &parent_loop_delegate)?;
     no_frame_notice("outer-site popup", &outer_loop_delegate)?;
     no_frame_notice("inner-site popup", &inner_loop_delegate)?;
-    // Reload replaces the parent, and both frames load again. A new URL recovers.
+    // Reload replaces the top-level document, and all frames load again. A new URL recovers.
     view.reload();
     drive_until(servo, deadline, || {
         delegate.active.get().is_some_and(|id| id != parent)
@@ -5028,7 +5044,7 @@ fn frame_in_healthy_frame_failure(
     stale(scoped(servo, &view, deadline, parent, "'obsolete'")?)?;
     drive_until(servo, deadline, || {
         let frames = child_frames(&view);
-        frames.len() == 2
+        frames.len() == frame_count
             && frames
                 .iter()
                 .all(|frame| frame.live && frame.crash.is_none() && !frame.pending)
@@ -5098,11 +5114,17 @@ fn frame_in_healthy_frame_failure(
         outer_audit.calls.get() == 8 && inner_audit.calls.get() == 8,
         "Healthy frame recovery repeated callbacks"
     );
-    Ok(format!(
-        "{}, parent and outer frame kept their documents, scopes, and retained replies, one frame notice ({:?}) that names the parent and the failed frame inside the outer frame, 8 held outer-frame callbacks completed, inner-site popup revoked before 8 callbacks, the inner frame got a crash page in a new event loop under the unchanged outer frame, reload and new URL recover, survivor usable",
-        failure.how(),
-        notices[0].reason,
-    ))
+    let reason = &notices[0].reason;
+    Ok(match depth {
+        NestedFrameDepth::TwoSteps => format!(
+            "{}, parent and outer frame kept their documents, scopes, and retained replies, one frame notice ({reason:?}) that names the parent and the failed frame inside the outer frame, 8 held outer-frame callbacks completed, inner-site popup revoked before 8 callbacks, the inner frame got a crash page in a new event loop under the unchanged outer frame, reload and new URL recover, survivor usable",
+            failure.how(),
+        ),
+        NestedFrameDepth::ThreeSteps => format!(
+            "{}, one frame notice ({reason:?}) with three ordered steps from the active document, both ancestor frames kept their pipelines, the leaf got a crash page in a new event loop, reload and new URL recover, survivor usable",
+            failure.how(),
+        ),
+    })
 }
 
 const INACTIVE_PARENT: &str = "/frame-inactive-parent";
@@ -8694,6 +8716,7 @@ fn frame_path_cases(
         engine_errors,
         multiprocess,
         (failure, recovered),
+        NestedFrameDepth::TwoSteps,
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-in-healthy-frame-failure: PASS ({detail})");
@@ -8761,6 +8784,17 @@ fn frame_path_cases(
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-view-crash-history: PASS ({detail})");
+    let detail = frame_in_healthy_frame_failure(
+        servo,
+        context,
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+        NestedFrameDepth::ThreeSteps,
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 frame-three-step-path-failure: PASS ({detail})");
     Ok(())
 }
 
@@ -9328,6 +9362,7 @@ fn process_cases(
             engine_errors,
             multiprocess,
             (failure, recovered),
+            NestedFrameDepth::TwoSteps,
             mode,
         )?;
         println!("S1 frame-in-healthy-frame-process-{kind}: PASS ({detail})");
@@ -9409,7 +9444,7 @@ fn process_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 52;
 const FRAME_CASES: usize = 10;
-const FRAME_PATH_CASES: usize = 10;
+const FRAME_PATH_CASES: usize = 11;
 const PROCESS_CASES: usize = 49;
 
 enum ScopePart {
