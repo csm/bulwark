@@ -26,9 +26,9 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The three-step frame path fixture starts from `febe0f5` on `main`.
-That checkpoint splits the existing frame cases across two engine processes with independent deadlines.
-The new shared case adds a second healthy ancestor frame and checks the exact path to the failed frame.
+The [frame failure notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) starts from `4b8d00b` on `main`.
+That checkpoint adds a shared case with two healthy ancestor frames and an exact three-step path.
+The preceding split puts the existing frame cases in two engine processes with independent deadlines.
 The engine patch hash is `a7e2e8fe…`.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
@@ -48,7 +48,7 @@ The owner required three behaviors. The experimental engine patch implements the
 | Preserve the correct original document sandboxing state during recovery and reload | Implemented. The crash page's load data carries the original sandboxing flags, and reload restores them even after history rebuilds the crash page. See [crash error page audit](phase-3-document-scope.md#crash-error-page-audit). |
 
 The other documented P3.1 prerequisites stay explicitly open; see [Open requirements](#open-requirements).
-The next step is to review the frame failure notice contract against the prototype before product integration. See [Next steps](#next-steps).
+The next fixture covers a failed frame whose healthy pending navigation shares the top-level document's event loop. See [Next steps](#next-steps).
 No new milestone is authorized.
 
 ## Files expected to change
@@ -110,6 +110,8 @@ All 12 runner tests passed with a fake binary. Python syntax and Rust formatting
 The patched E4 fixture passed Clippy with `--features document-scope-multiprocess -- -D warnings`. Servo dependencies emitted their existing warnings.
 A source comparison found all 50 original Rust marker sites in their original order.
 The split checkpoint passed 61 portable tests and portable Clippy. A static comparison matched its 20 frame markers to the order in six retained native runs.
+The integration review compared the notice fields and delivery order with the patch, fixture source, and six retained native runs.
+The patch hash matched the retained evidence. The Markdown link check and `git diff --check` passed.
 Native execution and timing for the split and the new fixture remain pending. Servo could not initialize a Surfman IOSurface in this environment.
 The last multiprocess run of the 20-case frames part took 54.4 seconds against its 80-second fixture deadline.
 See [Local evidence](phase-3-document-scope.md#local-evidence) for the previous negative controls and timing.
@@ -196,9 +198,12 @@ They also accept the current drop of frame history after whole-view crash recove
 - The `frame-send-dead-thread` and `frame-send-dead-process` cases cover a send that reaches a really dead script thread or killed content process before the constellation reads the panic report or lifeline. The probe holds the constellation's thread to fix that order. The other order is the existing report and lifeline cases.
   A serialization error to a live event loop has no fixture, and the Servo sources have no message whose serialization can fail without an engine change. The other send-error callers (pipeline creation, frame navigation and load sends to a parent, focus) and a send to a group of frames have no fixture.
 - A failed send to a group of frames has no notice fixture.
-  The [three-step frame path](phase-3-document-scope.md#three-step-frame-path) covers script-thread unwind in both modes. Process exit and kill at that depth remain unchecked.
+  The [three-step frame path](phase-3-document-scope.md#three-step-frame-path) adds a script-thread unwind case for both modes. Native execution remains pending.
+  Process exit and kill at that depth remain unchecked.
   The group fixtures cover script-thread unwind, content-process exit, and host SIGKILL for sibling frames and for a frame inside a failed frame.
-- The engine builds a path with no root document only if a parent link is missing. A live frame has no missing link, so no fixture reaches that fallback.
+- A missing root identity can mean an unresolved parent chain or a root pipeline that has yet to receive an identity.
+  The unresolved chain can return known ancestors with the failed frame. The type comment describes a single step.
+  Both cases lack fixture evidence and need an owner decision on the public representation.
 - The group fixtures do not read the error page's sandboxing flags.
   The content-process id probe (`frame_content_process_id_for_document_scope_probe`) reports only the newest child frame's process, so the nested inner frame's process is never read.
   Its membership in the failed event loop rests on the event loop identifier that the child frames probe reports before the failure, which equals the outer frame's.
@@ -255,16 +260,17 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 ## Next steps
 
 1. Continue P3.1 from the [required mechanisms](phase-3-mechanisms.md#required-upstream-and-integration-contracts).
-   - Review the frame failure notice contract before product integration. Compare the path, the root identity, and notice delivery with the prototype source and fixture evidence.
-     Record the cases that lack evidence and the decisions that need owner review. A failed send to a group remains unchecked.
+   - Add a contained failure case with a healthy pending frame navigation in the top-level document's event loop.
+     Hold the navigation response until recovery. Require one frame failure notice and a crash page for the failed frame.
+     Check that the top-level document keeps its scope and that the late response leaves the crash page in place.
+   - Review the open decisions in the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) with the owner.
+     The public fallback shape and the choice between two failed pipelines remain open.
    - A send to a really dead script thread and to a killed content process now has fixtures. A serialization error to a live event loop remains unchecked and cannot be produced without a contrived engine change.
      The other send-error callers and a failed send to a group of frames remain unchecked.
    - A failed frame in an inactive parent, a navigation that the child starts, and a pending traversal inside a frame now have fixtures. The patch changed only for the notice's path.
      The host now receives the notice at once, and its path starts at the inactive document, back or forward entry, as the owner decided on 2026-11-28. The root carries the identity that the engine last issued for that document, with `active` false, and it grants no scope.
-     Also open: which pipeline names the frame, and supplies the error page's load data, when a frame's current and pending pipelines fail together (now unspecified: the constellation's `pipelines` is an `FxHashMap`, and the choice varied between runs and preparations).
      A failed frame in a future-entry parent has fixtures and the same kind of path, rooted at the future document.
      A child frame's navigation of the top-level document remains unchecked.
-   - A failed frame whose healthy pending navigation shares the parent's event loop also remains unchecked.
    - Failed views at `about:blank` rely on the product's native error state. Their blank crash documents have the origin `null` and run inserted scripts.
      The product must not treat them as usable pages.
    - A `javascript:` URL document in a frame or at `about:blank` has no crash fixture.

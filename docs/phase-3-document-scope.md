@@ -853,11 +853,11 @@ The owner decided that a contained frame failure must send an engine notificatio
 The view keeps its document and its scope. The notification does not revoke the view and does not replace it.
 
 The experimental patch adds `WebViewDelegate::notify_frame_failure` and a `FrameFailure` record.
-The record holds the view's active document identity, each outermost failed frame, the failure reason, and the backtrace.
-Each failed frame is a `FailedFrame` with the frame's browsing context, the failed pipeline, and a structured path.
-The failed pipeline is the frame's current pipeline, or its pending pipeline for a failed navigation.
+The record holds the active document identity, the outermost failed frames, the failure reason, and an optional backtrace.
+Each `FailedFrame` has a browsing context, a failed pipeline, and a structured path.
 The patch exports `BrowsingContextId` and `PipelineId` from the `servo` crate for this record.
-The record's `document` field is context only. It is the view's active document, and it is not the root of any path.
+The record's `document` field holds an optional snapshot of the active document identity at the time of sending.
+Each path has its own optional root identity.
 
 ### Frame path
 
@@ -869,63 +869,79 @@ The patch adds two plain data types to `servo-embedder-traits`, and `servo` re-e
 
 `FailedFrame` gains a `path: FramePath` field. Its two earlier fields stay, and they equal the path's last step. `FailedFrame` is no longer `Copy`, because the path holds a vector.
 
-The path's root is the top-level document that contains the frame tree. It is the document whose session-history entry holds the frame, so it can be an inactive back or forward entry.
-The root is never inferred from the view's active document.
-`frames` lists each frame from that document down to the failed frame, outermost first.
-Each step names a frame's browsing context and the pipeline that holds the next step. The last step names the failed frame and its failed pipeline.
-A frame that is a direct child of the root document has a path of one step. A frame inside a healthy frame has two steps: the healthy frame, then the failed frame.
+The path's root is the top-level document that contains the frame tree. This can be the active entry or an inactive back or forward entry.
+The constellation calls `contained_failed_frames` before it closes the failed pipelines.
+This function calls `frame_path` with the failed frame's browsing context and selected pipeline.
+`frame_path` starts at that frame and follows parent pipeline links to the view's top-level browsing context.
+It reverses the steps to put the outermost frame first. Each intermediate step names the browsing context and pipeline that contain the next frame.
+The last step repeats the browsing context and pipeline in `FailedFrame`. A direct child has one step. A frame inside a healthy frame has two.
 The [three-step fixture](#three-step-frame-path) adds a second healthy ancestor to the path.
-The engine builds the path when it finds the failed frame, from the constellation's parent links, before any pipeline closes.
-If a parent link is missing, the path holds only the failed frame and has no root document. A live frame has no missing link, so no fixture reaches that fallback.
 
-The path is plain structured data. The product maps it into its own model, and the host must not infer a location from the top-level identity.
-It grants no scope. A browsing context or a pipeline is not a host scope, and neither is a root identity.
+For a resolved root, `frame_path` reads the last identity for its pipeline.
+It sets `active` by comparing the root pipeline with the current top-level pipeline.
+If the engine has yet to issue an identity for the root pipeline, `FramePath.document` is `None` and the pipeline comparison still sets `active`.
+If the chain ends before the top-level browsing context, the function warns and returns `document: None` and `active: false`.
+The fallback reverses all steps it collected, so it can include known ancestors before the failed frame.
+The public type comment and the fallback comment both describe a single step. The code permits more than one.
+The fixture has no case for either path with a missing root identity. See the [engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch).
 
 #### Identity of an inactive root
 
-The root carries the identity that the engine last issued to the root document's pipeline, plus `active: false`.
-That is the pipeline and the incarnation that the document had when it was last active, and the host already knew that identity from its earlier lifecycle events.
-The engine keeps that identity for a pipeline until the pipeline exits.
-This choice has three consequences:
+The root of an inactive back or forward entry carries its last issued identity and `active: false`.
+The engine keeps the pipeline and incarnation from the earlier activation until the pipeline exits.
+History reactivation issues a fresh incarnation. `DocumentLifecycle` governs the current scope.
 
-- History reactivation issues a fresh incarnation. An inactive root's identity therefore never matches a later active document, and the notice cannot be read as scope for the document that back or forward restores.
-- The host's admission check accepts only the view's active document. A ticket for an inactive root fails, a reply that carries an inactive root's identity fails the allocation check, and the engine still answers a scoped evaluation for it with a stale-document error. The fixture asserts all three.
-- The notice revokes nothing, replaces nothing, and sends no lifecycle event. Existing revocation semantics do not change.
+The inactive-root fixtures reject a ticket for the inactive identity and reject a reply with that identity at the host allocation check.
+The engine returns a stale-document error for a scoped evaluation of that identity. See the [retained frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json).
 
-The `active` flag tells the host which case it has without a lookup. It is true when the root is the view's active document when the engine built the path.
-The flag is a snapshot, and later lifecycle events govern scope.
-The root's `document` is `None` only if the engine never issued an identity to that pipeline.
-A root that is a future entry is the same as an inactive back entry: the identity is the last one that the engine issued for the parent's pipeline.
+### Notice delivery
 
-The panic handler sends one notice for each surviving view and failure. The notice lists every failed frame of that view.
-It sends the notices after the failed pipelines close and before it sends any crash navigation.
-A view whose own document failed still receives revocation and a crash notification, and no frame notice.
-The handler sends those notifications before every frame notice of the same failure.
-A view with only inactive history entries in the failed event loop receives no notice. Those entries reload on traversal.
-The embedder drops a notice after shutdown starts, because shutdown has revoked every view.
+`handle_event_loop_failure` separates whole-view failures from contained ones. It collects contained candidates before recovery closes their pipelines.
+For a frame, the selected pipeline can be the current pipeline or a pending navigation. An inactive frame pipeline alone goes through history recovery.
+After it closes the failed pipelines, the handler keeps candidates whose view, browsing context, and parent pipeline still exist.
+It sends one notice per surviving view with candidates. The notice groups those outermost failed frames in unspecified order.
 
-The notice has this contract:
+For a whole-view failure, the handler queues revocation and a crash notification for that view.
+It sends both before any frame notice for the same failure. Only surviving views receive frame notices.
+It queues all contained frame notices before it requests their error-page navigations through the parent script threads.
+These steps describe the send order. The retained fixtures hold the parent script thread and observe the notice before the error page can load.
 
-- The named document is still active. Its identity, activation generation, and retained replies stay valid.
-- The notice revokes no callback. Pending evaluations in that document continue.
-- Each named frame then navigates to Servo's error page. The error page has an opaque origin and runs no scripts.
-- The notice is distinct from `notify_crashed`, which reports a failure of the view's own document.
-- The notice is not a lifecycle event. Later `DocumentLifecycle` events still govern scope.
-- The notice grants no authority. A frame's browsing context or pipeline is not a host scope.
+If shutdown has yet to start and the webview handle still exists, Servo calls `notify_frame_failure`.
+The default delegate method does nothing. This dispatch makes no change to the evaluation registry or document scope.
+See the [engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch).
 
-A new probe reports the browsing context of the active top-level document's newest child frame and that frame's newest pending pipeline.
+### Fixture evidence for the notice
+
+A probe reports the browsing context of the active top-level document's newest child frame and that frame's newest pending pipeline.
 Page JavaScript cannot supply these values.
 
-Every contained case now requires the notice: seven frames cases, the frame send case, and fourteen processes cases.
-Inside the barrier, the parent's script thread still waits, so its frame cannot navigate yet. The notice has already arrived.
-It names the parent's identity as context, the failed frame's path, and the exact reason. For a frame of the parent, the path's root is the parent and its one step is the frame's browsing context and pipeline.
-After the error page loads, the late data, and 300 milliseconds, the parent still has exactly one notice.
+Each contained case requires a notice with the expected reason and exact path.
+After the error page loads and the fixture waits for late data, the parent still has exactly one notice.
 The parent-loop popup, the child-site popup, and the independent view receive no notice.
 In the same-site pending cases, the parent's own document fails. Neither the parent nor the parent-loop popup receives a notice.
 The [frame group failure](#frame-group-failure) section covers a view with several failed frames in one failure, and a failed frame inside a failed frame.
 The [inactive parent](#frame-in-an-inactive-parent), [future-entry parent](#frame-in-a-future-entry-parent), and [frame inside a healthy frame](#frame-inside-a-healthy-frame) sections record the path for a failed frame of an inactive document and for a failed frame whose parent is another frame.
 The [nested failure across event loops](#nested-failure-across-event-loops) section covers a failed frame whose inner frame runs in a healthy event loop.
-The [local evidence](#local-evidence) section describes the negative control.
+The [local evidence](#local-evidence) section describes both path controls. One substituted the active root. The other removed the intermediate step.
+The [three-step fixture](#three-step-frame-path) passed static checks at `4b8d00b`. Native execution and timing for that fixture remain pending.
+
+### Frame failure notice integration review
+
+The host mapping is a proposal for owner review. It uses the receiving webview and each complete path to find a location in the host's model.
+The top-level `FrameFailure.document` supplies context for the notice. An inactive path can refer to an entry that the view does not currently display.
+The `active` flag records the state at path construction. Scope, callback admission, and handle lifetime remain governed by `DocumentLifecycle`.
+The path and diagnostic text carry no authority. A notice with an absent or unmapped root can remain a view-level diagnostic without a frame location.
+
+Two decisions remain before the product can depend on the path and recovery data:
+
+- If the root is unavailable, decide the public fallback shape. The current code can return a partial path, and its comments describe a single step.
+  Define whether the representation must distinguish an unresolved chain from a root pipeline that has yet to receive an identity.
+- The current and pending pipelines of one frame can both fail. Decide which one names the frame and supplies the crash load data.
+  `contained_failed_frames` takes the first eligible pipeline for that browsing context in hash-map iteration order.
+  The same-site navigation fixture accepts both choices. The retained runs observed both choices. See the [retained frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json).
+
+The retained group fixtures check notice membership without a sibling order. A failed send to a group still lacks a fixture.
+The remaining checks also include native execution of the split suite and the three-step case. See [Focused acceptance checks](handoff.md#focused-acceptance-checks).
 
 ## Frame send failure
 
