@@ -308,5 +308,18 @@ The review needs these decisions:
 - Crash recovery must drop an inactive `javascript:` URL history entry.
   Back and forward must not reach that entry after recovery, so its result cannot render again.
 
+### Recorded decisions, 2026-11-28
+
+- The frame failure notice must name each failed frame by a structured path, not only by the top-level document.
+  The path starts at the document that contains the frame tree and lists each frame down to the failed frame.
+  It is structured data that the product can map to a location in its own model. The host must not infer the location from the top-level identity.
+  This applies to a frame inside a healthy frame. Today that notice names the top-level document and not the frame's parent, per the [frame inside a healthy frame](phase-3-document-scope.md#frame-inside-a-healthy-frame) section.
+- A frame can fail while its document is inactive in session history, as a back entry or a forward entry that Servo keeps alive.
+  The engine must notify the host at once. The path starts at the inactive document's identity, not at the active document's identity.
+  The host must not assume that the path's root is the active document.
+  Today the notice names the active document, which does not contain the frame, per the [inactive parent](phase-3-document-scope.md#frame-in-an-inactive-parent) and [future-entry parent](phase-3-document-scope.md#frame-in-a-future-entry-parent) sections.
+- Whole-view crash recovery may drop the failed document's frame history entries for now, as the [whole-view crash history](phase-3-document-scope.md#whole-view-crash-with-a-frame-in-history) section records.
+  A rich, recursive session history that keeps frame history through recovery is future work. No milestone schedules it.
+
 The contract review produces concrete ADRs and bounded schemas in P3.1.
 No new extension trust claim, engine pin, display scope, or failed acceptance criterion changes without a recorded decision.

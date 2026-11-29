@@ -165,6 +165,8 @@ Page-controlled agent data is not authenticated host metadata. A custom protocol
 The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) in the Phase 3 plan are authoritative.
 They cover crash-page replacement for a failed pending navigation, recoverable error pages with a native error state, frame failure containment,
 the `javascript:` URL crash rule, failed views at `about:blank`, the `servo-net` patch approval, the frame failure notice, the send-error rule, and the history drop.
+The 2026-11-28 decisions require a structured frame path in the frame failure notice, rooted at the document that contains the frame tree, including an inactive back or forward entry.
+They also accept the current drop of frame history after whole-view crash recovery, with a recursive history left as future work.
 
 ## Limitations of current evidence
 
@@ -179,7 +181,7 @@ the `javascript:` URL crash rule, failed views at `about:blank`, the `servo-net`
   The notice for a failed frame in a future-entry parent names the active document, which does not contain the frame. No owner decision covers it, and the fixture asserts the observed notice.
   The readiness of the plain page that back reactivated is an observed value (empty: no new `dom-ready` or `load-complete`). The fixture requires it not to change.
 - The `frame-view-crash-history` cases fail the parent's own event loop, so the view fails as a whole. A frame's error page cannot be reloaded alone: the embedding API reloads only a view, and the error page has an opaque origin and no scripts. The cases cover reload of the view's crash page, which loads the frame again.
-  The history that results is an observed rule, and the owner has not decided it: the crash page replaces the parent's entry and the frame's entries (history length 2), back reaches the page before the parent, and forward rebuilds the crash page. The fixture asserts it exactly.
+  The owner accepted the resulting history for now (2026-11-28): the crash page replaces the parent's entry and the frame's entries (history length 2), back reaches the page before the parent, and forward rebuilds the crash page. The fixture asserts it exactly.
   Back and forward inside the reloaded frame leave the frame's reported path and load count unchanged, also observed. The closed frame pipelines are not read after the failure, because the child frames probe lists only live frames. The empty list is the evidence. The fixture's frame has no sandbox attribute, so the frame's own sandboxing after reload is not checked.
 - The `frame-in-healthy-frame-failure` cases fail the inner frame's event loop through a popup of the inner frame's site, because the frame probes read only the active document's newest direct child.
   The notice for a failed frame whose parent is another frame names the top-level document, not the frame's own parent document. No owner decision covers it, and the fixture asserts the observed notice.
@@ -245,11 +247,11 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 1. Continue P3.1 from the [required mechanisms](phase-3-mechanisms.md#required-upstream-and-integration-contracts).
    - Review the frame failure notice contract before product integration. The fixtures now cover a view with several failed frames in one failure, a failed frame inside a failed frame, a failed frame whose inner frame runs in a healthy event loop, and a failed frame inside a healthy frame.
      A failed send to a group remains unchecked.
-     Open owner decision: which identity the notice names for a failed frame whose parent is another frame (now the top-level document, which is not the frame's parent). The patch needed no change.
+     Owner decision (2026-11-28): the notice must name the failed frame by a structured path from the containing document down to the frame. Today it names the top-level document only, so the patch must change.
    - A send to a really dead script thread and to a killed content process now has fixtures. A serialization error to a live event loop remains unchecked and cannot be produced without a contrived engine change.
      The other send-error callers and a failed send to a group of frames remain unchecked.
    - A failed frame in an inactive parent, a navigation that the child starts, and a pending traversal inside a frame now have fixtures. The patch needed no change.
-     Open owner decisions: whether the host receives a notice for a failed frame in an inactive parent, and which identity it names (now the active document, which does not contain the frame).
+     Owner decision (2026-11-28): the host receives the notice at once, and its path starts at the inactive document, back or forward entry, not at the active document. Today it names the active document, so the patch must change.
      Also open: which pipeline names the frame, and supplies the error page's load data, when a frame's current and pending pipelines fail together (now unspecified: the constellation's `pipelines` is an `FxHashMap`, and the choice varied between runs and preparations).
      A failed frame in a future-entry parent now has fixtures and the same observed notice, which names the active document. The patch needed no change.
      A child frame's navigation of the top-level document remains unchecked.
@@ -260,7 +262,7 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
    - Recovery removes an inactive `javascript:` URL entry from a frame's history too. No fixture covers that path, a first entry that no diff enters, or an evicted entry.
    - Reload from a crash page uses default target snapshot parameters. Check views that started with inherited sandboxing.
    - A whole-view crash with a cross-site frame in history now has fixtures. The patch needed no change. A frame's error page cannot be reloaded alone through the embedding API, so reload of the view's crash page covers the frame.
-     Open owner decision: whether the crash page should keep the failed document's frame history entries. The observed rule drops them (history length 2).
+     Owner decision (2026-11-28): dropping the failed document's frame history entries is accepted for now. A rich, recursive history that keeps them is future work.
      A frame with a sandbox attribute after reload, and frame history entries in a `javascript:` URL or `about:blank` parent, remain unchecked.
    - Error pages must be recoverable by back, reload, or a new URL. A failed buffer shows a native, platform-styled error until the user recovers or closes it.
      The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) give details. No milestone schedules that work yet.
