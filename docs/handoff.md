@@ -26,12 +26,12 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-Work started from `2be7029` on `main` (the dead event loop checkpoint). This checkpoint is the commit that follows it; its engine patch hash is `0fb160a5…` and is unchanged from that commit.
+Work started from `548a587` on `main` (the inactive parent checkpoint). This checkpoint is the commit that follows it; its engine patch hash is `0fb160a5…` and is unchanged from that commit.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
-The [inactive parent evidence](../experiments/phase3/document-inactive-parent-evidence-2026-11-27.json) records the current runs.
-This checkpoint changes fixtures, the runner, and documents only. The engine patch needed no change for a failed frame in an inactive parent, a navigation that the child starts, or a pending traversal inside a frame.
-The [dead event loop evidence](../experiments/phase3/document-dead-send-evidence-2026-11-27.json) records the previous checkpoint, whose patch hash `0fb160a5…` matches `2be7029`.
+The [nested failure evidence](../experiments/phase3/document-nested-failure-evidence-2026-11-28.json) records the current runs.
+This checkpoint changes fixtures, the runner, and documents only. The engine patch needed no change for a failed frame that contains a frame in another, healthy event loop, or for a failed frame inside a healthy frame.
+The [inactive parent evidence](../experiments/phase3/document-inactive-parent-evidence-2026-11-27.json) records the previous checkpoint, whose patch hash `0fb160a5…` matches `548a587`.
 
 ## Current engineering task
 
@@ -96,16 +96,14 @@ python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 
 Expected results at this checkpoint:
 
-- Sixty-eight shared cases pass in single-process mode (documents part: 52, frames part: 16). Multiprocess mode adds the processes part (41 cases) for one hundred nine total.
+- Seventy shared cases pass in single-process mode (documents part: 52, frames part: 18). Multiprocess mode adds the processes part (45 cases) for one hundred fifteen total.
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
 - Both backend loss cases pass in their own engine processes in each mode. Both existing Servo controls pass.
-- The four current negative controls each fail at their first dependent case, and the documents part passes with each.
-  Skipping a frame whose parent is not the active document fails at `frame-inactive-parent-failure` in both modes and at `frame-inactive-parent-process-exit` in the processes part.
-  Removing the check that gives a frame one entry fails at `frame-child-same-site-navigation-failure` in both modes and at `frame-child-same-site-navigation-process-exit`.
-  Treating a pending pipeline that reloads a history entry as an inactive history pipeline fails at `frame-traversal-failure` in both modes and at `frame-traversal-process-exit`.
-  Keeping a failed frame's other pending pipelines open fails `frame-child-navigation-failure` only in direct runs of a binary whose fixture copy skips the earlier cases, because the runner stops at the earlier `frame-healthy-pending-navigation-failure` first.
+- The two current negative controls each fail at their first dependent case, and the documents part passes with each.
+  Treating every frame inside a crashed pipeline as failed, whatever its event loop, fails at `frame-nested-cross-failure` in both modes and at `frame-nested-cross-process-exit`. The same-loop `frame-nested-failure` still passes with it.
+  Restricting contained frames to direct children of the top-level document fails at `frame-in-healthy-frame-failure` in both modes and at `frame-in-healthy-frame-process-exit`.
   See [Local evidence](phase-3-document-scope.md#local-evidence) for their exact failure points.
-  The earlier controls (the send-error rule and probe order, one notice for each failed frame, removal of the nested-frame guards, no notice, no history drop) were not rerun.
+  The earlier controls (an inactive parent, one entry for each frame, a pending traversal as history, a failed frame's other pending pipelines, the send-error rule and probe order, one notice for each failed frame, removal of the nested-frame guards, no notice, no history drop) were not rerun.
 - All 61 portable tests, formatting, and portable/probe Clippy (warnings denied) pass. Python syntax checks and twelve runner tests pass. The portable test count did not change.
 
 These fixture runs need native macOS graphics and window-server access.
@@ -173,13 +171,16 @@ the `javascript:` URL crash rule, failed views at `about:blank`, the `servo-net`
   The product keeps its existing single-process configuration.
 - The actual-unwind fixture uses Servo's public panic-reporting setup with `hard_fail = false`. The product keeps its existing engine configuration.
 - These builds retained the previous line-table debug configuration. Backend cleanup completed 1,472 to 1,501 milliseconds after the crash request; the unwind delay's cause is not established.
-- The frame cases of this checkpoint fail an inactive parent's frame through a popup of the frame's site, because the frame probes read only the active document's frames.
+- The frame cases of the previous checkpoint fail an inactive parent's frame through a popup of the frame's site, because the frame probes read only the active document's frames.
   The notice for a failed frame in an inactive parent names the active document, although the frame belongs to the inactive one. No owner decision covers it, and the fixture asserts the observed notice.
   The same-site child navigation case accepts either of the frame's two failed pipelines in the notice. The final runs named the pending pipeline for the unwind and the exit, and the current pipeline for the kill. A reload of the frame's error page has no fixture.
   A child frame's navigation of the top-level document, and a failed frame in a parent that is a future history entry, have no fixture.
+- The `frame-in-healthy-frame-failure` cases fail the inner frame's event loop through a popup of the inner frame's site, because the frame probes read only the active document's newest direct child.
+  The notice for a failed frame whose parent is another frame names the top-level document, not the frame's own parent document. No owner decision covers it, and the fixture asserts the observed notice.
+  The `frame-nested-cross-failure` cases do not read the inner frame's process after the failure. The inner frame closes with its failed parent, and the case checks its browsing context is gone.
 - The `frame-send-dead-thread` and `frame-send-dead-process` cases cover a send that reaches a really dead script thread or killed content process before the constellation reads the panic report or lifeline. The probe holds the constellation's thread to fix that order. The other order is the existing report and lifeline cases.
   A serialization error to a live event loop has no fixture, and the Servo sources have no message whose serialization can fail without an engine change. The other send-error callers (pipeline creation, frame navigation and load sends to a parent, focus) and a send to a group of frames have no fixture.
-- A frame inside a healthy frame, a nested failure whose inner frame runs in another event loop than its failed parent, and a failed send to a group of frames have no notice fixture.
+- A failed send to a group of frames, and a failed frame with more than two levels of nesting, have no notice fixture.
   The group fixtures cover script-thread unwind, content-process exit, and host SIGKILL for sibling frames and for a frame inside a failed frame.
 - The group fixtures do not read the error page's sandboxing flags.
   The content-process id probe (`frame_content_process_id_for_document_scope_probe`) reports only the newest child frame's process, so the nested inner frame's process is never read.
@@ -199,7 +200,8 @@ Each evidence file records runs, source and binary hashes, negative controls, an
 
 | Evidence | Checkpoint |
 |---|---|
-| [Inactive parent, 2026-11-27](../experiments/phase3/document-inactive-parent-evidence-2026-11-27.json) | Current: a failed frame in an inactive parent, a child-started navigation, and a pending traversal inside a frame, sixty-eight and one hundred nine cases, four negative controls |
+| [Nested failure, 2026-11-28](../experiments/phase3/document-nested-failure-evidence-2026-11-28.json) | Current: a failed frame that contains a frame in a healthy event loop, and a failed frame inside a healthy frame, seventy and one hundred fifteen cases, two negative controls |
+| [Inactive parent, 2026-11-27](../experiments/phase3/document-inactive-parent-evidence-2026-11-27.json) | A failed frame in an inactive parent, a child-started navigation, and a pending traversal inside a frame, sixty-eight and one hundred nine cases, four negative controls |
 | [Dead event loop, 2026-11-27](../experiments/phase3/document-dead-send-evidence-2026-11-27.json) | A send to a dead script thread and to a killed content process, sixty-four and ninety-seven cases, two negative controls |
 | [Frame groups, 2026-11-27](../experiments/phase3/document-frame-groups-evidence-2026-11-27.json) | Sibling frames and a nested frame in one failure, sixty-three and ninety-five cases, two negative controls |
 | [Owner decisions, 2026-11-27](../experiments/phase3/document-owner-decisions-evidence-2026-11-27.json) | Frame failure notice, send-error rule, history drop; three negative controls |
@@ -233,8 +235,9 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 ## Next steps
 
 1. Continue P3.1 from the [required mechanisms](phase-3-mechanisms.md#required-upstream-and-integration-contracts).
-   - Review the frame failure notice contract before product integration. The fixtures now cover a view with several failed frames in one failure and a failed frame inside a failed frame.
-     A frame inside a healthy frame, a nested failure across event loops, and a failed send to a group remain unchecked.
+   - Review the frame failure notice contract before product integration. The fixtures now cover a view with several failed frames in one failure, a failed frame inside a failed frame, a failed frame whose inner frame runs in a healthy event loop, and a failed frame inside a healthy frame.
+     A failed send to a group remains unchecked.
+     Open owner decision: which identity the notice names for a failed frame whose parent is another frame (now the top-level document, which is not the frame's parent). The patch needed no change.
    - A send to a really dead script thread and to a killed content process now has fixtures. A serialization error to a live event loop remains unchecked and cannot be produced without a contrived engine change.
      The other send-error callers and a failed send to a group of frames remain unchecked.
    - A failed frame in an inactive parent, a navigation that the child starts, and a pending traversal inside a frame now have fixtures. The patch needed no change.
