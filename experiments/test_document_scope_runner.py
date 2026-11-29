@@ -69,8 +69,9 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         status, report = self.run_markers(False)
         self.assertEqual(status, 0)
         self.assertFalse(report["multiprocess"])
-        self.assertEqual([case["command"][1:] for case in report["cases"][:3]], [
+        self.assertEqual([case["command"][1:] for case in report["cases"][:4]], [
             ["--document-scope", "documents"], ["--document-scope", "frames"],
+            ["--document-scope", "frame-paths"],
             ["--document-scope-backend"]])
         self.assertEqual(report["repeats"], [{
             "repeat": 1, "cases": len(runner.SHARED_CASES), "assertions_complete": True}])
@@ -79,9 +80,10 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         status, report = self.run_markers(True)
         self.assertEqual(status, 0)
         self.assertTrue(report["multiprocess"])
-        self.assertEqual([case["command"][1:] for case in report["cases"][:4]], [
+        self.assertEqual([case["command"][1:] for case in report["cases"][:5]], [
             ["--document-scope-multiprocess", "documents"],
             ["--document-scope-multiprocess", "frames"],
+            ["--document-scope-multiprocess", "frame-paths"],
             ["--document-scope-multiprocess", "processes"],
             ["--document-scope-backend-multiprocess"]])
         self.assertEqual(report["repeats"], [{
@@ -110,8 +112,8 @@ class DocumentScopeRunnerTests(unittest.TestCase):
     def test_each_part_requires_each_case(self):
         # Every frame and process case, and the first, last, and parse cases of the documents part.
         documents = sorted(runner.DOCUMENT_CASES)
-        checked = {"documents": {documents[0], documents[-1], "cross-site-parser-blocked-failure"},
-                   "frames": runner.FRAME_CASES, "processes": runner.PROCESS_CASES}
+        checked = dict(runner.PARTS)
+        checked["documents"] = {documents[0], documents[-1], "cross-site-parser-blocked-failure"}
         for multiprocess in (False, True):
             for part in runner.parts(multiprocess):
                 for missing in sorted(checked[part]):
@@ -128,24 +130,25 @@ class DocumentScopeRunnerTests(unittest.TestCase):
     def test_each_part_requires_its_own_process(self):
         # A part cannot pass by printing another part's markers, even when the total is right.
         for multiprocess in (False, True):
-            with self.subTest(multiprocess=multiprocess):
-                flag = "--document-scope-multiprocess" if multiprocess else "--document-scope"
-                frames = sorted(runner.FRAME_CASES)
-                outputs = self.outputs(multiprocess)
-                outputs[f"{flag} documents"] = self.markers(
-                    "documents", runner.DOCUMENT_CASES | {frames[0]})
-                outputs[f"{flag} frames"] = self.markers("frames", set(frames[1:]))
-                status, report = self.run_markers(multiprocess, outputs)
-                self.assertEqual(status, 1)
-                self.assertFalse(self.case(report, "document-scope-documents-1")[
-                    "assertions_complete"])
-                self.assertFalse(self.case(report, "document-scope-frames-1")[
-                    "assertions_complete"])
-                self.assertFalse(report["repeats"][0]["assertions_complete"])
+            for source, destination in (("frames", "documents"), ("frame-paths", "frames")):
+                with self.subTest(multiprocess=multiprocess, source=source, destination=destination):
+                    flag = "--document-scope-multiprocess" if multiprocess else "--document-scope"
+                    moved = {min(runner.PARTS[source])}
+                    outputs = self.outputs(multiprocess)
+                    outputs[f"{flag} {source}"] = self.markers(
+                        source, runner.PARTS[source] - moved)
+                    outputs[f"{flag} {destination}"] = self.markers(
+                        destination, runner.PARTS[destination] | moved)
+                    status, report = self.run_markers(multiprocess, outputs)
+                    self.assertEqual(status, 1)
+                    for part in (source, destination):
+                        self.assertFalse(self.case(report, f"document-scope-{part}-1")[
+                            "assertions_complete"])
+                    self.assertFalse(report["repeats"][0]["assertions_complete"])
 
     def test_processes_part_runs_only_in_multiprocess_mode(self):
-        self.assertEqual(runner.parts(False), ["documents", "frames"])
-        self.assertEqual(runner.parts(True), ["documents", "frames", "processes"])
+        self.assertEqual(runner.parts(False), ["documents", "frames", "frame-paths"])
+        self.assertEqual(runner.parts(True), ["documents", "frames", "frame-paths", "processes"])
         status, report = self.run_markers(False)
         self.assertEqual(status, 0)
         self.assertFalse(any("processes" in case["name"] for case in report["cases"]))
@@ -179,7 +182,8 @@ class DocumentScopeRunnerTests(unittest.TestCase):
     def test_documented_case_counts(self):
         # The scope guide and handoff state these counts. Keep them in step with the markers.
         self.assertEqual(len(runner.DOCUMENT_CASES), 52)
-        self.assertEqual(len(runner.FRAME_CASES), 20)
+        self.assertEqual(len(runner.FRAME_CASES), 10)
+        self.assertEqual(len(runner.FRAME_PATH_CASES), 10)
         self.assertEqual(len(runner.PROCESS_CASES), 49)
         self.assertEqual(len(runner.SHARED_CASES), 72)
         self.assertEqual(len(runner.MULTIPROCESS_CASES), 121)

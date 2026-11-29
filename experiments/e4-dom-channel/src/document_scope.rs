@@ -8551,7 +8551,7 @@ fn run_documents(multiprocess: bool) -> Result<()> {
     Ok(())
 }
 
-// The frames part: failures of child frames and their containment.
+// The frames part: failures during frame parsing, navigation, and sends.
 #[allow(clippy::too_many_arguments)]
 fn frame_cases(
     servo: &Servo,
@@ -8656,6 +8656,18 @@ fn frame_cases(
         ParseFailure::DeadThreadSend,
     )?;
     println!("S1 frame-send-dead-thread: PASS ({detail})");
+    Ok(())
+}
+
+// The frame-paths part: frame groups, nested frames, and frame history.
+fn frame_path_cases(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    multiprocess: bool,
+    (failure, recovered): (&WebView, DocumentIdentity),
+) -> Result<()> {
     // One failure ends several frames of a view, or a frame and the frame inside it.
     for (group, name) in [
         (FrameGroup::Siblings, "frame-siblings-failure"),
@@ -9396,23 +9408,32 @@ fn process_cases(
 
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 52;
-const FRAME_CASES: usize = 20;
+const FRAME_CASES: usize = 10;
+const FRAME_PATH_CASES: usize = 10;
 const PROCESS_CASES: usize = 49;
+
+enum ScopePart {
+    Frames,
+    FramePaths,
+    Processes,
+}
 
 // Each part runs in its own engine process, so each part has its own deadline.
 pub(super) fn run(multiprocess: bool, part: Option<&str>) -> Result<()> {
     match part {
         Some("documents") => run_documents(multiprocess),
-        Some("frames") => run_part(multiprocess, false),
-        Some("processes") if multiprocess => run_part(multiprocess, true),
+        Some("frames") => run_part(multiprocess, ScopePart::Frames),
+        Some("frame-paths") => run_part(multiprocess, ScopePart::FramePaths),
+        Some("processes") if multiprocess => run_part(multiprocess, ScopePart::Processes),
         Some("processes") => anyhow::bail!("The processes part requires multiprocess mode"),
-        _ => anyhow::bail!("Select a document-scope part: documents, frames, or processes"),
+        _ => anyhow::bail!(
+            "Select a document-scope part: documents, frames, frame-paths, or processes"
+        ),
     }
 }
 
-// The frames and processes parts start their own engine. A fresh view at the fixture origin
-// is the independent survivor that each case checks.
-fn run_part(multiprocess: bool, processes: bool) -> Result<()> {
+// A fresh view at the fixture origin is the independent survivor that each case checks.
+fn run_part(multiprocess: bool, part: ScopePart) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(if multiprocess { 80 } else { 30 });
     let (context, servo) = start(multiprocess)?;
     // Engine errors are observations only. A case asserts on them only where it says so.
@@ -9426,25 +9447,39 @@ fn run_part(multiprocess: bool, processes: bool) -> Result<()> {
     survivor.show();
     drive_until(&servo, deadline, || survivor_delegate.loads.get() > 0)?;
     let survivor_document = identity(&servo, &survivor, deadline)?;
-    let (name, count) = if processes {
-        process_cases(
-            &servo,
-            context,
-            deadline,
-            &engine_errors,
-            (&survivor, &survivor_delegate, survivor_document),
-        )?;
-        ("processes", PROCESS_CASES)
-    } else {
-        frame_cases(
-            &servo,
-            context,
-            deadline,
-            &engine_errors,
-            multiprocess,
-            (&survivor, survivor_document),
-        )?;
-        ("frames", FRAME_CASES)
+    let (name, count) = match part {
+        ScopePart::Frames => {
+            frame_cases(
+                &servo,
+                context,
+                deadline,
+                &engine_errors,
+                multiprocess,
+                (&survivor, survivor_document),
+            )?;
+            ("frames", FRAME_CASES)
+        }
+        ScopePart::FramePaths => {
+            frame_path_cases(
+                &servo,
+                context,
+                deadline,
+                &engine_errors,
+                multiprocess,
+                (&survivor, survivor_document),
+            )?;
+            ("frame-paths", FRAME_PATH_CASES)
+        }
+        ScopePart::Processes => {
+            process_cases(
+                &servo,
+                context,
+                deadline,
+                &engine_errors,
+                (&survivor, &survivor_delegate, survivor_document),
+            )?;
+            ("processes", PROCESS_CASES)
+        }
     };
     ensure!(
         survivor_delegate.active.get() == Some(survivor_document)

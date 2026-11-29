@@ -40,7 +40,10 @@ FRAME_CASES = {
     "same-site-frame-pending-navigation-failure", "cross-site-frame-pending-navigation-failure",
     "cross-site-lone-frame-pending-navigation-failure", "frame-initial-navigation-failure",
     "frame-healthy-pending-navigation-failure", "frame-history-failure", "frame-send-failure",
-    "frame-send-dead-thread", "frame-siblings-failure", "frame-nested-failure",
+    "frame-send-dead-thread",
+}
+FRAME_PATH_CASES = {
+    "frame-siblings-failure", "frame-nested-failure",
     "frame-nested-cross-failure", "frame-in-healthy-frame-failure",
     "frame-inactive-parent-failure", "frame-future-parent-failure",
     "frame-child-navigation-failure",
@@ -74,11 +77,16 @@ PROCESS_CASES = {
     "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
 }
 # The processes part ends content processes, so it runs only in multiprocess mode.
-PARTS = {"documents": DOCUMENT_CASES, "frames": FRAME_CASES, "processes": PROCESS_CASES}
+PARTS = {
+    "documents": DOCUMENT_CASES,
+    "frames": FRAME_CASES,
+    "frame-paths": FRAME_PATH_CASES,
+    "processes": PROCESS_CASES,
+}
 MULTIPROCESS_PARTS = {"processes"}
-SHARED_CASES = DOCUMENT_CASES | FRAME_CASES
+SHARED_CASES = DOCUMENT_CASES | FRAME_CASES | FRAME_PATH_CASES
 MULTIPROCESS_CASES = SHARED_CASES | PROCESS_CASES
-assert not (DOCUMENT_CASES & FRAME_CASES or SHARED_CASES & PROCESS_CASES), "A case is in two parts"
+assert sum(map(len, PARTS.values())) == len(MULTIPROCESS_CASES), "A case is in two parts"
 # Backend loss stops the engine, so it runs in its own process after each scope case.
 BACKEND_MARKERS = {"backend-disconnection", "drop-after-backend-loss", "backend-loss prototype"}
 

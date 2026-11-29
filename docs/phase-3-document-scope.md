@@ -1067,7 +1067,8 @@ The popup's own failure then ends that event loop: a script-thread unwind, or a 
 The child frames probe lists the inactive document's frame, because it lists every frame of the view.
 It also shows that the frame is live before the failure, and that the active document has no child frame, because the newest-frame probe returns none.
 
-`frame-inactive-parent-failure` runs in the frames part, and `frame-inactive-parent-process-exit` and `frame-inactive-parent-process-kill` run in the processes part.
+`frame-inactive-parent-failure` runs in `frame-paths`.
+`frame-inactive-parent-process-exit` and `frame-inactive-parent-process-kill` run in `processes`.
 Each case loads a parent with one cross-site frame, opens the child-site popup, and then loads a second page at the parent's origin.
 The first document keeps its live frame in history.
 A popup of the active document's event loop supplies a second document that must keep its scope.
@@ -1109,7 +1110,8 @@ The host withholds the navigation's response, so the child's navigation stays pe
 - `frame-child-navigation-failure`: the child assigns a URL on a third site. The pending pipeline runs in a third event loop that the failure does not touch.
 - `frame-child-same-site-navigation-failure`: the child assigns a URL within its own site. The pending pipeline shares the failed event loop. In multiprocess mode, the probe confirms that it shares the failed content process.
 
-Each runs in the frames part, and the process exit and kill variants run in the processes part: `frame-child-navigation-process-exit`, `frame-child-navigation-process-kill`, `frame-child-same-site-navigation-process-exit`, and `frame-child-same-site-navigation-process-kill`.
+Both run in `frame-paths`. The process exit and kill variants run in `processes`.
+Those variants are `frame-child-navigation-process-exit`, `frame-child-navigation-process-kill`, `frame-child-same-site-navigation-process-exit`, and `frame-child-same-site-navigation-process-kill`.
 Before the failure, the probe shows the child's pipeline as current and a pending pipeline for the frame. The parent's frame view reports one load event and one history entry.
 The checks inside the barrier, after release, and for the popup match the other frame path cases.
 The failure closes the child's pipeline and the child's own pending pipeline. Inside the barrier, the probe shows no live current pipeline and no pending pipeline.
@@ -1136,7 +1138,8 @@ The third keeps a failed frame's other pending pipelines open, and the third-sit
 A history traversal inside a frame can wait for a response only when the target entry must reload.
 An entry needs to reload after the pipeline that held it has closed.
 The fixture therefore fails twice.
-`frame-traversal-failure` runs in the frames part, and `frame-traversal-process-exit` and `frame-traversal-process-kill` run in the processes part.
+`frame-traversal-failure` runs in `frame-paths`.
+`frame-traversal-process-exit` and `frame-traversal-process-kill` run in `processes`.
 
 The parent has one cross-site frame, which loads a first child and then a second child of the same site.
 Both children share one event loop. The first failure ends it, and the frame shows an error page in place of the second child.
@@ -1177,7 +1180,8 @@ It changes one rule of the group's bookkeeping. A frame that closes with a faile
 The fixture still finds the failed frames by the newest frame's event loop, so the outer frame fails and the inner frame does not.
 The inner frame's pipeline is healthy and live before the failure, and its event loop differs from the outer frame's.
 
-`frame-nested-cross-failure` runs in the frames part, and `frame-nested-cross-process-exit` and `frame-nested-cross-process-kill` run in the processes part.
+`frame-nested-cross-failure` runs in `frame-paths`.
+`frame-nested-cross-process-exit` and `frame-nested-cross-process-kill` run in `processes`.
 Inside the barrier, the parent has no revocation, crash notification, or terminal callback, and exactly one notice.
 The notice names only the outer frame. The inner frame is no entry, although its event loop is healthy.
 Both frames' pipelines are closed. The inner frame closed with its parent, so no process or event loop failure reached it.
@@ -1203,7 +1207,8 @@ A second popup of the outer frame's site shares the outer frame's event loop. Th
 The inner frame's crash navigation goes to its parent frame's script thread, so the outer frame's barrier, and not the top-level document's, holds that navigation.
 A third popup in the top-level document's event loop supplies a document that must keep its scope.
 
-`frame-in-healthy-frame-failure` runs in the frames part, and `frame-in-healthy-frame-process-exit` and `frame-in-healthy-frame-process-kill` run in the processes part.
+`frame-in-healthy-frame-failure` runs in `frame-paths`.
+`frame-in-healthy-frame-process-exit` and `frame-in-healthy-frame-process-kill` run in `processes`.
 Before the failure, the probe shows both frames live, with no crash details and no pending pipeline, and in different event loops.
 In multiprocess mode, the top-level document, the outer frame, and the inner frame run in three content processes that differ from the host's.
 Inside the barrier, the top-level document and the outer frame's popup have no revocation, no crash notification, and no terminal callback.
@@ -1525,10 +1530,10 @@ Fixture markers establish test order, without authentication claims.
 | Delegate panic during host unwind | All eight callbacks receive terminal errors before the original host panic reaches its handler. |
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
-The scope cases run in three parts. Each part runs in its own engine process with its own deadline.
-The documents part has fifty-two cases, and the frames part has twenty cases. Both parts run in each mode.
-The processes part has forty-nine cases. It runs only in multiprocess mode.
-The frames and processes parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
+Each scope part runs in its own engine process with its own deadline.
+Both modes run `documents` (52 cases), `frames` (10 cases), and `frame-paths` (10 cases), in that order.
+Multiprocess mode then runs `processes` (49 cases).
+The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
 Each repeat must cover seventy-two cases in single-process mode or one hundred twenty-one cases in multiprocess mode, each case once.
 Each repeat also runs the two backend loss cases in a separate engine process.
@@ -1551,7 +1556,8 @@ In single-process mode no probe reads the popup's event loop, so the closed fram
 Before the failure, the child frames probe shows the future parent's frame live with no crash details, and the active document has no child frame.
 The parent's history length is 2 before the failure, because it counts the plain page, where the past layout reports 1.
 
-`frame-future-parent-failure` runs in the frames part, and `frame-future-parent-process-exit` and `frame-future-parent-process-kill` run in the processes part.
+`frame-future-parent-failure` runs in `frame-paths`.
+`frame-future-parent-process-exit` and `frame-future-parent-process-kill` run in `processes`.
 Inside the barrier, the active document, which is the plain page that back reactivated, has no revocation, crash notification, or terminal callback, and exactly one frame notice.
 The future document's frame pipeline is closed.
 After release, the active document's eight callbacks succeed in the same document, and its retained reply passes the host allocation check.
@@ -1578,11 +1584,13 @@ A frame's own error page cannot be reloaded alone. The embedding API reloads onl
 Reload from the view's crash page is the recovery path that reloads the frame.
 This checkpoint adds a fixture and changes no patch behavior. It records what the constellation does and leaves the history policy to the owner.
 
-`frame-view-crash-history` runs in the frames part, and `frame-view-crash-history-process-exit` and `frame-view-crash-history-process-kill` run in the processes part.
+`frame-view-crash-history` runs in `frame-paths`.
+`frame-view-crash-history-process-exit` and `frame-view-crash-history-process-kill` run in `processes`.
 Each case loads a plain page, then a parent with one cross-site frame that starts at the first child, and navigates the frame to a second child of the same site.
 Before the failure, the frame is one live pipeline with no crash details and no pending pipeline. The parent's history length is 3, and the frame has fired two load events.
 In multiprocess mode, the frame runs in a content process that differs from the host's and the parent's.
-The parent's own event loop then fails, by script-thread unwind in the frames part and by content-process exit or kill in the processes part, while eight callbacks wait at the barrier.
+Eight callbacks wait at the barrier when the parent's own event loop fails.
+The script thread unwinds in `frame-paths`. The content process exits or receives a kill signal in `processes`.
 The frame's event loop is a different one, so only the view's top-level document fails.
 
 The view receives exactly one crash notification with the exact reason, and all eight callbacks finish as stale.
@@ -1649,6 +1657,8 @@ The [audit evidence](../experiments/phase3/document-audit-evidence-2026-11-23.js
 The [lifecycle evidence](../experiments/phase3/document-lifecycle-evidence-2026-11-23.json) preserves the sixteen-case checkpoint.
 The [earlier evidence](../experiments/phase3/document-scope-evidence-2026-11-22.json) preserves the nine-case checkpoint before lifecycle notifications.
 That earlier checkpoint retained identities across history activation. The current prototype deliberately changes that policy.
+
+The frame path evidence predates the harness split. Its `frames` part contains all 20 shared frame cases.
 
 All seventy-two shared cases passed in three single-process runs on macOS arm64 with software rendering.
 All one hundred twenty-one cases passed in three multiprocess runs. The case counts did not change.
@@ -1984,7 +1994,7 @@ python3 experiments/run_document_scope.py \
 ```
 
 Run the multiprocess cases with independent 90-second process deadlines.
-The runner runs the documents, frames, and processes parts of each repeat as separate processes:
+Each repeat starts a separate process for `documents`, `frames`, `frame-paths`, and `processes`, in that order.
 
 ```sh
 python3 experiments/run_document_scope.py \

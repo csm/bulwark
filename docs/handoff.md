@@ -26,17 +26,18 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-Work started from `079e3da` on `main` (the owner decisions record). This checkpoint is the commit that follows it. Its engine patch hash is `a7e2e8fe…`; the previous hash was `0fb160a5…`.
+The harness split starts from `ef3d9ad` on `main`. It gives the existing frame cases two independent engine processes and deadlines.
+The engine patch hash is `a7e2e8fe…`.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
-The [frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) records the current runs.
-This checkpoint changes the engine patch, the fixture, and documents. The runner and its tests are unchanged. The patch implements the 2026-11-28 owner decisions on the frame failure notice: each failed frame now has a structured path from the document that contains it, including an inactive back or forward entry.
-The [whole-view crash history evidence](../experiments/phase3/document-view-crash-history-evidence-2026-11-28.json) records the previous checkpoint, whose patch hash `0fb160a5…` matches `d848856`.
+The [frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) records the most recent native runs, before the split.
+Its patch implements the owner decision on frame failure notices. Each failed frame has a structured path from the document that contains it, including an inactive back or forward entry.
+The [whole-view crash history evidence](../experiments/phase3/document-view-crash-history-evidence-2026-11-28.json) records an earlier checkpoint with patch hash `0fb160a5…`.
 
 ## Current engineering task
 
 Crash-recovery and document-lifecycle correctness for the S1 document-scope prototype.
-The owner required three behaviors. Each is implemented in the experimental engine patch and covered by fixture evidence at this checkpoint:
+The owner required three behaviors. The experimental engine patch implements them. The retained fixture evidence covers each behavior.
 
 | Required behavior | Status |
 |---|---|
@@ -45,7 +46,8 @@ The owner required three behaviors. Each is implemented in the experimental engi
 | Preserve the correct original document sandboxing state during recovery and reload | Implemented. The crash page's load data carries the original sandboxing flags, and reload restores them even after history rebuilds the crash page. See [crash error page audit](phase-3-document-scope.md#crash-error-page-audit). |
 
 The other documented P3.1 prerequisites stay explicitly open; see [Open requirements](#open-requirements).
-The next concrete work is the open fixture gaps and contract reviews under [Next steps](#next-steps). No new milestone is authorized.
+The next fixture must check an exact frame failure path with at least three steps. See [Next steps](#next-steps) for the remaining fixture gaps and contract reviews.
+No new milestone is authorized.
 
 ## Files expected to change
 
@@ -96,18 +98,18 @@ python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 
 Expected results at this checkpoint:
 
-- Seventy-two shared cases pass in single-process mode (documents part: 52, frames part: 20). Multiprocess mode adds the processes part (49 cases) for one hundred twenty-one total. The counts did not change.
+- Single-process mode runs 72 scope cases. It runs 52 in `documents`, 10 in `frames`, and 10 in `frame-paths`.
+- Multiprocess mode adds 49 cases in `processes` for a total of 121.
 - Every frame notice case asserts the exact path. A frame in the active parent has a one-step path under the active document. A frame inside a healthy frame has two steps. A frame of an inactive or future-entry parent has a one-step path under the inactive document, with `active` false. The inactive root grants no scope.
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
 - Both backend loss cases pass in their own engine processes in each mode. Both existing Servo controls pass.
-- The two current negative controls fail at their first dependent case, and the documents part passes with them.
-  Rooting each path at the active document fails at `frame-inactive-parent-failure` in both modes and at `frame-inactive-parent-process-exit`. The frames part passes fourteen cases and the processes part thirty-five. The future-entry case follows and is not reached.
-  Truncating each path to the failed frame fails at `frame-in-healthy-frame-failure` in both modes and at `frame-in-healthy-frame-process-exit`. The frames part passes twelve cases and the processes part thirty-four.
-  See [Local evidence](phase-3-document-scope.md#local-evidence) for the exact failure points.
-  The earlier controls (frame history left open in a whole-view crash, a skipped future-entry parent, a frame inside a failed frame counted as failed whatever its event loop, contained frames restricted to direct children of the top-level document, an inactive parent, one entry for each frame, a pending traversal as history, a failed frame's other pending pipelines, the send-error rule and probe order, one notice for each failed frame, removal of the nested-frame guards, no notice, no history drop) were not rerun.
-- All 61 portable tests, formatting, and portable/probe Clippy (warnings denied) pass. Python syntax checks and twelve runner tests pass. The portable test count did not change.
-- The build in the check above names `target/phase3-document-backend`. A preparation directory must not exist yet, so the current runs used `target/phase3-framepath-v2`.
-- The multiprocess frames part took 54.4 seconds against its 80-second fixture deadline, a margin of about 26 seconds. The previous checkpoint took 56.7 to 56.9 seconds. This checkpoint adds no case. The next frame cases need a plan for that part, such as a split.
+
+All 12 runner tests passed with a fake binary. The 61 portable tests, Python syntax, Rust formatting, and portable Clippy checks also passed.
+The patched E4 fixture passed Clippy with `--features document-scope-multiprocess -- -D warnings`. Servo dependencies emitted their existing warnings.
+A static comparison matched all 20 frame markers to the order in the six retained native runs.
+Native execution and timing for the split remain pending. Servo could not initialize a Surfman IOSurface in this environment.
+The last multiprocess run of the 20-case frames part took 54.4 seconds against its 80-second fixture deadline.
+See [Local evidence](phase-3-document-scope.md#local-evidence) for the previous negative controls and timing.
 
 These fixture runs need native macOS graphics and window-server access.
 Run them on the host. Do not change or attempt to circumvent the agent's execution environment.
@@ -211,7 +213,7 @@ Each evidence file records runs, source and binary hashes, negative controls, an
 
 | Evidence | Checkpoint |
 |---|---|
-| [Frame path, 2026-11-28](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) | Current: the frame failure notice names each failed frame by a path from its containing document, including an inactive entry, seventy-two and one hundred twenty-one cases, two negative controls |
+| [Frame path, 2026-11-28](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) | Latest native runs before the split. The notice names each failed frame by a path from its containing document. The runs cover 72 and 121 cases and two negative controls. |
 | [Whole-view crash history, 2026-11-28](../experiments/phase3/document-view-crash-history-evidence-2026-11-28.json) | A whole-view crash with a frame in history, then back, forward, reload, and traversal inside the frame, seventy-two and one hundred twenty-one cases, one negative control |
 | [Future-entry parent, 2026-11-28](../experiments/phase3/document-future-parent-evidence-2026-11-28.json) | A failed frame in a parent that is a future history entry, seventy-one and one hundred eighteen cases, one negative control |
 | [Nested failure, 2026-11-28](../experiments/phase3/document-nested-failure-evidence-2026-11-28.json) | A failed frame that contains a frame in a healthy event loop, and a failed frame inside a healthy frame, seventy and one hundred fifteen cases, two negative controls |
@@ -249,9 +251,10 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 ## Next steps
 
 1. Continue P3.1 from the [required mechanisms](phase-3-mechanisms.md#required-upstream-and-integration-contracts).
+   - Add a `frame-paths` fixture for a failed frame with at least two healthy ancestor frames. Assert the full path from the containing document.
    - Review the frame failure notice contract before product integration. The fixtures now cover a view with several failed frames in one failure, a failed frame inside a failed frame, a failed frame whose inner frame runs in a healthy event loop, and a failed frame inside a healthy frame.
      A failed send to a group remains unchecked.
-     The notice now names each failed frame by a structured path from its containing document, as the owner decided on 2026-11-28. Review the path shape before product integration. No fixture has a path of more than two steps.
+     The notice names each failed frame by a structured path from its containing document. Review the path shape before product integration.
    - A send to a really dead script thread and to a killed content process now has fixtures. A serialization error to a live event loop remains unchecked and cannot be produced without a contrived engine change.
      The other send-error callers and a failed send to a group of frames remain unchecked.
    - A failed frame in an inactive parent, a navigation that the child starts, and a pending traversal inside a frame now have fixtures. The patch changed only for the notice's path.
