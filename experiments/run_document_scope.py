@@ -49,7 +49,7 @@ FRAME_PATH_CASES = {
     "frame-child-navigation-failure",
     "frame-child-same-site-navigation-failure", "frame-traversal-failure",
     "frame-view-crash-history", "frame-three-step-path-failure",
-    "frame-parent-loop-pending-failure",
+    "frame-parent-loop-pending-failure", "frame-sibling-pending-failure",
 }
 PROCESS_CASES = {
     "content-process-failure", "content-process-kill", "shared-process-close",
@@ -75,6 +75,7 @@ PROCESS_CASES = {
     "frame-child-same-site-navigation-process-exit",
     "frame-child-same-site-navigation-process-kill",
     "frame-parent-loop-pending-process-exit", "frame-parent-loop-pending-process-kill",
+    "frame-sibling-pending-process-exit", "frame-sibling-pending-process-kill",
     "frame-traversal-process-exit", "frame-traversal-process-kill",
     "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
 }
