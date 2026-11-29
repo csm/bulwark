@@ -7293,6 +7293,125 @@ fn start(multiprocess: bool) -> Result<(Rc<SoftwareRenderingContext>, Servo)> {
     Ok((context, servo))
 }
 
+// Traverse two intercepted origins in a separate view, preserving the other fixtures' state.
+fn cross_origin_history(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+) -> Result<()> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    // Traverse between two locally intercepted origins and verify each activation's scope.
+    load(servo, &view, deadline, "/cross-origin-history-a")?;
+    let cross_a = identity(servo, &view, deadline)?;
+    let ticket_a = delegate.ticket(cross_a)?;
+    let reply_a = scoped(servo, &view, deadline, cross_a, "'from-a'")?;
+    ensure!(
+        reply_a
+            .as_ref()
+            .is_ok_and(|reply| reply.document == cross_a
+                && reply.value == JSValue::String("from-a".into())),
+        "First control failed"
+    );
+    view.load(url::Url::parse(&format!(
+        "{FRAME_ORIGIN}/cross-origin-history-b"
+    ))?);
+    wait_marker(servo, &view, deadline, "/cross-origin-history-b")?;
+    let cross_b = identity(servo, &view, deadline)?;
+    let ticket_b = delegate.ticket(cross_b)?;
+    let reply_b = scoped(servo, &view, deadline, cross_b, "'from-b'")?;
+    ensure!(
+        reply_b
+            .as_ref()
+            .is_ok_and(|reply| reply.document == cross_b
+                && reply.value == JSValue::String("from-b".into())),
+        "Second control failed"
+    );
+    ensure!(
+        cross_a != cross_b,
+        "Cross-origin navigation retained identity"
+    );
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    wait_marker(servo, &view, deadline, "/cross-origin-history-a")?;
+    let back = identity(servo, &view, deadline)?;
+    ensure!(
+        back != cross_a && back != cross_b,
+        "Back revived an old scope"
+    );
+    ensure!(
+        back.pipeline_id() == cross_a.pipeline_id(),
+        "Back did not retain the first pipeline"
+    );
+    ensure!(
+        delegate.active.get() == Some(back),
+        "Back activation missing"
+    );
+    stale(scoped(servo, &view, deadline, cross_a, "'obsolete'")?)?;
+    stale(scoped(servo, &view, deadline, cross_b, "'obsolete'")?)?;
+    delegate.reject(ticket_a, reply_a)?;
+    text(
+        scoped(servo, &view, deadline, back, "String(window.origin)")?,
+        back,
+        ORIGIN,
+    )?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            back,
+            "document.querySelector('h1').textContent",
+        )?,
+        back,
+        "/cross-origin-history-a",
+    )?;
+    let traversal = view.go_forward(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    wait_marker(servo, &view, deadline, "/cross-origin-history-b")?;
+    let restored = identity(servo, &view, deadline)?;
+    ensure!(
+        restored != cross_a && restored != cross_b && restored != back,
+        "Forward revived an old scope"
+    );
+    ensure!(
+        restored.pipeline_id() == cross_b.pipeline_id(),
+        "Forward did not retain the second pipeline"
+    );
+    ensure!(
+        delegate.active.get() == Some(restored),
+        "Forward activation missing"
+    );
+    stale(scoped(servo, &view, deadline, back, "'obsolete'")?)?;
+    stale(scoped(servo, &view, deadline, cross_b, "'obsolete'")?)?;
+    delegate.reject(ticket_b, reply_b)?;
+    text(
+        scoped(servo, &view, deadline, restored, "String(window.origin)")?,
+        restored,
+        FRAME_ORIGIN,
+    )?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            restored,
+            "document.querySelector('h1').textContent",
+        )?,
+        restored,
+        "/cross-origin-history-b",
+    )?;
+    Ok(())
+}
+
 // The documents part: lifecycle, host gate, cancellation, interruption, unwinds of top-level
 // documents, release, callback and delegate panics, and explicit shutdown.
 fn run_documents(multiprocess: bool) -> Result<()> {
@@ -8099,6 +8218,9 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         "S1 history: PASS (retained_identity={})",
         restored == history_a
     );
+
+    cross_origin_history(&servo, context.clone(), deadline)?;
+    println!("S1 cross-origin-history: PASS (back and forward activate fresh scopes)");
 
     let before_redirect = restored;
     let redirect_ticket = delegate.ticket(before_redirect)?;
@@ -10181,7 +10303,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 53;
+const DOCUMENT_CASES: usize = 54;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 13;
 const PROCESS_CASES: usize = 57;

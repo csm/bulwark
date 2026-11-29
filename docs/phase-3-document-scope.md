@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 76 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 77 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -1457,6 +1457,13 @@ The third control drops the result but keeps the `Content-Type` header. Reload t
 Each control failed in all three runs of each mode, and each stops at its first failure.
 Both backend loss cases and both existing Servo controls pass with each control.
 
+## Cross-origin history reactivation
+
+The `cross-origin-history` case navigates between two intercepted fixture origins, then traverses back and forward.
+At each destination, it checks the host activation, a fresh incarnation on the retained pipeline, and the page origin and content.
+The engine rejects obsolete scopes. The host rejects retained replies from both original activations before allocation.
+The case runs in both modes. Native execution is pending.
+
 ## JavaScript URL history entry
 
 The owner decided that crash recovery must drop an inactive `javascript:` URL history entry, per the [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-27).
@@ -1763,11 +1770,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (53 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
+Both modes run `documents` (54 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
 Multiprocess mode then runs `processes` (57 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 76 cases. Multiprocess mode runs 133 cases.
+Each repeat must cover each case once. Single-process mode runs 77 cases. Multiprocess mode runs 134 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2211,7 +2218,7 @@ The owner accepted the upstream recovery that replaces a healthy active document
 The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) describe both.
 Upstream review must settle delegate and callback panic propagation, precedence, and suppression during an existing unwind.
 The host allocation counter does not establish registry revocation, retained-node memory bounds, or production scheduling.
-The lifecycle audit must cover remaining replacement paths, including `srcdoc`, parser-time resets, and cross-origin history reactivation.
+The lifecycle audit still needs replacement paths including `srcdoc` and parser-time resets. The cross-origin history fixture awaits native execution.
 Upstream review must settle the conservative history policy and lifecycle API.
 
 S2 still needs the complete current document identity on protocol messages.
