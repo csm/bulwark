@@ -79,6 +79,7 @@ const INSERTED_SCRIPT: &str = "(() => { const s = document.createElement('script
 fn fixture_markup(path: &str) -> &'static str {
     match path {
         "/other" => "<iframe src='/child'></iframe>",
+        "/srcdoc-replacement" => r#"<iframe srcdoc="<p id='child'>first</p>"></iframe>"#,
         SRCDOC_PARENT => {
             "<iframe srcdoc=\"<script>window.marker='srcdoc-child'</script><script src='/held-srcdoc-script'></script><p id='after-srcdoc'>\"></iframe>"
         }
@@ -7412,6 +7413,111 @@ fn cross_origin_history(
     Ok(())
 }
 
+// Replace a same-origin child document without changing the top-level scope.
+fn srcdoc_replacement(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+) -> Result<()> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    load(servo, &view, deadline, "/srcdoc-replacement")?;
+    let parent = identity(servo, &view, deadline)?;
+    let child_state = "frames[0]?.location.href + ':' + (frames[0]?.document.querySelector('#child')?.textContent || '')";
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        child_state,
+        "about:srcdoc:first",
+    )?;
+    let mut before = None;
+    drive_until(servo, deadline, || {
+        let frames = child_frames(&view);
+        if frames.len() == 1 {
+            before = frames
+                .into_iter()
+                .find(|frame| frame.live && !frame.pending && frame.crash.is_none());
+        }
+        before.is_some()
+    })?;
+    let before = before.unwrap();
+    let ticket = delegate.ticket(parent)?;
+    let generation = delegate.generation.get();
+    let events = delegate.events.borrow().len();
+    let notices = delegate.frame_failures.borrow().len();
+    let reply = scoped(servo, &view, deadline, parent, "'retained-parent'")?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            "document.querySelector('iframe').setAttribute('srcdoc', '<p id=child>second</p>'); 'replaced'",
+        )?,
+        parent,
+        "replaced",
+    )?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        child_state,
+        "about:srcdoc:second",
+    )?;
+    let mut after = None;
+    drive_until(servo, deadline, || {
+        let frames = child_frames(&view);
+        if frames.len() == 1 {
+            after = frames.into_iter().find(|frame| {
+                frame.live
+                    && !frame.pending
+                    && frame.crash.is_none()
+                    && frame.pipeline != before.pipeline
+            });
+        }
+        after.is_some()
+    })?;
+    ensure!(
+        after.unwrap().context == before.context,
+        "Replacement changed child context"
+    );
+    ensure!(
+        !delegate.crashed.get() && delegate.frame_failures.borrow().len() == notices,
+        "Child replacement reported a failure"
+    );
+    ensure!(
+        identity(servo, &view, deadline)? == parent
+            && delegate.active.get() == Some(parent)
+            && delegate.generation.get() == generation,
+        "Child replacement changed parent scope"
+    );
+    ensure!(
+        !delegate.events.borrow()[events..]
+            .iter()
+            .any(|event| matches!(event, DocumentLifecycle::Active(_))),
+        "Child replacement changed parent activation"
+    );
+    ensure!(
+        delegate.deliver(ticket, reply),
+        "Parent retained reply was rejected"
+    );
+    text(
+        scoped(servo, &view, deadline, parent, child_state)?,
+        parent,
+        "about:srcdoc:second",
+    )?;
+    view.close_for_document_scope_probe();
+    drive_until(servo, deadline, || delegate.closed.get())?;
+    Ok(())
+}
+
 // The documents part: lifecycle, host gate, cancellation, interruption, unwinds of top-level
 // documents, release, callback and delegate panics, and explicit shutdown.
 fn run_documents(multiprocess: bool) -> Result<()> {
@@ -8218,6 +8324,9 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         "S1 history: PASS (retained_identity={})",
         restored == history_a
     );
+
+    srcdoc_replacement(&servo, context.clone(), deadline)?;
+    println!("S1 srcdoc-replacement: PASS (child pipeline replaced, parent scope retained)");
 
     cross_origin_history(&servo, context.clone(), deadline)?;
     println!("S1 cross-origin-history: PASS (back and forward activate fresh scopes)");
@@ -10303,7 +10412,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 54;
+const DOCUMENT_CASES: usize = 55;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 13;
 const PROCESS_CASES: usize = 57;

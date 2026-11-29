@@ -17,7 +17,7 @@ DOCUMENT_CASES = {
     "initial-blank-and-tagged-result", "lifecycle-readiness-and-current-delivery",
     "same-document-navigation", "held-A-after-B-and-unscoped-control",
     "queued-reset-race-and-pipeline-collision", "serialization-reset",
-    "delayed-host-delivery", "host-cancellation", "reload", "history", "cross-origin-history", "redirect",
+    "delayed-host-delivery", "host-cancellation", "reload", "history", "cross-origin-history", "srcdoc-replacement", "redirect",
     "failed-load", "cross-view", "subframe-isolation", "close", "injected-crash",
     "script-created-initial-document", "javascript-url-replacement",
     "script-thread-failure-and-callback-cleanup", "unconstructed-view-failure",
