@@ -5,7 +5,7 @@
 Bulwark is an open-source, programmable web browser written in Rust,
 built around the Servo browser engine. Inspired by Emacs, it aims to
 provide a highly customizable and extensible browsing environment
-through a programmable core and a Clojure-like scripting language.
+through a programmable core and a Clojure dialect that runs on Rust.
 
 The goal is to make Bulwark suitable both as a general-purpose daily
 driver and as a foundation for specialized browsing workflows.
