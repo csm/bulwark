@@ -337,6 +337,7 @@ The [three-step frame path](#three-step-frame-path) adds one shared case, for a 
 The [healthy pending navigation in the parent's event loop](#healthy-pending-navigation-in-the-parents-event-loop) adds one shared case, for a total of 123 cases in multiprocess mode.
 The [exit and kill variants of that layout](#healthy-pending-navigation-in-the-parents-event-loop) add two multiprocess cases, for a total of 125.
 The [sibling frame with a pending navigation in the parent's event loop](#sibling-frame-with-a-pending-navigation-in-the-parents-event-loop) adds one shared case and two multiprocess cases, for a total of 128.
+The [exit and kill variants of the three-step frame path](#exit-and-kill-variants-of-the-three-step-path) add two multiprocess cases, for a total of 130.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -927,6 +928,7 @@ The [inactive parent](#frame-in-an-inactive-parent), [future-entry parent](#fram
 The [nested failure across event loops](#nested-failure-across-event-loops) section covers a failed frame whose inner frame runs in a healthy event loop.
 The [local evidence](#local-evidence) section describes both path controls. One substituted the active root. The other removed the intermediate step.
 The [three-step fixture](#three-step-frame-path) passed static checks at `4b8d00b`. It then passed natively in the [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json).
+Its [exit and kill variants](#exit-and-kill-variants-of-the-three-step-path) passed natively in the [three-step process evidence](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json).
 
 ### Frame failure notice integration review
 
@@ -1263,7 +1265,21 @@ After the barrier, the failed frame must get an error page in a new pipeline und
 Both ancestor frame records must match their records before the failure.
 The top-level document and the independent view keep their scopes.
 
-This fixture passed native runs in both modes. Content-process exit and kill use the existing two-step fixture.
+This fixture passed native runs in both modes. Its exit and kill variants are in the [next section](#exit-and-kill-variants-of-the-three-step-path).
+
+### Exit and kill variants of the three-step path
+
+`processes` also runs the three-step layout with a content-process exit and with a host SIGKILL.
+The markers are `frame-three-step-path-process-exit` and `frame-three-step-path-process-kill`. They run directly after the two-step variants.
+Both cases use the same fixture function, layout, and checks as the script-thread case.
+The probe ends the process of the leaf frame's site, through the popup that shares it. That process is a fixture-owned child.
+Before the failure, multiprocess mode requires three content processes that differ from the host's and from each other: the top-level document's, the outer frame's, and the leaf frame's.
+The middle frame shares the outer frame's event loop, so it runs in the outer frame's process. No probe reads the middle frame's process.
+The top-level document's process and the ancestors' process stay alive.
+Every shared check holds. There is exactly one notice with the same three ordered steps from the active root, and its reason is `Content process disconnected`.
+The leaf frame gets a crash page in a new event loop under the same middle frame. Both ancestor frame records do not change, and the top-level document and the outer frame keep their processes.
+The engine patch needed no change.
+Both cases passed natively in three repeats. They are in the [three-step process evidence](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json).
 
 ## Healthy pending navigation in the parent's event loop
 
@@ -1666,6 +1682,7 @@ Fixture markers establish test order, without authentication claims.
 | Frame in an inactive parent | A popup of the frame's site fails the frame's event loop after the view navigated away from the frame's parent. The active document keeps its scope, and eight held callbacks succeed. The inactive document's frame gets an error page, and back restores that document with a new identity and the same error page. The one notice names the active document as context, and its frame's path starts at the inactive document. |
 | Frame in an inactive parent process exit and kill (multiprocess only) | The frame's shared process exits or is killed. The same checks pass. |
 | Child-started frame navigation | A cross-site child assigns its own `location`, to a third site or within its site, and its response is withheld. The child's event loop fails. The parent keeps its document, one notice names the frame, the pending navigation closes, history gains no entry, and the error page replaces the child. |
+| Three-step frame path process exit and kill (multiprocess only) | The leaf frame's process exits or is killed under two healthy ancestor frames. The ancestors' process and the top-level document's process stay alive. The notice has the same three ordered steps, and the same checks pass. |
 | Parent-loop pending process exit and kill (multiprocess only) | The failed frame's own process exits or is killed while its pending navigation waits in the parent's process. The parent's process stays alive, and the same checks pass. |
 | Child-started frame navigation process exit and kill (multiprocess only) | The same two cases end the child's process. In the same-site case, the probe shows the pending pipeline in the failed process. |
 | Pending traversal inside a frame | Back inside a frame starts a traversal whose new pipeline waits alone in a new event loop, after an earlier failure. That event loop fails. The parent keeps its document and receives a second notice, the host receives the traversal's completion, and a second error page replaces the first. |
@@ -1694,10 +1711,10 @@ Fixture markers establish test order, without authentication claims.
 
 Each scope part runs in its own engine process with its own deadline.
 Both modes run `documents` (52 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
-Multiprocess mode then runs `processes` (53 cases).
+Multiprocess mode then runs `processes` (55 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 75 cases. Multiprocess mode runs 128 cases.
+Each repeat must cover each case once. Single-process mode runs 75 cases. Multiprocess mode runs 130 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -1785,13 +1802,14 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [sibling pending evidence](../experiments/phase3/document-sibling-pending-evidence-2026-11-28.json) records the current runs. The engine patch is unchanged, with hash `a7e2e8fe…`.
-It adds the sibling frame case and its exit and kill variants. The runs passed on the host in three repeats of each mode: 75 cases in single-process mode and 128 in multiprocess mode.
-Part times in seconds: single-process `documents` 6.3 to 6.4, `frames` 8.3, `frame-paths` 11.7 to 11.8.
-Multiprocess `documents` 37.4, `frames` 25.3 to 25.4, `frame-paths` 39.3 to 39.4, `processes` 38.6 to 38.7, each against an 80-second fixture deadline. The runner took 1:27 and 7:10 of wall time.
-The `processes` part took 37.1 to 37.2 seconds before the two new cases. They added about 1.5 seconds, so the margin is about 41 seconds.
-The `frame-paths` part took 36.7 to 36.8 seconds before the new case. It added about 2.6 seconds.
+The [three-step process evidence](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json) records the current runs. The engine patch is unchanged, with hash `a7e2e8fe…`.
+It adds the exit and kill variants of the three-step frame path. The runs passed on the host in three repeats of each mode: 75 cases in single-process mode and 130 in multiprocess mode.
+Part times in seconds: single-process `documents` 6.4 to 9.4, `frames` 8.3 to 8.4, `frame-paths` 11.7 to 11.8.
+Multiprocess `documents` 37.3 to 37.4, `frames` 25.4 to 25.5, `frame-paths` 39.5 to 39.6, `processes` 40.3 to 40.5, each against an 80-second fixture deadline. The runner took 1:30 and 7:16 of wall time.
+The `processes` part took 38.6 to 38.7 seconds before the two new cases. They added about 1.8 seconds, so the margin is about 39 seconds.
+The first single-process `documents` repeat took 9.4 seconds and the other two took 6.4. An earlier checkpoint saw the same kind of slow first repeat. Its cause is not established.
 The evidence records no negative control.
+The [sibling pending evidence](../experiments/phase3/document-sibling-pending-evidence-2026-11-28.json) records the previous runs, which hold the sibling frame case and its exit and kill variants, with 75 and 128 cases.
 The [parent-loop process evidence](../experiments/phase3/document-parent-loop-process-evidence-2026-11-28.json) records the previous runs, which hold the exit and kill variants of the parent-loop pending layout, with 74 and 125 cases.
 The [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json) records the previous runs, which hold the first native runs of the split harness, the three-step case, and the parent-loop pending case, with 123 cases in multiprocess mode.
 The [frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) records the earlier runs, source hashes, binary hashes, the two negative controls, and local checks.

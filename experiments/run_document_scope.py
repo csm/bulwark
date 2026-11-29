@@ -69,6 +69,7 @@ PROCESS_CASES = {
     "frame-nested-process-exit", "frame-nested-process-kill", "frame-send-dead-process",
     "frame-nested-cross-process-exit", "frame-nested-cross-process-kill",
     "frame-in-healthy-frame-process-exit", "frame-in-healthy-frame-process-kill",
+    "frame-three-step-path-process-exit", "frame-three-step-path-process-kill",
     "frame-inactive-parent-process-exit", "frame-inactive-parent-process-kill",
     "frame-future-parent-process-exit", "frame-future-parent-process-kill",
     "frame-child-navigation-process-exit", "frame-child-navigation-process-kill",
