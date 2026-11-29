@@ -85,6 +85,10 @@ fn fixture_markup(path: &str) -> &'static str {
         WRITE_PARENT => {
             "<script>document.write(\"<script src='/held-write-script'><\\/script><p id='after-write'>\")</script>"
         }
+        // A sandboxed frame opens its popup when its parent asks, and reports when it runs.
+        INHERITED_FRAME => {
+            "<script>addEventListener('message', event => { if (event.data === 'open') window.open('/inherited-sandbox-popup') }); parent.postMessage('ready', '*')</script>"
+        }
         _ => "",
     }
 }
@@ -6642,6 +6646,424 @@ fn frame_view_crash_history(
     ))
 }
 
+const INHERITED_OPENER: &str = "/inherited-sandbox-opener";
+const INHERITED_FRAME: &str = "/inherited-sandbox-frame";
+const INHERITED_POPUP: &str = "/inherited-sandbox-popup";
+const INHERITED_SECOND: &str = "/inherited-sandbox-second";
+const INHERITED_NEXT: &str = "/inherited-sandbox-next";
+
+// The origin, the page's own marker script, and an inserted script. A document with the
+// sandboxed-scripts flag runs neither script. Call it once in each document.
+fn sandbox_state() -> String {
+    format!("String(window.origin) + '|' + String(window.marker) + '|' + {INSERTED_SCRIPT}")
+}
+
+// The popup's inherited sandboxing: an opaque origin, and scripts run.
+fn inherited_state(path: &str) -> String {
+    format!("null|{path}|true")
+}
+// Servo's error page has every sandboxing flag, so it runs no scripts.
+const CRASH_STATE: &str = "null|undefined|undefined";
+
+// Fail a view's own top-level document, so the view fails as a whole. Return its crash page.
+fn fail_view(
+    servo: &Servo,
+    (view, delegate): (&WebView, &Rc<Delegate>),
+    deadline: Instant,
+    document: DocumentIdentity,
+    failure: ParseFailure,
+) -> Result<DocumentIdentity> {
+    let reason = failure.reason();
+    let before = delegate.crash_reasons.borrow().len();
+    let ticket = delegate.ticket(document)?;
+    let reply = scoped(servo, view, deadline, document, "'before-view-failure'")?;
+    ensure!(reply.is_ok(), "View failure control failed");
+    let queue = || CleanupAudit::queue(view, Some(document), delegate, true);
+    let audit = match failure {
+        ParseFailure::ScriptThread => {
+            view.crash_script_thread_for_document_scope_probe();
+            queue()
+        }
+        ParseFailure::ProcessExit => {
+            view.with_terminating_content_process_for_document_scope_probe(queue)
+        }
+        ParseFailure::ProcessKill => {
+            view.with_killed_content_process_for_document_scope_probe(queue)
+        }
+        ParseFailure::Send | ParseFailure::DeadThreadSend | ParseFailure::DeadProcessSend => {
+            unreachable!("Only frame paths cover a failed send")
+        }
+    };
+    drive_until(servo, failure.wait(deadline), || {
+        audit.calls.get() == 8 && delegate.crash_reasons.borrow().len() > before
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "View failure {} did not revoke: {error}; active={:?}, calls={}",
+            failure.how(),
+            delegate.active.get(),
+            audit.calls.get()
+        )
+    })?;
+    audit.check()?;
+    ensure!(
+        delegate.crash_reasons.borrow()[before..] == [reason]
+            && view.pending_evaluations_for_document_scope_probe() == 0,
+        "Unexpected failure notifications: {:?}",
+        delegate.crash_reasons.borrow()
+    );
+    delegate.reject(ticket, reply)?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != document)
+    })?;
+    let crash = identity(servo, view, deadline)?;
+    crash_page(servo, view, deadline, crash, reason)?;
+    text(
+        scoped(servo, view, deadline, crash, &sandbox_state())?,
+        crash,
+        CRASH_STATE,
+    )?;
+    stale(scoped(servo, view, deadline, document, "'obsolete'")?)?;
+    Ok(crash)
+}
+
+// Reload a crash page and return the new document after its load event. A fetched reload
+// activates at its response headers, before its scripts run.
+fn reload_crash_page(
+    servo: &Servo,
+    (view, delegate): (&WebView, &Delegate),
+    deadline: Instant,
+    crash: DocumentIdentity,
+) -> Result<DocumentIdentity> {
+    view.reload();
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != crash)
+    })?;
+    let reloaded = identity(servo, view, deadline)?;
+    drive_until(servo, deadline, || {
+        readiness(delegate, reloaded).contains(&"load-complete")
+    })?;
+    Ok(reloaded)
+}
+
+// A popup that a sandboxed frame opens inherits the frame's sandboxing flags. The frame has
+// `allow-scripts` and `allow-popups` but not `allow-popups-to-escape-sandbox`, so the popup has
+// an opaque origin and runs scripts. Its own document fails, so the popup fails as a whole view.
+// Reload from its crash page must restore the inherited flags. So must back to an earlier page
+// whose pipeline recovery closed, and reload after a later failure closes that crash page in
+// history and back rebuilds it in a new pipeline.
+#[allow(clippy::too_many_arguments)]
+fn inherited_sandbox_failure(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    multiprocess: bool,
+    survivor: (&WebView, DocumentIdentity),
+    failure: ParseFailure,
+) -> Result<String> {
+    let reason = failure.reason();
+    let opener_delegate = Rc::new(Delegate::default());
+    *opener_delegate.frame_markup.borrow_mut() = Some((
+        INHERITED_OPENER.into(),
+        format!(
+            "{FRAME_LISTENER}<iframe sandbox='allow-scripts allow-popups' src='{INHERITED_FRAME}'></iframe>"
+        ),
+    ));
+    let opener = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse(&format!("{ORIGIN}{INHERITED_OPENER}"))?)
+        .delegate(opener_delegate.clone())
+        .build();
+    drive_until(servo, deadline, || opener_delegate.active.get().is_some())?;
+    wait_marker(servo, &opener, deadline, INHERITED_OPENER).context("The opener did not load")?;
+    let opener_document = identity(servo, &opener, deadline)?;
+    wait_text(
+        servo,
+        &opener,
+        deadline,
+        opener_document,
+        "String(window.frameState)",
+        "ready",
+    )?;
+    let frames = child_frames(&opener);
+    ensure!(
+        frames.len() == 1 && frames[0].live && frames[0].crash.is_none(),
+        "The sandboxed frame was not live: {frames:?}"
+    );
+    let frame_pipeline = frames[0].pipeline;
+    text(
+        scoped(
+            servo,
+            &opener,
+            deadline,
+            opener_document,
+            "frames[0].postMessage('open', '*'); 'opening'",
+        )?,
+        opener_document,
+        "opening",
+    )?;
+    drive_until(servo, deadline, || {
+        !opener_delegate.popups.borrow().is_empty()
+    })?;
+    let delegate = Rc::new(Delegate::default());
+    let popup = opener_delegate
+        .popups
+        .borrow_mut()
+        .pop()
+        .unwrap()
+        .builder(context.clone())
+        .delegate(delegate.clone())
+        .build();
+    // The popup has no top browsing context until its initial document activates.
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &popup, deadline, INHERITED_POPUP).context("The popup did not load")?;
+    let document = identity(servo, &popup, deadline)?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, document).contains(&"load-complete")
+    })?;
+    text(
+        scoped(servo, &popup, deadline, document, &sandbox_state())?,
+        document,
+        &inherited_state(INHERITED_POPUP),
+    )
+    .context("The popup did not inherit the frame's flags")?;
+    let processes = multiprocess.then(|| {
+        (
+            opener.content_process_id_for_document_scope_probe(),
+            opener.frame_content_process_id_for_document_scope_probe(),
+        )
+    });
+    if let Some((opener_process, frame_process)) = processes {
+        let host = std::process::id();
+        let popup_process = popup.content_process_id_for_document_scope_probe();
+        ensure!(
+            opener_process != host
+                && frame_process != host
+                && popup_process != host
+                && frame_process != opener_process
+                && popup_process != opener_process
+                && popup_process != frame_process,
+            "The opener, its sandboxed frame, and the popup did not run in three processes"
+        );
+    }
+    let errors_before = engine_errors.0.borrow().len();
+    let view = (&popup, &delegate);
+    // The popup navigates itself. The second page inherits the flags through its target
+    // snapshot, and history keeps the first page.
+    text(
+        scoped(
+            servo,
+            &popup,
+            deadline,
+            document,
+            &format!("location.href = '{INHERITED_SECOND}'; 'navigating'"),
+        )?,
+        document,
+        "navigating",
+    )?;
+    wait_marker(servo, &popup, deadline, INHERITED_SECOND)?;
+    let second = identity(servo, &popup, deadline)?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, second).contains(&"load-complete")
+    })?;
+    text(
+        scoped(
+            servo,
+            &popup,
+            deadline,
+            second,
+            &format!("{} + '|' + history.length", sandbox_state()),
+        )?,
+        second,
+        &format!("{}|2", inherited_state(INHERITED_SECOND)),
+    )
+    .context("The popup's second page did not inherit the flags")?;
+
+    // The first failure. Reload from the crash page restores the inherited flags.
+    let first_crash = fail_view(servo, view, deadline, second, failure)?;
+    let reloaded = reload_crash_page(servo, (&popup, &delegate), deadline, first_crash)?;
+    ensure!(
+        reloaded != second && reloaded != first_crash,
+        "Reload kept an old scope"
+    );
+    text(
+        scoped(servo, &popup, deadline, reloaded, &sandbox_state())?,
+        reloaded,
+        &inherited_state(INHERITED_SECOND),
+    )
+    .context("Reload from the crash page")?;
+    stale(scoped(servo, &popup, deadline, first_crash, "'obsolete'")?)?;
+
+    // Recovery also closed the first page's pipeline. Back rebuilds it in a new pipeline, and
+    // it must keep its inherited flags. Forward then reactivates the reloaded page.
+    let traversal = popup.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    wait_marker(servo, &popup, deadline, INHERITED_POPUP)?;
+    let back = identity(servo, &popup, deadline)?;
+    ensure!(
+        back != document && back != reloaded,
+        "Back after recovery kept an old scope"
+    );
+    drive_until(servo, deadline, || {
+        readiness(&delegate, back).contains(&"load-complete")
+    })?;
+    text(
+        scoped(servo, &popup, deadline, back, &sandbox_state())?,
+        back,
+        &inherited_state(INHERITED_POPUP),
+    )
+    .context("Back to the first page after recovery")?;
+    let traversal = popup.go_forward(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != back)
+    })?;
+    let forward = identity(servo, &popup, deadline)?;
+    ensure!(
+        forward != reloaded && forward != back,
+        "Forward after recovery kept an old scope"
+    );
+    text(
+        scoped(
+            servo,
+            &popup,
+            deadline,
+            forward,
+            "String(window.origin) + '|' + String(window.marker)",
+        )?,
+        forward,
+        &format!("null|{INHERITED_SECOND}"),
+    )
+    .context("Forward to the reloaded page")?;
+
+    // The second failure leaves a crash page whose load is the restored page. A new URL from
+    // the embedder pushes a page after it, and the third failure closes that crash page in
+    // history. Back rebuilds it in a new pipeline. The next page is on another site: an
+    // unsandboxed page of the opener's site would join the opener's event loop and fail it.
+    let second_crash = fail_view(servo, view, deadline, forward, failure)?;
+    popup.load(url::Url::parse(&format!("{FRAME_ORIGIN}{INHERITED_NEXT}"))?);
+    wait_marker(servo, &popup, deadline, INHERITED_NEXT)?;
+    let next = identity(servo, &popup, deadline)?;
+    // Observed, not an owner decision: an embedder load uses default target snapshot
+    // parameters, so the next page has no inherited flags.
+    text(
+        scoped(servo, &popup, deadline, next, &sandbox_state())?,
+        next,
+        &format!("{FRAME_ORIGIN}|{INHERITED_NEXT}|true"),
+    )
+    .context("The embedder's next page")?;
+    let third_crash = fail_view(servo, view, deadline, next, failure)?;
+    let traversal = popup.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != third_crash)
+    })?;
+    let rebuilt = identity(servo, &popup, deadline)?;
+    ensure!(
+        rebuilt != second_crash && rebuilt != third_crash,
+        "Back did not rebuild the closed crash entry"
+    );
+    crash_page(servo, &popup, deadline, rebuilt, reason)?;
+    text(
+        scoped(servo, &popup, deadline, rebuilt, &sandbox_state())?,
+        rebuilt,
+        CRASH_STATE,
+    )?;
+    let restored = reload_crash_page(servo, (&popup, &delegate), deadline, rebuilt)?;
+    ensure!(
+        restored != forward && restored != rebuilt,
+        "Reload from the rebuilt crash page kept an old scope"
+    );
+    text(
+        scoped(servo, &popup, deadline, restored, &sandbox_state())?,
+        restored,
+        &inherited_state(INHERITED_SECOND),
+    )
+    .context("Reload from the rebuilt crash page")?;
+    for old in [
+        document,
+        second,
+        reloaded,
+        back,
+        forward,
+        next,
+        second_crash,
+        third_crash,
+        rebuilt,
+    ] {
+        stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
+    }
+    ensure!(
+        delegate.crash_reasons.borrow().as_slice() == [reason; 3]
+            && delegate.frame_failures.borrow().is_empty(),
+        "Unexpected popup failure notifications: {:?}",
+        delegate.crash_reasons.borrow()
+    );
+
+    // The opener and its sandboxed frame ran in other event loops and keep their documents.
+    let frames = child_frames(&opener);
+    ensure!(
+        opener_delegate.active.get() == Some(opener_document)
+            && !opener_delegate.crashed.get()
+            && frames.len() == 1
+            && frames[0].live
+            && frames[0].crash.is_none()
+            && frames[0].pipeline == frame_pipeline,
+        "The popup's failures reached its opener: {frames:?}"
+    );
+    no_frame_notice("opener", &opener_delegate)?;
+    if let Some((opener_process, frame_process)) = processes {
+        ensure!(
+            opener.content_process_id_for_document_scope_probe() == opener_process
+                && opener.frame_content_process_id_for_document_scope_probe() == frame_process,
+            "The popup's failures replaced the opener's or the frame's process"
+        );
+    }
+    text(
+        scoped(servo, &opener, deadline, opener_document, "'opener-kept'")?,
+        opener_document,
+        "opener-kept",
+    )?;
+    let late_errors = engine_errors.0.borrow()[errors_before..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "The popup's recovery raised engine errors: {late_errors:?}"
+    );
+    load(servo, &popup, deadline, "/after-inherited-sandbox")?;
+    let recovered = identity(servo, &popup, deadline)?;
+    ensure!(
+        recovered != restored,
+        "A new URL kept the restored page's scope"
+    );
+    text(
+        scoped(servo, &popup, deadline, recovered, "'inherited-recovered'")?,
+        recovered,
+        "inherited-recovered",
+    )?;
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'inherited-survivor'",
+        )?,
+        survivor_document,
+        "inherited-survivor",
+    )?;
+    Ok(format!(
+        "{} three times in a popup that inherited a sandboxed frame's flags, each crash page had the origin null and ran no scripts, reload restored the origin null with running scripts, back rebuilt the closed first page with its inherited flags and forward reactivated the reloaded page, the embedder's next page had the origin {FRAME_ORIGIN} (observed), back rebuilt the closed crash page and reload from it restored the inherited flags again, the opener and its frame kept their documents, new URL recovers, survivor usable",
+        failure.how(),
+    ))
+}
+
 fn redirect_fixture() -> Result<(u16, thread::JoinHandle<Result<()>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -8319,6 +8741,17 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         "S1 crash-history-reload: PASS (back rebuilt a closed crash entry, reload restored the failed load)"
     );
     drop(history_view);
+    // A popup inherits a sandboxed frame's flags. Reload from its crash page must restore them.
+    let detail = inherited_sandbox_failure(
+        &servo,
+        context.clone(),
+        deadline,
+        &engine_errors,
+        multiprocess,
+        (&failure, recovered),
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 inherited-sandbox-crash-reload: PASS ({detail})");
 
     // Fail the script thread after response headers. First the body is shorter than Servo's
     // MIME-sniffing buffer, so the active document has no DOM. Then the parser of an active
@@ -9720,6 +10153,16 @@ fn process_cases(
             mode,
         )?;
         println!("S1 frame-view-crash-history-process-{kind}: PASS ({detail})");
+        let detail = inherited_sandbox_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            mode,
+        )?;
+        println!("S1 inherited-sandbox-process-{kind}: PASS ({detail})");
     }
     // The constellation kills a child frame's content process and sends to it before the
     // lifeline can report. The failed send alone recovers the frame.
@@ -9738,10 +10181,10 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 52;
+const DOCUMENT_CASES: usize = 53;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 13;
-const PROCESS_CASES: usize = 55;
+const PROCESS_CASES: usize = 57;
 
 enum ScopePart {
     Frames,

@@ -940,6 +940,20 @@
                      devtools_sender: state.devtools_sender,
                      script_to_devtools_callback: Default::default(),
                      #[cfg(feature = "bluetooth")]
+@@ -1040,6 +1054,13 @@
+             .get(&webview_id)
+             .and_then(|webview| webview.user_content_manager_id);
+
++        // Experimental S1: keep the target snapshot sandboxing flags with the load. A crash
++        // page keeps those of the load it replaced.
++        let mut load_data = load_data;
++        if load_data.crash.is_none() {
++            load_data.target_snapshot_sandboxing_flag_set =
++                Some(target_snapshot_params.sandboxing_flags);
++        }
+         let new_pipeline_info = NewPipelineInfo {
+             webview_state,
+             parent_info: parent_pipeline_id,
 @@ -1280,7 +1294,11 @@
                  self.handle_request_from_background_hang_monitor(message);
              },
@@ -1943,7 +1957,33 @@
      ) {
          self.constellation_to_embedder_proxy.send(
              ConstellationToEmbedderMsg::FinishJavaScriptEvaluation(evaluation_id, result),
-@@ -4947,6 +5735,29 @@
+@@ -4739,6 +5527,16 @@
+                     Some(pipeline) => pipeline.opener,
+                     None => None,
+                 };
++                // Experimental S1: crash recovery closes every pipeline of a failed view, so the
++                // rebuilt top-level entry must keep its own sandboxing, such as a popup's inherited
++                // flags. A frame's entry keeps the upstream default.
++                let target_snapshot_params = TargetSnapshotParams {
++                    sandboxing_flags: load_data
++                        .target_snapshot_sandboxing_flag_set
++                        .filter(|_| parent_pipeline_id.is_none())
++                        .unwrap_or(SandboxingFlagSet::empty()),
++                    ..TargetSnapshotParams::default()
++                };
+                 let new_pipeline_id = PipelineId::new();
+                 self.new_pipeline(
+                     new_pipeline_id,
+@@ -4752,7 +5550,7 @@
+                     // TODO(jdm): We need to store the original target snapshot params
+                     // with the pipeline when it's created, so we can support reloading
+                     // a discarded document properly.
+-                    TargetSnapshotParams::default(),
++                    target_snapshot_params,
+                     None,
+                 );
+
+@@ -4947,6 +5735,37 @@
                  return warn!("{}: Got reload event after closure", browsing_context_id);
              },
          };
@@ -1954,6 +1994,14 @@
 +            load_data.crash.is_some() &&
 +            let Some(creation_sandboxing_flag_set) = load_data.crash_reload_sandboxing_flag_set
 +        {
++            // A top-level document's own sandboxing comes from its target snapshot, such as
++            // the flags that a popup inherited from its opener. Restore those too.
++            let target_snapshot_params = TargetSnapshotParams {
++                sandboxing_flags: load_data
++                    .target_snapshot_sandboxing_flag_set
++                    .unwrap_or(creation_sandboxing_flag_set),
++                ..TargetSnapshotParams::default()
++            };
 +            self.load_url(
 +                webview_id,
 +                pipeline_id,
@@ -1966,7 +2014,7 @@
 +                    ..load_data
 +                },
 +                NavigationHistoryBehavior::Replace,
-+                TargetSnapshotParams::default(),
++                target_snapshot_params,
 +            );
 +            return;
 +        }
@@ -2145,21 +2193,25 @@
  };
  use encoding_rs::Encoding;
  use euclid::default::Size2D as UntypedSize2D;
-@@ -133,6 +134,9 @@
+@@ -133,6 +134,12 @@
      pub has_trustworthy_ancestor_origin: bool,
      /// Servo internal: if crash details are present, trigger a crash error page with these details.
      pub crash: Option<String>,
 +    /// Experimental S1 field: for a crash page, the creation sandboxing flags of the load it
 +    /// replaced. History keeps this load data, so a rebuilt crash page can still reload.
 +    pub crash_reload_sandboxing_flag_set: Option<SandboxingFlagSet>,
++    /// Experimental S1 field: the target snapshot sandboxing flags that created this load's
++    /// pipeline. A crash page keeps those of the load it replaced, so a reload can restore them.
++    pub target_snapshot_sandboxing_flag_set: Option<SandboxingFlagSet>,
      /// Destination, used for CSP checks
      pub destination: Destination,
      /// The "creation sandboxing flag set" that this Pipeline should use when it is created.
-@@ -178,6 +182,7 @@
+@@ -178,6 +182,8 @@
              srcdoc: String::new(),
              inherited_secure_context,
              crash: None,
 +            crash_reload_sandboxing_flag_set: None,
++            target_snapshot_sandboxing_flag_set: None,
              inherited_insecure_requests_policy,
              has_trustworthy_ancestor_origin,
              destination: Destination::Document,

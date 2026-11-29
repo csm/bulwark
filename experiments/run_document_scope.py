@@ -22,6 +22,7 @@ DOCUMENT_CASES = {
     "script-created-initial-document", "javascript-url-replacement",
     "script-thread-failure-and-callback-cleanup", "unconstructed-view-failure",
     "pending-navigation-failure", "crash-recovery-history", "crash-history-reload",
+    "inherited-sandbox-crash-reload",
     "headers-before-parse-failure", "parser-blocked-failure", "about-blank-failure",
     "about-blank-write-failure", "srcdoc-parser-blocked-failure",
     "document-write-parser-blocked-failure", "document-open-write-failure",
@@ -79,6 +80,7 @@ PROCESS_CASES = {
     "frame-sibling-pending-process-exit", "frame-sibling-pending-process-kill",
     "frame-traversal-process-exit", "frame-traversal-process-kill",
     "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
+    "inherited-sandbox-process-exit", "inherited-sandbox-process-kill",
 }
 # The processes part ends content processes, so it runs only in multiprocess mode.
 PARTS = {

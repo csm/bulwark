@@ -26,19 +26,22 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The [frame failure notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) starts from `93cad2f` on `main`.
-This checkpoint adds two multiprocess cases, the [exit and kill variants of the three-step frame path](phase-3-document-scope.md#exit-and-kill-variants-of-the-three-step-path).
-The engine patch did not change. The native runs of this checkpoint passed on the host.
-The preceding checkpoint `93cad2f` added the shared case [a sibling frame with a pending navigation in the parent's event loop](phase-3-document-scope.md#sibling-frame-with-a-pending-navigation-in-the-parents-event-loop), and its two multiprocess [exit and kill variants](phase-3-document-scope.md#exit-and-kill-variants-of-the-sibling-case).
+The [inherited sandboxing audit](phase-3-document-scope.md#inherited-sandboxing-audit) starts from `905f3ec` on `main`.
+This checkpoint adds one shared case and two multiprocess cases for a popup that inherited a sandboxed frame's flags.
+The engine patch changed. Reload from a crash page and a rebuilt top-level history entry now restore the stored target snapshot sandboxing flags.
+The patch hash changed from `a7e2e8fe…` to `9f829d18…`. The native runs of this checkpoint passed on the host.
+The preceding checkpoint `905f3ec` added the [exit and kill variants of the three-step frame path](phase-3-document-scope.md#exit-and-kill-variants-of-the-three-step-path).
+The checkpoint `93cad2f` added the shared case [a sibling frame with a pending navigation in the parent's event loop](phase-3-document-scope.md#sibling-frame-with-a-pending-navigation-in-the-parents-event-loop), and its two multiprocess [exit and kill variants](phase-3-document-scope.md#exit-and-kill-variants-of-the-sibling-case).
 The checkpoint `860bc57` added the [exit and kill variants](phase-3-document-scope.md#exit-and-kill-variants) of the failed frame's own pending navigation in the parent's event loop.
 The checkpoint `8a2553c` added the shared case [a healthy pending navigation in the parent's event loop](phase-3-document-scope.md#healthy-pending-navigation-in-the-parents-event-loop). Its runs were the first native runs of the split and of the three-step case.
 The checkpoint `4b8d00b` added a shared case with two healthy ancestor frames and an exact three-step path.
 The earlier split puts the existing frame cases in two engine processes with independent deadlines.
-The engine patch hash is `a7e2e8fe…`.
+The engine patch hash is `9f829d18…`.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
-The [three-step process evidence](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json) records the most recent native runs, with three repeats in each mode.
-The [sibling pending evidence](../experiments/phase3/document-sibling-pending-evidence-2026-11-28.json) records the runs before them.
+The [inherited sandbox evidence](../experiments/phase3/document-inherited-sandbox-evidence-2026-11-29.json) records the most recent native runs, with three repeats in each mode, and two negative controls.
+The [three-step process evidence](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json) records the runs before them, with patch hash `a7e2e8fe…`.
+The [sibling pending evidence](../experiments/phase3/document-sibling-pending-evidence-2026-11-28.json) records the runs before those.
 The [parent-loop process evidence](../experiments/phase3/document-parent-loop-process-evidence-2026-11-28.json) records the runs before those.
 The [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json) records earlier runs. They cover the split, the three-step case, and the shared case.
 The [frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) records the earlier native runs, before the split.
@@ -54,11 +57,12 @@ The owner required three behaviors. The experimental engine patch implements the
 |---|---|
 | Contain a nested frame's failure to that frame, preserving a healthy top-level document and unrelated views | Implemented. The parent keeps its document, scope, and pending callbacks, and receives one frame failure notice. Only the frame shows Servo's error page. Several frames that fail together, and a frame inside a failed frame, also receive one notice that names only the outermost failed frames. Each failed frame carries a path from its containing document, which can be an inactive history entry, and the notice grants no scope. See [frame failure containment](phase-3-document-scope.md#frame-failure-containment), [frame failure notice](phase-3-document-scope.md#frame-failure-notice), and [frame group failure](phase-3-document-scope.md#frame-group-failure). |
 | Prevent crash recovery from rendering a `javascript:` URL document's result again | Implemented. The crash document is Servo's error page, reload fetches the document's URL, and recovery removes an inactive `javascript:` URL history entry. See [JavaScript URL crash page](phase-3-document-scope.md#javascript-url-crash-page) and [JavaScript URL history entry](phase-3-document-scope.md#javascript-url-history-entry). |
-| Preserve the correct original document sandboxing state during recovery and reload | Implemented. The crash page's load data carries the original sandboxing flags, and reload restores them even after history rebuilds the crash page. See [crash error page audit](phase-3-document-scope.md#crash-error-page-audit). |
+| Preserve the correct original document sandboxing state during recovery and reload | Implemented. The crash page's load data carries the original sandboxing flags, and reload restores them even after history rebuilds the crash page. This includes flags that a popup inherited from a sandboxed frame, and back to a top-level page that recovery closed. See [crash error page audit](phase-3-document-scope.md#crash-error-page-audit) and [inherited sandboxing audit](phase-3-document-scope.md#inherited-sandboxing-audit). |
 
 The other documented P3.1 prerequisites stay explicitly open; see [Open requirements](#open-requirements).
 The fixture covers a failed frame whose healthy pending navigation shares the top-level document's event loop, and a healthy sibling whose pending navigation shares it. Both have script-thread unwind, content-process exit, and host SIGKILL. They passed natively.
-The three-step frame path now also has script-thread unwind, content-process exit, and host SIGKILL. All three passed natively. See [Next steps](#next-steps).
+The three-step frame path now also has script-thread unwind, content-process exit, and host SIGKILL. All three passed natively.
+A popup that inherited a sandboxed frame's flags keeps them through reload from its crash page and back to a page that recovery closed. Script-thread unwind, content-process exit, and host SIGKILL passed natively. See [Next steps](#next-steps).
 No new milestone is authorized.
 
 ## Files expected to change
@@ -85,6 +89,7 @@ Do not rename code identifiers, test markers, or output strings. Propose any suc
 - Crash recovery of a `javascript:` URL document shows Servo's error page with the failure reason, the origin `null`, and no running scripts.
   Reload fetches the document's URL without the result's `Content-Type` header. Back and forward cannot reach a removed `javascript:` URL history entry.
 - Reload from a crash page restores the failed load's original sandboxing flags, origin, and script behavior, including after history rebuilds the crash page in a new pipeline.
+  This includes flags that a top-level document inherited, such as a popup of a sandboxed frame. Back to a top-level page whose pipeline recovery closed restores them too.
 - Every revocation reaches the host before its terminal callbacks. Retained replies from failed documents never pass the host allocation check.
   Views outside the failed event loop keep their scope and accept evaluation.
 
@@ -110,26 +115,25 @@ python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 
 Expected results at this checkpoint:
 
-- Single-process mode runs 75 scope cases. It runs 52 in `documents`, 10 in `frames`, and 13 in `frame-paths`.
-- Multiprocess mode adds 55 cases in `processes` for a total of 130.
+- Single-process mode runs 76 scope cases. It runs 53 in `documents`, 10 in `frames`, and 13 in `frame-paths`.
+- Multiprocess mode adds 57 cases in `processes` for a total of 133.
 - Every frame notice case checks the exact path. Active roots have cases with one, two, and three steps. Each depth has script-thread unwind, content-process exit, and host SIGKILL cases. Inactive back and forward roots have a one-step case with `active: false`. The inactive root grants no scope.
+- The inherited sandbox cases check the popup's origin `null` and running scripts before each failure, after reload, and after back to a closed page. Each crash page has the origin `null` and runs no scripts.
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
 - Both backend loss cases pass in their own engine processes in each mode. Both existing Servo controls pass.
 
 All 12 runner tests passed with a fake binary. Python syntax and Rust formatting checks passed.
-The patched E4 fixture passed Clippy with `--features document-scope-multiprocess -- -D warnings`. It ran after a fresh preparation with the unchanged patch. Servo dependencies emitted their existing warnings.
+The patched E4 fixture passed Clippy with `--features document-scope-multiprocess -- -D warnings`. It ran after a fresh preparation with the changed patch. Servo dependencies emitted their existing warnings.
 The build log and the Clippy log are in `target/` and their hashes are in the evidence.
-A source comparison found all 50 original Rust marker sites in their original order.
-The split checkpoint passed 61 portable tests and portable Clippy. A static comparison matched its 20 frame markers to the order in six retained native runs.
-The integration review compared the notice fields and delivery order with the patch, fixture source, and six retained native runs.
-The patch hash matched the retained evidence. The Markdown link check and `git diff --check` passed.
-The native runs passed on the host in this checkpoint. Single-process mode ran 75 cases in each of three repeats, in 1:30 of wall time. Multiprocess mode ran 130 cases in each of three repeats, in 7:16.
+The patch applied without fuzz to fresh copies of the published packages. The Markdown link check and `git diff --check` passed.
+The native runs passed on the host in this checkpoint. Single-process mode ran 76 cases in each of three repeats, in 1:31 of wall time. Multiprocess mode ran 133 cases in each of three repeats, in 7:40.
 Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0. The binary was built with `--offline --locked`.
-Part times in seconds for the three repeats: single-process `documents` 6.4 to 9.4, `frames` 8.3 to 8.4, `frame-paths` 11.7 to 11.8.
-Multiprocess `documents` 37.3 to 37.4, `frames` 25.4 to 25.5, `frame-paths` 39.5 to 39.6, `processes` 40.3 to 40.5. Each is against an 80-second fixture deadline.
-The `processes` part took 38.6 to 38.7 seconds before the two new cases. They added about 1.8 seconds.
-The first single-process `documents` repeat took 9.4 seconds, and the other two took 6.4. The cause of the slow first repeat is not established.
-The unsplit 20-case frames part took 54.4 seconds before the split.
+Part times in seconds for the three repeats: single-process `documents` 6.6 to 9.5, `frames` 8.3, `frame-paths` 11.7. The single-process fixture deadline is 30 seconds.
+Multiprocess `documents` 44.0 to 44.1, `frames` 25.4 to 25.6, `frame-paths` 39.6, `processes` 41.7 to 41.8. Each is against an 80-second fixture deadline.
+The multiprocess `documents` part took 37.3 to 37.4 seconds before the new case. Its three failures added about 6.7 seconds, so its margin is about 36 seconds.
+The `processes` part took 40.3 to 40.5 seconds before the two new cases. They added about 1.4 seconds.
+The first single-process `documents` repeat took 9.5 seconds and the other two took 6.6 to 6.7. Earlier checkpoints saw the same kind of slow first repeat. Its cause is not established.
+The earlier checkpoints also compared marker sites, ran 61 portable tests and portable Clippy, and reviewed the notice integration. This checkpoint did not repeat those checks.
 See [Local evidence](phase-3-document-scope.md#local-evidence) for the previous negative controls and timing.
 
 These fixture runs need native macOS graphics and window-server access.
@@ -231,6 +235,13 @@ They also accept the current drop of frame history after whole-view crash recove
   The content-process id probe (`frame_content_process_id_for_document_scope_probe`) reports only the newest child frame's process, so the nested inner frame's process is never read.
   Its membership in the failed event loop rests on the event loop identifier that the child frames probe reports before the failure, which equals the outer frame's.
 - A `javascript:` URL document in a frame or at `about:blank`, a `javascript:` URL entry in a frame's history, an entry that no diff enters, and an evicted entry have no fixture.
+- The inherited sandbox cases cover one source of inherited flags: `window.open()` from a frame with `sandbox='allow-scripts allow-popups'`. The probes read the origin and whether scripts run, not each flag.
+  Other sources have no fixture, such as a `target=_blank` link, an opener with a CSP sandbox, an opener that navigates the popup, or a sandboxed frame that navigates the top-level document.
+  The stored flags are Servo's target snapshot when the pipeline was created. The specification appears to take a new snapshot when traversal rebuilds an entry. This audit did not check that closely. In the fixture's layout both give the popup's flags.
+  A load without the stored field uses its creation flags at reload. Pipelines that script creates, such as a popup's initial `about:blank`, have no such field, and no fixture covers them.
+  A rebuilt frame entry keeps the upstream default target snapshot. A frame with a sandbox attribute after recovery has no fixture.
+  The rebuild change applies to any closed top-level entry, including one that history eviction or document discard closed outside crash recovery. Only the recovery path has a fixture.
+- An embedder load in the sandboxed popup gives a page without the inherited flags. The fixture records this observed upstream value. It needs an owner decision.
 - One single-process run of the first negative control printed its error and then exited with signal 11 during teardown.
   In multiprocess mode, the send-error control reached the runner deadline because the engine destructor waited for shutdown completion after the fixture returned its error.
 - One preliminary repeat timed out at the redirect. The final fixture waits for explicit history-traversal completion and exposes HTTP worker errors.
@@ -245,6 +256,7 @@ Each evidence file records runs, source and binary hashes, negative controls, an
 
 | Evidence | Checkpoint |
 |---|---|
+| [Inherited sandbox, 2026-11-29](../experiments/phase3/document-inherited-sandbox-evidence-2026-11-29.json) | Native runs of a popup that inherited a sandboxed frame's flags, with script-thread unwind, exit, and kill. Reload and back after recovery restore the flags. They cover 76 and 133 cases, with two negative controls. |
 | [Three-step process, 2026-11-29](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json) | Native runs with exit and kill variants of a failed leaf frame under two healthy ancestor frames. They cover 75 and 130 cases, with no negative control. |
 | [Sibling pending, 2026-11-28](../experiments/phase3/document-sibling-pending-evidence-2026-11-28.json) | Native runs of a failed frame whose sibling has a same-site pending navigation in the parent's event loop, with script-thread unwind, exit, and kill. They cover 75 and 128 cases, with no negative control. |
 | [Parent-loop process, 2026-11-28](../experiments/phase3/document-parent-loop-process-evidence-2026-11-28.json) | Native runs with exit and kill variants of a failed frame whose same-site pending navigation waits in the parent's event loop. They cover 74 and 125 cases, with no negative control. |
@@ -304,7 +316,13 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
      The product must not treat them as usable pages.
    - A `javascript:` URL document in a frame or at `about:blank` has no crash fixture.
    - Recovery removes an inactive `javascript:` URL entry from a frame's history too. No fixture covers that path, a first entry that no diff enters, or an evicted entry.
-   - Reload from a crash page uses default target snapshot parameters. Check views that started with inherited sandboxing.
+   - Reload from a crash page dropped sandboxing that a popup inherited from a sandboxed frame. Back to a top-level page that recovery closed dropped it too.
+     The patch now stores the target snapshot sandboxing flags with each load and restores them in both paths. Script-thread unwind, exit, and kill cases passed natively. Each of two negative controls fails at its own check.
+     Owner decision needed: an embedder load in a sandboxed popup uses default target snapshot parameters, so the new page has no inherited flags. The specification keeps popup sandboxing flags on the browsing context, not on one document.
+     The fixture records the current value and does not choose a policy.
+     Other sources of inherited sandboxing and a sandboxed frame's rebuilt entry after recovery remain unchecked.
+     Owner review needed: the rebuild change also changes behavior outside recovery. Any closed top-level entry, such as an evicted or discarded one, now gets its stored flags instead of the upstream default.
+     A rebuild of a sandboxed entry outside recovery has no fixture.
    - A whole-view crash with a cross-site frame in history now has fixtures. The patch needed no change. A frame's error page cannot be reloaded alone through the embedding API, so reload of the view's crash page covers the frame.
      Owner decision (2026-11-28): dropping the failed document's frame history entries is accepted for now. A rich, recursive history that keeps them is future work.
      A frame with a sandbox attribute after reload, and frame history entries in a `javascript:` URL or `about:blank` parent, remain unchecked.
