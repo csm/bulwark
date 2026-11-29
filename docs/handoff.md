@@ -26,11 +26,13 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The current checkpoint adds a [same-origin `srcdoc` replacement case](phase-3-document-scope.md#srcdoc-replacement).
+The current checkpoint adds a [parser-time `document.open()` case](phase-3-document-scope.md#parser-time-open).
+Its parser guard and completed-document reset await native execution.
+The preceding checkpoint adds a [same-origin `srcdoc` replacement case](phase-3-document-scope.md#srcdoc-replacement).
 It checks the new child content and pipeline, and the retained parent identity and scope.
-The preceding checkpoint adds a [cross-origin history case](phase-3-document-scope.md#cross-origin-history-reactivation).
+An earlier checkpoint adds a [cross-origin history case](phase-3-document-scope.md#cross-origin-history-reactivation).
 It checks back and forward activation, fresh identities, stale scopes, and retained reply rejection.
-Clippy passed with the unchanged isolated engine patch.
+Clippy passed with the unchanged isolated engine patch. All 12 runner tests passed.
 Native execution remains pending because the graphics preflight failed when Surfman attempted to allocate an IOSurface (`surface.rs:394`).
 
 The [inherited sandboxing audit](phase-3-document-scope.md#inherited-sandboxing-audit) starts from `905f3ec` on `main`.
@@ -122,8 +124,8 @@ python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 
 Expected results at this checkpoint:
 
-- Single-process mode runs 78 scope cases. It runs 55 in `documents`, 10 in `frames`, and 13 in `frame-paths`.
-- Multiprocess mode adds 57 cases in `processes` for a total of 135.
+- Single-process mode runs 79 scope cases. It runs 56 in `documents`, 10 in `frames`, and 13 in `frame-paths`.
+- Multiprocess mode adds 57 cases in `processes` for a total of 136.
 - Every frame notice case checks the exact path. Active roots have cases with one, two, and three steps. Each depth has script-thread unwind, content-process exit, and host SIGKILL cases. Inactive back and forward roots have a one-step case with `active: false`. The inactive root grants no scope.
 - The inherited sandbox cases check the popup's origin `null` and running scripts before each failure, after reload, and after back to a closed page. Each crash page has the origin `null` and runs no scripts.
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
@@ -340,13 +342,13 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
    - A hung constellation, a process abort, and panics without an event-loop identity also remain untested.
    - Review the queued cancellation, interruption, process-lifeline, and backend loss contracts before integration.
    - Decide whether a product contract revokes or tolerates work that an interrupted script already scheduled.
-   - Run the cross-origin history and `srcdoc` replacement cases in both modes on the host.
+   - Run the cross-origin history, `srcdoc` replacement, and parser-time open cases in both modes on the host.
 
      ```sh
      target/debug/bulwark-experiment-e4 --document-scope documents
      target/debug/bulwark-experiment-e4 --document-scope-multiprocess documents
      ```
-   - Cover parser-time resets.
+   - The parser-time case covers `document.open()` from a parser-inserted script. Other parser-time reset paths remain unchecked.
    - Review the explicit shutdown contract, callback ownership cycles, and delegate and callback panic policy before product integration.
    - Review the proposed history reactivation policy before product integration.
    - The current host counter still needs a production registry and handle revocation.

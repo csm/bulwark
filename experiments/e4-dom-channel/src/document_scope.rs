@@ -79,6 +79,9 @@ const INSERTED_SCRIPT: &str = "(() => { const s = document.createElement('script
 fn fixture_markup(path: &str) -> &'static str {
     match path {
         "/other" => "<iframe src='/child'></iframe>",
+        "/parser-open" => {
+            "<script src='/held-parser-open'></script><script>window.parserOpenRan = document.open() === document</script><p id='parser-tail'>original</p>"
+        }
         "/srcdoc-replacement" => r#"<iframe srcdoc="<p id='child'>first</p>"></iframe>"#,
         SRCDOC_PARENT => {
             "<iframe srcdoc=\"<script>window.marker='srcdoc-child'</script><script src='/held-srcdoc-script'></script><p id='after-srcdoc'>\"></iframe>"
@@ -7518,6 +7521,115 @@ fn srcdoc_replacement(
     Ok(())
 }
 
+// A parser-inserted script calls open while Servo's parser script nesting is nonzero.
+fn parser_open_guard(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+) -> Result<()> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    view.load(url::Url::parse(&format!("{ORIGIN}/parser-open"))?);
+    wait_marker(servo, &view, deadline, "/parser-open")?;
+    drive_until(servo, deadline, || {
+        held_count(&delegate, "/held-parser-open") >= 1
+    })?;
+    let original = identity(servo, &view, deadline)?;
+    let ticket = delegate.ticket(original)?;
+    let generation = delegate.generation.get();
+    let events = delegate.events.borrow().len();
+    let reply = scoped(servo, &view, deadline, original, "'retained'")?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            original,
+            "location.pathname + ':' + document.querySelector('h1').textContent + ':' + document.readyState + ':' + (document.getElementById('parser-tail') === null)",
+        )?,
+        original,
+        "/parser-open:/parser-open:loading:true",
+    )?;
+    delegate.serve_held.set(true);
+    let held = delegate.held.take();
+    ensure!(
+        !held.is_empty()
+            && held
+                .iter()
+                .all(|load| load.request().url.path() == "/held-parser-open"),
+        "Unexpected withheld requests"
+    );
+    for load in held {
+        let mut response = WebResourceResponse::new(load.request().url.clone());
+        response
+            .headers
+            .insert("content-type", "text/javascript".parse()?);
+        let mut response = load.intercept(response);
+        response.send_body_data(HELD_SERVED.as_bytes().to_vec());
+        response.finish();
+    }
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        original,
+        "document.readyState + ':' + Boolean(window.heldServed) + ':' + window.parserOpenRan + ':' + document.getElementById('parser-tail')?.textContent",
+        "complete:true:true:original",
+    )?;
+    ensure!(
+        identity(servo, &view, deadline)? == original
+            && delegate.active.get() == Some(original)
+            && delegate.generation.get() == generation,
+        "Parser open changed scope"
+    );
+    ensure!(
+        !delegate.events.borrow()[events..]
+            .iter()
+            .any(|event| matches!(event, DocumentLifecycle::Active(_))),
+        "Parser open changed activation"
+    );
+    ensure!(
+        delegate.deliver(ticket, reply.clone()),
+        "Parser open rejected retained reply"
+    );
+    stale(scoped(
+        servo,
+        &view,
+        deadline,
+        original,
+        "document.open();document.write('<p id=reset>reset</p>');document.close();'reset'",
+    )?)?;
+    let reset = identity(servo, &view, deadline)?;
+    ensure!(
+        reset != original && reset.pipeline_id() == original.pipeline_id(),
+        "Completed reset did not create a fresh incarnation on the same pipeline"
+    );
+    ensure!(
+        delegate.active.get() == Some(reset) && delegate.generation.get() > generation,
+        "Completed reset did not activate a fresh scope"
+    );
+    delegate.reject(ticket, reply)?;
+    stale(scoped(servo, &view, deadline, original, "'obsolete'")?)?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            reset,
+            "document.getElementById('reset').textContent + ':' + (document.getElementById('parser-tail') === null)",
+        )?,
+        reset,
+        "reset:true",
+    )?;
+    view.close_for_document_scope_probe();
+    drive_until(servo, deadline, || delegate.closed.get())?;
+    Ok(())
+}
+
 // The documents part: lifecycle, host gate, cancellation, interruption, unwinds of top-level
 // documents, release, callback and delegate panics, and explicit shutdown.
 fn run_documents(multiprocess: bool) -> Result<()> {
@@ -8323,6 +8435,11 @@ fn run_documents(multiprocess: bool) -> Result<()> {
     println!(
         "S1 history: PASS (retained_identity={})",
         restored == history_a
+    );
+
+    parser_open_guard(&servo, context.clone(), deadline)?;
+    println!(
+        "S1 parser-open-guard: PASS (parser open retained scope, completed reset replaced it)"
     );
 
     srcdoc_replacement(&servo, context.clone(), deadline)?;
@@ -10412,7 +10529,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 55;
+const DOCUMENT_CASES: usize = 56;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 13;
 const PROCESS_CASES: usize = 57;
