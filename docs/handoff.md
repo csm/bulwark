@@ -26,13 +26,16 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The [frame failure notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) starts from `4b8d00b` on `main`.
-That checkpoint adds a shared case with two healthy ancestor frames and an exact three-step path.
-The preceding split puts the existing frame cases in two engine processes with independent deadlines.
+The [frame failure notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) starts from `0055050` on `main`.
+This checkpoint adds one shared case, [a healthy pending navigation in the parent's event loop](phase-3-document-scope.md#healthy-pending-navigation-in-the-parents-event-loop).
+The engine patch did not change. The native runs of this checkpoint passed on the host, and they are the first native runs of the split and of the three-step case.
+The preceding checkpoint `4b8d00b` added a shared case with two healthy ancestor frames and an exact three-step path.
+The earlier split puts the existing frame cases in two engine processes with independent deadlines.
 The engine patch hash is `a7e2e8fe…`.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
-The [frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) records the most recent native runs, before the split.
+The [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json) records the most recent native runs. They cover the split, the three-step case, and the new case, with three repeats in each mode.
+The [frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) records the earlier native runs, before the split.
 Its patch implements the owner decision on frame failure notices. Each failed frame has a structured path from the document that contains it, including an inactive back or forward entry.
 The [whole-view crash history evidence](../experiments/phase3/document-view-crash-history-evidence-2026-11-28.json) records an earlier checkpoint with patch hash `0fb160a5…`.
 
@@ -48,7 +51,7 @@ The owner required three behaviors. The experimental engine patch implements the
 | Preserve the correct original document sandboxing state during recovery and reload | Implemented. The crash page's load data carries the original sandboxing flags, and reload restores them even after history rebuilds the crash page. See [crash error page audit](phase-3-document-scope.md#crash-error-page-audit). |
 
 The other documented P3.1 prerequisites stay explicitly open; see [Open requirements](#open-requirements).
-The next fixture covers a failed frame whose healthy pending navigation shares the top-level document's event loop. See [Next steps](#next-steps).
+The new fixture covers a failed frame whose healthy pending navigation shares the top-level document's event loop. It passed natively. See [Next steps](#next-steps).
 No new milestone is authorized.
 
 ## Files expected to change
@@ -100,20 +103,23 @@ python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 
 Expected results at this checkpoint:
 
-- Single-process mode runs 73 scope cases. It runs 52 in `documents`, 10 in `frames`, and 11 in `frame-paths`.
-- Multiprocess mode adds 49 cases in `processes` for a total of 122.
+- Single-process mode runs 74 scope cases. It runs 52 in `documents`, 10 in `frames`, and 12 in `frame-paths`.
+- Multiprocess mode adds 49 cases in `processes` for a total of 123.
 - Every frame notice case checks the exact path. Active roots have cases with one, two, and three steps. Inactive back and forward roots have a one-step case with `active: false`. The inactive root grants no scope.
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
 - Both backend loss cases pass in their own engine processes in each mode. Both existing Servo controls pass.
 
 All 12 runner tests passed with a fake binary. Python syntax and Rust formatting checks passed.
-The patched E4 fixture passed Clippy with `--features document-scope-multiprocess -- -D warnings`. Servo dependencies emitted their existing warnings.
+The patched E4 fixture passed Clippy with `--features document-scope-multiprocess -- -D warnings`, after a fresh preparation with the unchanged patch. Servo dependencies emitted their existing warnings.
 A source comparison found all 50 original Rust marker sites in their original order.
 The split checkpoint passed 61 portable tests and portable Clippy. A static comparison matched its 20 frame markers to the order in six retained native runs.
 The integration review compared the notice fields and delivery order with the patch, fixture source, and six retained native runs.
 The patch hash matched the retained evidence. The Markdown link check and `git diff --check` passed.
-Native execution and timing for the split and the new fixture remain pending. Servo could not initialize a Surfman IOSurface in this environment.
-The last multiprocess run of the 20-case frames part took 54.4 seconds against its 80-second fixture deadline.
+The native runs passed on the host in this checkpoint. Single-process mode ran 74 cases in each of three repeats, in 1:25 of wall time. Multiprocess mode ran 123 cases in each of three repeats, in 6:53.
+Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0. The binary was built with `--offline --locked`.
+Part times in seconds for the three repeats: single-process `documents` 6.4, `frames` 8.3, `frame-paths` 11.0 to 11.1.
+Multiprocess `documents` 37.3 to 37.4, `frames` 25.4 to 25.5, `frame-paths` 36.7, `processes` 35.4 to 35.5. Each is against an 80-second fixture deadline.
+The unsplit 20-case frames part took 54.4 seconds before the split.
 See [Local evidence](phase-3-document-scope.md#local-evidence) for the previous negative controls and timing.
 
 These fixture runs need native macOS graphics and window-server access.
@@ -186,6 +192,8 @@ They also accept the current drop of frame history after whole-view crash recove
 - The inactive parent cases fail an inactive parent's frame through a popup of the frame's site, because the frame probes read only the active document's frames.
   The notice's `document` field names the active document as context. The frame's path starts at the inactive document, with `active` false and the identity that the engine last issued for it. The fixture asserts that path, that the host admission check rejects the root, and that the engine rejects a scoped evaluation for it.
   The same-site child navigation case accepts either of the frame's two failed pipelines in the path's last step. The final runs named the pending pipeline for the exit, and the current pipeline for the unwind and the kill. A child frame's navigation of the top-level document has no fixture.
+- The `frame-parent-loop-pending-failure` case fails the loaded child's script thread while the frame's same-site navigation waits in the top-level document's event loop. Multiprocess mode checks that the pending pipeline shares the parent's process. Single-process mode has no probe for that pipeline's event loop.
+  The case treats the pending navigation as the failed frame's own, so the late response competes with the crash page. A sibling frame's pending navigation, and process exit and kill at this layout, have no fixture. Native runs passed. See the [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json).
 - The `frame-future-parent-failure` cases fail the frame's event loop through a popup of the frame's site, as the inactive parent cases do. Multiprocess mode asserts that the popup and the frame share one process. Single-process mode has no probe for the popup's event loop, so the closed frame pipeline is the evidence.
   The path for a failed frame in a future-entry parent starts at the future document, as for a past entry.
   The readiness of the plain page that back reactivated is an observed value (empty: no new `dom-ready` or `load-complete`). The fixture requires it not to change.
@@ -198,7 +206,7 @@ They also accept the current drop of frame history after whole-view crash recove
 - The `frame-send-dead-thread` and `frame-send-dead-process` cases cover a send that reaches a really dead script thread or killed content process before the constellation reads the panic report or lifeline. The probe holds the constellation's thread to fix that order. The other order is the existing report and lifeline cases.
   A serialization error to a live event loop has no fixture, and the Servo sources have no message whose serialization can fail without an engine change. The other send-error callers (pipeline creation, frame navigation and load sends to a parent, focus) and a send to a group of frames have no fixture.
 - A failed send to a group of frames has no notice fixture.
-  The [three-step frame path](phase-3-document-scope.md#three-step-frame-path) adds a script-thread unwind case for both modes. Native execution remains pending.
+  The [three-step frame path](phase-3-document-scope.md#three-step-frame-path) adds a script-thread unwind case for both modes. It passed natively.
   Process exit and kill at that depth remain unchecked.
   The group fixtures cover script-thread unwind, content-process exit, and host SIGKILL for sibling frames and for a frame inside a failed frame.
 - A missing root identity can mean an unresolved parent chain or a root pipeline that has yet to receive an identity.
@@ -222,7 +230,8 @@ Each evidence file records runs, source and binary hashes, negative controls, an
 
 | Evidence | Checkpoint |
 |---|---|
-| [Frame path, 2026-11-28](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) | Latest native runs before the split. The notice names each failed frame by a path from its containing document. The runs cover 72 and 121 cases and two negative controls. |
+| [Parent-loop pending, 2026-11-28](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json) | Native runs of the split harness, the three-step case, and a failed frame whose same-site pending navigation waits in the parent's event loop. They cover 74 and 123 cases, with no negative control. |
+| [Frame path, 2026-11-28](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) | Native runs before the split. The notice names each failed frame by a path from its containing document. The runs cover 72 and 121 cases and two negative controls. |
 | [Whole-view crash history, 2026-11-28](../experiments/phase3/document-view-crash-history-evidence-2026-11-28.json) | A whole-view crash with a frame in history, then back, forward, reload, and traversal inside the frame, seventy-two and one hundred twenty-one cases, one negative control |
 | [Future-entry parent, 2026-11-28](../experiments/phase3/document-future-parent-evidence-2026-11-28.json) | A failed frame in a parent that is a future history entry, seventy-one and one hundred eighteen cases, one negative control |
 | [Nested failure, 2026-11-28](../experiments/phase3/document-nested-failure-evidence-2026-11-28.json) | A failed frame that contains a frame in a healthy event loop, and a failed frame inside a healthy frame, seventy and one hundred fifteen cases, two negative controls |
@@ -260,9 +269,9 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 ## Next steps
 
 1. Continue P3.1 from the [required mechanisms](phase-3-mechanisms.md#required-upstream-and-integration-contracts).
-   - Add a contained failure case with a healthy pending frame navigation in the top-level document's event loop.
-     Hold the navigation response until recovery. Require one frame failure notice and a crash page for the failed frame.
-     Check that the top-level document keeps its scope and that the late response leaves the crash page in place.
+   - The `frame-parent-loop-pending-failure` case holds a failed frame's same-site pending navigation in the top-level document's healthy event loop. It passed natively.
+     Add content-process exit and kill variants of that layout to `processes`. That part took 35.5 seconds against its 80-second deadline, so two more cases of about 1 to 2 seconds each should fit. Measure the new time.
+     A pending navigation of a sibling frame has no fixture. Record a negative control for the new case if the owner wants one.
    - Review the open decisions in the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) with the owner.
      The public fallback shape and the choice between two failed pipelines remain open.
    - A send to a really dead script thread and to a killed content process now has fixtures. A serialization error to a live event loop remains unchecked and cannot be produced without a contrived engine change.

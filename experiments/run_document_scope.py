@@ -49,6 +49,7 @@ FRAME_PATH_CASES = {
     "frame-child-navigation-failure",
     "frame-child-same-site-navigation-failure", "frame-traversal-failure",
     "frame-view-crash-history", "frame-three-step-path-failure",
+    "frame-parent-loop-pending-failure",
 }
 PROCESS_CASES = {
     "content-process-failure", "content-process-kill", "shared-process-close",

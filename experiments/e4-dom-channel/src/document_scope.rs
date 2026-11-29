@@ -3378,6 +3378,8 @@ fn frame_pending_failure(
 const FRAME_LOADS: &str = "onload='window.frameLoads = (window.frameLoads || 0) + 1'";
 const INITIAL_FRAME: &str = "https://initial-frame.invalid/held-initial-frame";
 const HEALTHY_PENDING: &str = "https://healthy-pending.invalid/held-healthy-navigation";
+// A same-site target, so the pending pipeline joins the top-level document's event loop.
+const PARENT_LOOP_PENDING: &str = "/held-parent-loop-navigation";
 const FRAME_ACTIVE_CHILD: &str = "/frame-active-child";
 const FRAME_HISTORY_FIRST: &str = "/frame-history-first";
 const FRAME_HISTORY_SECOND: &str = "/frame-history-second";
@@ -3410,6 +3412,9 @@ enum FramePath {
     // A loaded cross-site child starts a navigation within its own site, and the host withholds
     // its response. The pending pipeline shares the failed event loop.
     ChildSameSite,
+    // A loaded cross-site child fails while the frame's next navigation, to the parent's own
+    // site, waits for its response headers in the top-level document's healthy event loop.
+    ParentLoopPending,
 }
 
 impl FramePath {
@@ -3421,6 +3426,7 @@ impl FramePath {
             Self::Loaded => "/frame-send-parent",
             Self::ChildNavigation => "/frame-child-navigation-parent",
             Self::ChildSameSite => "/frame-child-same-site-parent",
+            Self::ParentLoopPending => "/frame-parent-loop-pending-parent",
         }
     }
 
@@ -3436,7 +3442,9 @@ impl FramePath {
     fn frame_src(self) -> String {
         match self {
             Self::Initial => INITIAL_FRAME.to_owned(),
-            Self::HealthyPending => format!("{FRAME_ORIGIN}{FRAME_ACTIVE_CHILD}"),
+            Self::HealthyPending | Self::ParentLoopPending => {
+                format!("{FRAME_ORIGIN}{FRAME_ACTIVE_CHILD}")
+            }
             Self::History => format!("{FRAME_ORIGIN}{FRAME_HISTORY_FIRST}"),
             Self::Loaded => format!("{FRAME_ORIGIN}{FRAME_SEND_CHILD}"),
             Self::ChildNavigation => format!("{FRAME_ORIGIN}{CHILD_NAV_CROSS}"),
@@ -3448,7 +3456,9 @@ impl FramePath {
     fn before(self) -> String {
         match self {
             Self::Initial => "undefined|undefined|1|about:blank".to_owned(),
-            Self::HealthyPending => format!("{FRAME_ACTIVE_CHILD}|1|1|SecurityError"),
+            Self::HealthyPending | Self::ParentLoopPending => {
+                format!("{FRAME_ACTIVE_CHILD}|1|1|SecurityError")
+            }
             Self::History => format!("{FRAME_HISTORY_SECOND}|2|2|SecurityError"),
             Self::Loaded => format!("{FRAME_SEND_CHILD}|1|1|SecurityError"),
             Self::ChildNavigation => format!("{CHILD_NAV_CROSS}|1|1|SecurityError"),
@@ -3460,7 +3470,9 @@ impl FramePath {
     fn after(self) -> String {
         match self {
             Self::Initial => "undefined|1|1|SecurityError".to_owned(),
-            Self::HealthyPending => format!("{FRAME_ACTIVE_CHILD}|2|1|SecurityError"),
+            Self::HealthyPending | Self::ParentLoopPending => {
+                format!("{FRAME_ACTIVE_CHILD}|2|1|SecurityError")
+            }
             Self::History => format!("{FRAME_HISTORY_SECOND}|3|2|SecurityError"),
             Self::Loaded => format!("{FRAME_SEND_CHILD}|2|1|SecurityError"),
             Self::ChildNavigation => format!("{CHILD_NAV_CROSS}|2|1|SecurityError"),
@@ -3507,7 +3519,15 @@ fn frame_path_failure(
                     && readiness(&delegate, parent).contains(&"dom-ready")
             })?;
         }
-        FramePath::HealthyPending => {
+        FramePath::HealthyPending | FramePath::ParentLoopPending => {
+            let (target, held_path) = if path == FramePath::HealthyPending {
+                (HEALTHY_PENDING.to_owned(), "/held-healthy-navigation")
+            } else {
+                (
+                    format!("{ORIGIN}{PARENT_LOOP_PENDING}"),
+                    PARENT_LOOP_PENDING,
+                )
+            };
             wait_text(servo, &view, deadline, parent, FRAME_VIEW, &path.before())?;
             drive_until(servo, deadline, || {
                 readiness(&delegate, parent).contains(&"load-complete")
@@ -3518,16 +3538,12 @@ fn frame_path_failure(
                     &view,
                     deadline,
                     parent,
-                    &format!(
-                        "document.querySelector('iframe').src = {HEALTHY_PENDING:?}; 'navigating'"
-                    ),
+                    &format!("document.querySelector('iframe').src = {target:?}; 'navigating'"),
                 )?,
                 parent,
                 "navigating",
             )?;
-            drive_until(servo, deadline, || {
-                held_count(&delegate, "/held-healthy-navigation") == 1
-            })?;
+            drive_until(servo, deadline, || held_count(&delegate, held_path) == 1)?;
         }
         FramePath::Loaded => {
             wait_text(servo, &view, deadline, parent, FRAME_VIEW, &path.before())?;
@@ -3637,6 +3653,12 @@ fn frame_path_failure(
                 "The child's same-site navigation did not share the failed process"
             );
         }
+        if path == FramePath::ParentLoopPending {
+            ensure!(
+                view.pending_frame_content_process_id_for_document_scope_probe() == parent_process,
+                "The pending navigation did not share the parent's process"
+            );
+        }
         Some((parent_process, failed_process))
     } else {
         None
@@ -3654,6 +3676,7 @@ fn frame_path_failure(
                         | FramePath::HealthyPending
                         | FramePath::ChildNavigation
                         | FramePath::ChildSameSite
+                        | FramePath::ParentLoopPending
                 ),
         "Unexpected child frame state before the failure: {before:?}"
     );
@@ -3878,6 +3901,7 @@ fn frame_path_failure(
     match path {
         FramePath::Initial => release_held_document(&delegate, "/held-initial-frame")?,
         FramePath::HealthyPending => release_held_document(&delegate, "/held-healthy-navigation")?,
+        FramePath::ParentLoopPending => release_held_document(&delegate, PARENT_LOOP_PENDING)?,
         FramePath::ChildNavigation | FramePath::ChildSameSite => {
             release_held_document(&delegate, path.child_navigation().unwrap().1)?
         }
@@ -3940,7 +3964,7 @@ fn frame_path_failure(
             );
             "frame's first navigation pending alone in a new event loop, parent's load event waited, crash page replaced the initial about:blank, frame load event fired once, parent's load completed, late response ignored, reload waits again, new URL recovers"
         }
-        FramePath::HealthyPending => {
+        FramePath::HealthyPending | FramePath::ParentLoopPending => {
             view.reload();
             drive_until(servo, deadline, || {
                 delegate.active.get().is_some_and(|id| id != parent)
@@ -3963,7 +3987,11 @@ fn frame_path_failure(
                 deadline,
                 "/after-frame-healthy-pending-failure",
             )?;
-            "loaded child failed with a healthy pending navigation in a third event loop, pending navigation closed, crash page replaced the child, frame load event fired, late response ignored, reload and new URL recover"
+            if path == FramePath::HealthyPending {
+                "loaded child failed with a healthy pending navigation in a third event loop, pending navigation closed, crash page replaced the child, frame load event fired, late response ignored, reload and new URL recover"
+            } else {
+                "loaded child failed with a healthy pending navigation in the top-level document's event loop, the parent kept its document, scope, and retained reply, one notice, pending navigation closed, crash page replaced the child, frame load event fired, late response held until recovery and ignored, reload and new URL recover"
+            }
         }
         FramePath::ChildNavigation | FramePath::ChildSameSite => {
             view.reload();
@@ -8786,7 +8814,7 @@ fn frame_path_cases(
     println!("S1 frame-view-crash-history: PASS ({detail})");
     let detail = frame_in_healthy_frame_failure(
         servo,
-        context,
+        context.clone(),
         deadline,
         engine_errors,
         multiprocess,
@@ -8795,6 +8823,18 @@ fn frame_path_cases(
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-three-step-path-failure: PASS ({detail})");
+    // The failed child's pending navigation is healthy in the top-level document's event loop.
+    let detail = frame_path_failure(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+        FramePath::ParentLoopPending,
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 frame-parent-loop-pending-failure: PASS ({detail})");
     Ok(())
 }
 
@@ -9444,7 +9484,7 @@ fn process_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 52;
 const FRAME_CASES: usize = 10;
-const FRAME_PATH_CASES: usize = 11;
+const FRAME_PATH_CASES: usize = 12;
 const PROCESS_CASES: usize = 49;
 
 enum ScopePart {
