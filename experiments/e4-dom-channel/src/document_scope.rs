@@ -5980,6 +5980,341 @@ fn frame_traversal_failure(
     ))
 }
 
+const VIEW_CRASH_PARENT: &str = "/frame-view-crash-parent";
+
+// A whole view fails while its cross-site frame holds two entries of the joint session history.
+// The frame runs in another event loop than the parent, so the failure ends only the parent's.
+// The view has no frame notice, because its own document failed. Recovery drops the failed
+// document's entries, including the frame's two. The history that remains is observed, not an
+// owner decision: the crash page replaces both entries, back reaches the page before the
+// parent, and forward rebuilds the crash page. No dead pipeline returns. Reload from the
+// rebuilt crash page loads the parent and its frame again, and the frame's history restarts.
+#[allow(clippy::too_many_arguments)]
+fn frame_view_crash_history(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    multiprocess: bool,
+    survivor: (&WebView, DocumentIdentity),
+    failure: ParseFailure,
+) -> Result<String> {
+    ensure!(!failure.is_send(), "Only frame paths cover a failed send");
+    let reason = failure.reason();
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        VIEW_CRASH_PARENT.into(),
+        format!(
+            "{FRAME_LISTENER}<iframe {FRAME_LOADS} src='{FRAME_ORIGIN}{FRAME_HISTORY_FIRST}'></iframe>"
+        ),
+    ));
+    let view = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse(&format!("{ORIGIN}{FUTURE_FIRST}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &view, deadline, FUTURE_FIRST)?;
+    let plain = identity(servo, &view, deadline)?;
+    load(servo, &view, deadline, VIEW_CRASH_PARENT)?;
+    let parent = identity(servo, &view, deadline)?;
+    ensure!(
+        parent != plain,
+        "Loading the parent kept the first page's scope"
+    );
+    // The history counts the plain page, the parent with its first child, and the second child.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        FRAME_VIEW,
+        &format!("{FRAME_HISTORY_FIRST}|1|2|SecurityError"),
+    )?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, parent).contains(&"load-complete")
+    })?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &format!(
+                "document.querySelector('iframe').src = '{FRAME_ORIGIN}{FRAME_HISTORY_SECOND}'; 'navigating'"
+            ),
+        )?,
+        parent,
+        "navigating",
+    )?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        FRAME_VIEW,
+        &format!("{FRAME_HISTORY_SECOND}|2|3|SecurityError"),
+    )?;
+    let before = child_frames(&view);
+    ensure!(
+        before.len() == 1
+            && before[0].live
+            && before[0].crash.is_none()
+            && !before[0].pending
+            && before[0].parent.is_some(),
+        "The frame was not live before the failure: {before:?}"
+    );
+    let old_context = before[0].context;
+    let old_pipeline = before[0].pipeline;
+    if multiprocess {
+        let host = std::process::id();
+        let parent_process = view.content_process_id_for_document_scope_probe();
+        let frame_process = view.frame_content_process_id_for_document_scope_probe();
+        ensure!(
+            parent_process != host && frame_process != host && frame_process != parent_process,
+            "The frame did not run in its own process"
+        );
+    }
+    let errors_before = engine_errors.0.borrow().len();
+    let ticket = delegate.ticket(parent)?;
+    let reply = scoped(servo, &view, deadline, parent, "'before-view-crash'")?;
+    ensure!(reply.is_ok(), "View crash control failed");
+    let queue = || CleanupAudit::queue(&view, Some(parent), &delegate, true);
+    let audit = match failure {
+        ParseFailure::ScriptThread => {
+            view.crash_script_thread_for_document_scope_probe();
+            queue()
+        }
+        ParseFailure::ProcessExit => {
+            view.with_terminating_content_process_for_document_scope_probe(queue)
+        }
+        ParseFailure::ProcessKill => {
+            view.with_killed_content_process_for_document_scope_probe(queue)
+        }
+        ParseFailure::Send | ParseFailure::DeadThreadSend | ParseFailure::DeadProcessSend => {
+            unreachable!("Only frame paths cover a failed send")
+        }
+    };
+    // Only revocation can complete these callbacks. The view fails as a whole.
+    drive_until(servo, failure.wait(deadline), || {
+        audit.calls.get() == 8 && delegate.crashed.get()
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "View crash {} did not revoke: {error}; active={:?}, calls={}",
+            failure.how(),
+            delegate.active.get(),
+            audit.calls.get()
+        )
+    })?;
+    audit.check()?;
+    ensure!(
+        delegate.crash_reasons.borrow().as_slice() == [reason]
+            && view.pending_evaluations_for_document_scope_probe() == 0,
+        "Unexpected failure notifications: {:?}",
+        delegate.crash_reasons.borrow()
+    );
+    delegate.reject(ticket, reply)?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != parent)
+    })?;
+    let crash = identity(servo, &view, deadline)?;
+    crash_page(servo, &view, deadline, crash, reason)?;
+    settle(servo, deadline, 300)?;
+    // Observed: the crash page replaced the parent's and the frame's entries, so the joint
+    // history has two entries and the crash document has no child frame.
+    text(
+        scoped(servo, &view, deadline, crash, "String(history.length)")?,
+        crash,
+        "2",
+    )?;
+    ensure!(
+        child_frames(&view).is_empty(),
+        "The crash document kept a child frame: {:?}",
+        child_frames(&view)
+    );
+    no_frame_notice("failed view", &delegate)?;
+    // Back reaches the page before the parent, in a new document. No parent entry is left.
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    wait_marker(servo, &view, deadline, FUTURE_FIRST)?;
+    let back = identity(servo, &view, deadline)?;
+    ensure!(
+        back != plain && back != parent && back != crash,
+        "Back after the view crash kept an old scope"
+    );
+    for old in [plain, parent, crash] {
+        stale(scoped(servo, &view, deadline, old, "'obsolete'")?)?;
+    }
+    text(
+        scoped(servo, &view, deadline, back, "String(history.length)")?,
+        back,
+        "2",
+    )?;
+    ensure!(
+        child_frames(&view).is_empty(),
+        "The page before the parent has a child frame"
+    );
+    // Forward rebuilds the crash page in a new document. It has no frame.
+    let traversal = view.go_forward(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != back)
+    })?;
+    let rebuilt = identity(servo, &view, deadline)?;
+    ensure!(
+        rebuilt != crash && rebuilt != back,
+        "Forward after the view crash kept an old scope"
+    );
+    crash_page(servo, &view, deadline, rebuilt, reason)?;
+    ensure!(
+        child_frames(&view).is_empty(),
+        "The rebuilt crash page has a child frame"
+    );
+    // Reload loads the parent and its frame again, without the crash page's sandboxing.
+    view.reload();
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != rebuilt)
+    })?;
+    wait_marker(servo, &view, deadline, VIEW_CRASH_PARENT)?;
+    let reloaded = identity(servo, &view, deadline)?;
+    ensure!(
+        reloaded != rebuilt && reloaded != parent,
+        "Reload kept an old scope"
+    );
+    text(
+        scoped(servo, &view, deadline, reloaded, "String(window.origin)")?,
+        reloaded,
+        ORIGIN,
+    )?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        reloaded,
+        FRAME_VIEW,
+        &format!("{FRAME_HISTORY_FIRST}|1|2|SecurityError"),
+    )?;
+    let reloaded_frames = child_frames(&view);
+    ensure!(
+        reloaded_frames.len() == 1
+            && reloaded_frames[0].live
+            && reloaded_frames[0].crash.is_none()
+            && !reloaded_frames[0].pending
+            && reloaded_frames[0].context != old_context
+            && reloaded_frames[0].pipeline != old_pipeline,
+        "Reload did not load a new live frame: {reloaded_frames:?}"
+    );
+    if multiprocess {
+        ensure!(
+            view.frame_content_process_id_for_document_scope_probe()
+                != view.content_process_id_for_document_scope_probe(),
+            "The reloaded frame shares the parent's process"
+        );
+    }
+    let first_pipeline = reloaded_frames[0].pipeline;
+    // The frame's history restarts. A second child and a traversal inside the frame work, and
+    // the parent keeps its identity through both traversals.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            reloaded,
+            &format!(
+                "document.querySelector('iframe').src = '{FRAME_ORIGIN}{FRAME_HISTORY_SECOND}'; 'navigating'"
+            ),
+        )?,
+        reloaded,
+        "navigating",
+    )?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        reloaded,
+        FRAME_VIEW,
+        &format!("{FRAME_HISTORY_SECOND}|2|3|SecurityError"),
+    )?;
+    let second_frames = child_frames(&view);
+    ensure!(
+        second_frames.len() == 1
+            && second_frames[0].live
+            && second_frames[0].context == reloaded_frames[0].context
+            && second_frames[0].pipeline != first_pipeline,
+        "The frame's second child is not a live new pipeline: {second_frames:?}"
+    );
+    let second_pipeline = second_frames[0].pipeline;
+    // Observed: back reactivates the first child's live pipeline, which posts no new path, so the
+    // frame's reported path and load count stay the same.
+    for (back, pipeline) in [(true, first_pipeline), (false, second_pipeline)] {
+        let traversal = if back {
+            view.go_back(1)
+        } else {
+            view.go_forward(1)
+        };
+        drive_until(servo, deadline, || {
+            delegate.traversals.borrow().contains(&traversal)
+        })?;
+        settle(servo, deadline, 300)?;
+        let frames = child_frames(&view);
+        ensure!(
+            frames.len() == 1
+                && frames[0].live
+                && frames[0].crash.is_none()
+                && frames[0].pipeline == pipeline
+                && delegate.active.get() == Some(reloaded),
+            "A traversal inside the reloaded frame changed the wrong state: {frames:?}"
+        );
+        text(
+            scoped(servo, &view, deadline, reloaded, FRAME_VIEW)?,
+            reloaded,
+            &format!("{FRAME_HISTORY_SECOND}|2|3|SecurityError"),
+        )?;
+    }
+    ensure!(
+        delegate.crash_reasons.borrow().as_slice() == [reason]
+            && delegate.frame_failures.borrow().is_empty(),
+        "Recovery repeated failure notifications"
+    );
+    let late_errors = engine_errors.0.borrow()[errors_before..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "The view crash recovery raised engine errors: {late_errors:?}"
+    );
+    load(servo, &view, deadline, "/after-frame-view-crash")?;
+    let recovered = identity(servo, &view, deadline)?;
+    ensure!(
+        recovered != reloaded,
+        "A new URL kept the reloaded parent's scope"
+    );
+    stale(scoped(servo, &view, deadline, reloaded, "'obsolete'")?)?;
+    text(
+        scoped(servo, &view, deadline, recovered, "'view-crash-recovered'")?,
+        recovered,
+        "view-crash-recovered",
+    )?;
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'view-crash-survivor'",
+        )?,
+        survivor_document,
+        "view-crash-survivor",
+    )?;
+    Ok(format!(
+        "{}, the whole view failed with one crash notification and no frame notice, 8 held callbacks completed as stale, the crash page replaced the parent's entries and the frame's two (observed: history length 2, no child frame), back reached the page before the parent and forward rebuilt the crash page, reload loaded the parent and a new live frame with the origin {ORIGIN}, the frame's history restarted and back and forward inside it kept the parent's identity and reactivated its live pipelines, new URL recovers, survivor usable",
+        failure.how(),
+    ))
+}
+
 fn redirect_fixture() -> Result<(u16, thread::JoinHandle<Result<()>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -8357,6 +8692,16 @@ fn frame_cases(
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-traversal-failure: PASS ({detail})");
+    let detail = frame_view_crash_history(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 frame-view-crash-history: PASS ({detail})");
     Ok(())
 }
 
@@ -8975,6 +9320,16 @@ fn process_cases(
             mode,
         )?;
         println!("S1 frame-traversal-process-{kind}: PASS ({detail})");
+        let detail = frame_view_crash_history(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            mode,
+        )?;
+        println!("S1 frame-view-crash-history-process-{kind}: PASS ({detail})");
     }
     // The constellation kills a child frame's content process and sends to it before the
     // lifeline can report. The failed send alone recovers the frame.
@@ -8994,8 +9349,8 @@ fn process_cases(
 
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 52;
-const FRAME_CASES: usize = 19;
-const PROCESS_CASES: usize = 47;
+const FRAME_CASES: usize = 20;
+const PROCESS_CASES: usize = 49;
 
 // Each part runs in its own engine process, so each part has its own deadline.
 pub(super) fn run(multiprocess: bool, part: Option<&str>) -> Result<()> {

@@ -45,6 +45,7 @@ FRAME_CASES = {
     "frame-inactive-parent-failure", "frame-future-parent-failure",
     "frame-child-navigation-failure",
     "frame-child-same-site-navigation-failure", "frame-traversal-failure",
+    "frame-view-crash-history",
 }
 PROCESS_CASES = {
     "content-process-failure", "content-process-kill", "shared-process-close",
@@ -70,6 +71,7 @@ PROCESS_CASES = {
     "frame-child-same-site-navigation-process-exit",
     "frame-child-same-site-navigation-process-kill",
     "frame-traversal-process-exit", "frame-traversal-process-kill",
+    "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
 }
 # The processes part ends content processes, so it runs only in multiprocess mode.
 PARTS = {"documents": DOCUMENT_CASES, "frames": FRAME_CASES, "processes": PROCESS_CASES}
