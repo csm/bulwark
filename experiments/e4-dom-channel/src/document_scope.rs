@@ -68,6 +68,8 @@ const PARTIAL_RELOAD: &str =
 // The parser-active open cases also stream their documents from the real HTTP loader.
 const ACTIVE_OPEN_PATH: &str = "/parser-active-open";
 const TIMER_OPEN_PATH: &str = "/parser-timer-open";
+const CHILD_OPEN_PATH: &str = "/parser-child-open";
+const CHILD_OPEN_PARENT_PATH: &str = "/parser-child-open-parent";
 const ACTIVE_OPEN_TAIL: &str =
     "<p id='parser-tail'>late</p><script>window.lateBody = true</script>";
 const TIMER_OPEN_SCRIPT: &str = r#"<script>
@@ -575,12 +577,13 @@ fn partial_fixture(
     Ok((port, release, worker))
 }
 
-// Serve the parser-active open document once. The response sends its headers and the head of
-// its body, then waits for the release signal before it sends the tail.
+// Serve an optional parent page, then the stalled document. The stalled response sends its
+// headers and the head of its body, then waits for the release signal before it sends the tail.
 // The worker reports whether the socket accepted the held tail, not whether Servo read it.
 fn stalled_document_fixture(
     path: &'static str,
     head: String,
+    parent: Option<(&'static str, String)>,
 ) -> Result<(u16, mpsc::Sender<()>, thread::JoinHandle<Result<bool>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -588,6 +591,20 @@ fn stalled_document_fixture(
     let (release, released) = mpsc::channel();
     let worker = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(60);
+        if let Some((parent_path, body)) = parent {
+            let mut stream = accept_loopback(&listener, deadline)?;
+            ensure!(
+                read_loopback_request(&mut stream)?
+                    .starts_with(&format!("GET {parent_path} HTTP/1.1\r\n")),
+                "Unexpected parser-active open parent request"
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
+            stream.flush()?;
+        }
         let expected = format!("GET {path} HTTP/1.1\r\n");
         let mut stream = accept_loopback(&listener, deadline)?;
         ensure!(
@@ -7716,7 +7733,7 @@ fn parser_active_open_reset(
         "<!doctype html><!--{}--><h1>{path}</h1><script>window.marker={path:?}</script><p id='before-stall'>early</p>{timer_script}",
         "p".repeat(SNIFF_BYTES)
     );
-    let (port, release, worker) = stalled_document_fixture(path, head)?;
+    let (port, release, worker) = stalled_document_fixture(path, head, None)?;
     delegate.loopback_port.set(port);
     view.load(url::Url::parse(&format!("http://127.0.0.1:{port}{path}"))?);
     wait_marker(servo, &view, deadline, path)?;
@@ -7903,6 +7920,172 @@ fn parser_active_open_reset(
     Ok(format!(
         "open aborted the network parser and replaced scope, write ignored after the abort, late body ignored, aborted-parser open kept scope, tail_delivered={tail_delivered}"
     ))
+}
+
+// The parent calls open on its same-origin child while the child's network parser waits.
+fn parser_child_open_reset(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+) -> Result<bool> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    let blank = identity(servo, &view, deadline)?;
+    let parent_body = format!(
+        "<!doctype html><h1>parent</h1><script>window.marker={CHILD_OPEN_PARENT_PATH:?}</script>"
+    );
+    // The console marker follows the early element and lets the host watch the worker too.
+    let child_head = format!(
+        "<!doctype html><!--{}--><p id='before-stall'>early</p><script>window.marker={CHILD_OPEN_PATH:?}; console.log(window.marker)</script>",
+        "p".repeat(SNIFF_BYTES)
+    );
+    let (port, release, worker) = stalled_document_fixture(
+        CHILD_OPEN_PATH,
+        child_head,
+        Some((CHILD_OPEN_PARENT_PATH, parent_body)),
+    )?;
+    let join_worker = |worker: thread::JoinHandle<Result<bool>>| {
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("Child open fixture panicked"))?
+    };
+    let premature_exit = |worker| -> Result<bool> {
+        join_worker(worker)?;
+        anyhow::bail!("Child open fixture finished before tail release")
+    };
+    delegate.loopback_port.set(port);
+    let origin = format!("http://127.0.0.1:{port}");
+    view.load(url::Url::parse(&format!(
+        "{origin}{CHILD_OPEN_PARENT_PATH}"
+    ))?);
+    drive_until(servo, deadline, || {
+        worker.is_finished()
+            || delegate.events.borrow().iter().any(|event| {
+                matches!(event, DocumentLifecycle::LoadComplete(document) if *document != blank)
+            })
+    })
+    .context("Child open parent did not load")?;
+    if worker.is_finished() {
+        return premature_exit(worker);
+    }
+    let parent = identity(servo, &view, deadline)?;
+    // Finish the parent's load before inserting the frame, so its own load lifecycle is quiet.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &format!(
+                "(() => {{ if (window.marker !== {CHILD_OPEN_PARENT_PATH:?}) return 'wrong parent'; const frame = document.createElement('iframe'); frame.src = {CHILD_OPEN_PATH:?}; document.body.append(frame); return 'appended'; }})()"
+            ),
+        )?,
+        parent,
+        "appended",
+    )?;
+    drive_until(servo, deadline, || {
+        worker.is_finished()
+            || delegate
+                .console
+                .borrow()
+                .iter()
+                .any(|message| message == CHILD_OPEN_PATH)
+    })
+    .context("Child open document did not parse its response head")?;
+    if worker.is_finished() {
+        return premature_exit(worker);
+    }
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        "(() => { const child = document.querySelector('iframe')?.contentDocument; return [child?.URL, child?.defaultView?.marker, child?.readyState, child?.getElementById('before-stall')?.textContent, child?.getElementById('parser-tail') === null].join('|'); })()",
+        &format!("{origin}{CHILD_OPEN_PATH}|{CHILD_OPEN_PATH}|loading|early|true"),
+    )?;
+    let mut before = Vec::new();
+    drive_until(servo, deadline, || {
+        before = child_frames(&view);
+        matches!(before.as_slice(), [frame] if frame.live && !frame.pending && frame.crash.is_none())
+    })?;
+    let ticket = delegate.ticket(parent)?;
+    let reply = scoped(servo, &view, deadline, parent, "'retained-parent'")?;
+    ensure!(reply.is_ok(), "Child open control failed: {reply:?}");
+    let events = delegate.events.borrow().len();
+    let errors = engine_errors.0.borrow().len();
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            r#"(() => {
+                const child = document.querySelector('iframe').contentDocument;
+                window.childBeforeOpen = child;
+                const ready = child.readyState;
+                const opened = child.open() === child;
+                const cleared = child.getElementById('before-stall') === null;
+                child.write('<p id="reset">reset</p>');
+                child.close();
+                return [ready, opened, cleared].join(':');
+            })()"#,
+        )?,
+        parent,
+        "loading:true:true",
+    )?;
+    // Servo 0.7.0 ignores write after it aborts the child's network parser.
+    let child_state = r#"(() => {
+        const child = document.querySelector('iframe')?.contentDocument;
+        return [child === window.childBeforeOpen, child?.readyState, String(child?.body),
+            child?.getElementById('reset') === null, child?.getElementById('before-stall') === null,
+            child?.getElementById('parser-tail') === null, String(child?.defaultView?.lateBody)].join(':');
+    })()"#;
+    let reset_state = "true:complete:[object HTMLBodyElement]:true:true:true:undefined";
+    wait_text(servo, &view, deadline, parent, child_state, reset_state)?;
+    release.send(())?;
+    drive_until(servo, deadline, || worker.is_finished())?;
+    let tail_delivered = join_worker(worker)?;
+    let settle = Instant::now() + Duration::from_millis(300);
+    drive_until(servo, deadline, || Instant::now() >= settle)?;
+    text(
+        scoped(servo, &view, deadline, parent, child_state)?,
+        parent,
+        reset_state,
+    )?;
+    ensure!(
+        child_frames(&view) == before,
+        "Child open changed the live frame or pipeline"
+    );
+    ensure!(
+        identity(servo, &view, deadline)? == parent && delegate.active.get() == Some(parent),
+        "Child open changed parent scope"
+    );
+    ensure!(
+        delegate.events.borrow().len() == events,
+        "Child open emitted top-level lifecycle events: {:?}",
+        &delegate.events.borrow()[events..]
+    );
+    ensure!(
+        !delegate.crashed.get() && delegate.frame_failures.borrow().is_empty(),
+        "Child open reported a failure"
+    );
+    ensure!(
+        engine_errors.0.borrow().len() == errors,
+        "Child open raised engine errors: {:?}",
+        &engine_errors.0.borrow()[errors..]
+    );
+    ensure!(
+        delegate.deliver(ticket, reply),
+        "Child open invalidated the retained parent reply or generation"
+    );
+    view.close_for_document_scope_probe();
+    drive_until(servo, deadline, || delegate.closed.get())?;
+    Ok(tail_delivered)
 }
 
 // The documents part: lifecycle, host gate, cancellation, interruption, unwinds of top-level
@@ -8734,6 +8917,12 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         ParserActiveOpenTrigger::PageTimer,
     )?;
     println!("S1 parser-timer-open-reset: PASS (page timer ran while loading; {detail})");
+
+    let tail_delivered =
+        parser_child_open_reset(&servo, context.clone(), deadline, &engine_errors)?;
+    println!(
+        "S1 parser-child-open-reset: PASS (loading child reset on the same pipeline, late body ignored, tail_delivered={tail_delivered}, parent scope and retained reply survived)"
+    );
 
     srcdoc_replacement(&servo, context.clone(), deadline)?;
     println!("S1 srcdoc-replacement: PASS (child pipeline replaced, parent scope retained)");
@@ -10822,7 +11011,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 58;
+const DOCUMENT_CASES: usize = 59;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 13;
 const PROCESS_CASES: usize = 57;
