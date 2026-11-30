@@ -1472,6 +1472,11 @@ This case covers the parser script nesting guard. Other parser-time paths remain
 The case runs in both modes. It passed natively in three repeats of each mode; see the [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json).
 The [parser-active open](#parser-active-open) case covers an open outside the parser while the network parser waits.
 
+Its negative control moves the patch's fresh incarnation and activation in `Document::Open` to before step 5, the script nesting guard.
+The parser-inserted open then replaces the identity, although the guard still returns early.
+The `documents` part passes nineteen cases, through `history`, and fails here with `Polled evaluation failed: Err(StaleDocument)`.
+The failing poll is the wait for completion under the original identity. See the [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json).
+
 ## Parser-active open
 
 The `parser-active-open-reset` case calls `document.open()` while the document's network parser waits for body data.
@@ -1498,6 +1503,12 @@ The case records these Servo 0.7.0 values as observed. It chooses no policy for 
 The case runs in both modes. It passed natively in three repeats of each mode; see the [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json).
 Other parser-time paths remain unchecked. Examples are an open from a page timer or event handler while the parser waits, an open while a parser-blocking script is pending, and an open of a loading child frame's document.
 
+Its negative control moves the patch's fresh incarnation and activation in `Document::Open` to after step 7, before step 8 aborts the document.
+The `documents` part passes twenty cases, including `parser-open-guard`, and fails here with `Unexpected parser-active reset lifecycle`.
+The abort's `LoadComplete` then carries the reset identity, so the host receives `Active`, `LoadComplete`, `DomReady`, and `LoadComplete` for the reset identity only.
+The scope, late-body, and observed-value checks before it pass. Only this case has an active network parser at the open.
+With the [parser-time open](#parser-time-open) control, the two cases fix the position of the reset hook from both sides. See the [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json).
+
 ## Srcdoc replacement
 
 The `srcdoc-replacement` case changes the `srcdoc` attribute of a same-origin child frame.
@@ -1507,12 +1518,24 @@ The parent keeps its identity and activation generation throughout the replaceme
 A retained parent reply passes the host allocation gate after the replacement.
 The case runs in both modes. It passed natively in three repeats of each mode; see the [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json).
 
+Its negative control removes the top-level check from the lifecycle notification in the constellation's `update_activity`.
+An activity change of a frame's pipeline then also sends the view's active document to the host.
+The `documents` part passes twenty-one cases and fails here with `Child replacement changed parent activation`. The identity and generation check before it passes.
+The extra snapshot repeats the parent's identity, so the host's generation and gate do not change. The case detects the extra notification, not a change of the parent's scope.
+No control shows a change of the parent's scope. See the [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json).
+
 ## Cross-origin history reactivation
 
 The `cross-origin-history` case navigates between two intercepted fixture origins, then traverses back and forward.
 At each destination, it checks the host activation, a fresh incarnation on the retained pipeline, and the page origin and content.
 The engine rejects obsolete scopes. The host rejects retained replies from both original activations before allocation.
 The case runs in both modes. It passed natively in three repeats of each mode; see the [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json).
+
+Its negative control removes the fresh incarnation and activation from `Document::set_activity`, so a reactivated history document keeps its old identity.
+The `documents` part passes eighteen cases and fails first at the same-site `history` case with `History reactivation revived the old execution scope`.
+A copy of the fixture in the control's preparation runs this case first and alone. It then fails with `Back revived an old scope`. With the unchanged patch, the same copy passes.
+Back and forward to a cross-site entry use the same reactivation path as the same-site case. This audit found no engine change that only this case detects, short of a contrived edit.
+Its forward traversal, cross-site event loops, and origin checks have no separate control. See the [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json).
 
 ## JavaScript URL history entry
 
@@ -1912,7 +1935,23 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json) records the current runs, from `3071934` with the unchanged patch hash `9f829d18…`.
+The [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json) records the current checkpoint, from `18b4eac` with the unchanged patch hash `9f829d18…`.
+It adds negative controls for the four most recent shared cases. The fixture, runner, and patch are unchanged.
+Each control edits one copied engine source in its own preparation, after the preparation script applied the final patch. The repository patch was never modified.
+Each ran as direct invocations of the `documents` part from a private binary copy, three in each mode, and failed in all six runs with exit status 1:
+
+- The [parser-time open](#parser-time-open) control issues the reset identity before the script nesting guard. It fails at `parser-open-guard` with `Polled evaluation failed: Err(StaleDocument)`.
+- The [parser-active open](#parser-active-open) control issues it before the abort. It fails at `parser-active-open-reset` with `Unexpected parser-active reset lifecycle`.
+- The [`srcdoc` replacement](#srcdoc-replacement) control sends a top-level activation for a frame's activity change. It fails at `srcdoc-replacement` with `Child replacement changed parent activation`.
+- The [cross-origin history](#cross-origin-history-reactivation) control removes the fresh incarnation on reactivation. It fails first at the same-site `history` case. Run alone, the new case fails with `Back revived an old scope`.
+
+In the first three, every earlier `documents` case passes, so the new case is the first to detect the change.
+A fresh unmodified preparation then passed the runner on the host in three repeats of each mode: 80 cases in single-process mode and 137 in multiprocess mode.
+Part times in seconds: single-process `documents` 6.9 to 9.7, `frames` 7.9 to 8.1, `frame-paths` 11.1 to 11.7. The first single-process `documents` repeat was again the slow one.
+Multiprocess `documents` 45.7 to 45.8, `frames` 25.8 to 25.9, `frame-paths` 40.1 to 40.3, `processes` 41.4 to 41.6, each against an 80-second fixture deadline. The runner took 1:29 and 7:48 of wall time.
+All 12 runner tests passed.
+
+The [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json) records the previous runs, from `3071934` with the unchanged patch hash `9f829d18…`.
 It adds the [parser-active open](#parser-active-open) case to `documents`. The runs passed on the host in three repeats of each mode: 80 cases in single-process mode and 137 in multiprocess mode.
 Part times in seconds: single-process `documents` 7.0 to 9.9, `frames` 8.2 to 8.3, `frame-paths` 11.6 to 11.7. The first single-process `documents` repeat was again the slow one. A direct development run of `documents` preceded the runner.
 Multiprocess `documents` 44.0 to 45.2, `frames` 25.2 to 25.7, `frame-paths` 39.2 to 39.5, `processes` 41.2 to 41.3, each against an 80-second fixture deadline. The runner took 1:31 and 7:40 of wall time.
@@ -2282,7 +2321,7 @@ The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) describe
 Upstream review must settle delegate and callback panic propagation, precedence, and suppression during an existing unwind.
 The host allocation counter does not establish registry revocation, retained-node memory bounds, or production scheduling.
 The parser-time open and parser-active open fixtures cover the parser's script nesting guard and an open outside the parser while the network parser waits. Other parser-time reset paths remain unchecked.
-The parser-time open, parser-active open, cross-origin history, and `srcdoc` replacement fixtures passed natively.
+The parser-time open, parser-active open, cross-origin history, and `srcdoc` replacement fixtures passed natively. Each has a negative control. The cross-origin history control is detected first by the same-site history case.
 Upstream review must settle the conservative history policy and lifecycle API.
 
 S2 still needs the complete current document identity on protocol messages.

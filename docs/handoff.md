@@ -26,7 +26,13 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The current checkpoint adds the shared [parser-active open case](phase-3-document-scope.md#parser-active-open), from `3071934` on `main`. It changes the fixture and the runner, not the engine patch.
+The current checkpoint records negative controls for the four most recent shared cases, from `18b4eac` on `main`. It changes no fixture, runner, or patch source.
+Each control edits one copied engine source in its own preparation of the unchanged patch. Each failed in three direct runs of the `documents` part in each mode, with exit status 1.
+Moving the reset identity in `Document::Open` before the script nesting guard fails `parser-open-guard`. Moving it before the parser abort fails `parser-active-open-reset` at its lifecycle check.
+A top-level activation notice for a frame's activity change fails `srcdoc-replacement`. Removing the fresh incarnation on history reactivation fails the earlier same-site `history` case first. Run alone, `cross-origin-history` fails too.
+A fresh unmodified build then passed the runner natively in three repeats of each mode, with 80 and 137 cases. All 12 runner tests passed.
+
+The `18b4eac` checkpoint added the shared [parser-active open case](phase-3-document-scope.md#parser-active-open), from `3071934`. It changed the fixture and the runner, not the engine patch.
 The case calls `document.open()` from a host evaluation while the network parser waits for body data.
 It checks the fresh scope, the ignored late body, the exact lifecycle events, and the early return of a second open. It records Servo's abort behavior as observed values.
 It passed natively in three repeats of each mode, with 80 and 137 cases. Clippy passed with the unchanged isolated engine patch. All 12 runner tests passed.
@@ -53,7 +59,8 @@ The earlier split puts the existing frame cases in two engine processes with ind
 The engine patch hash is `9f829d18…`.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
-The [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json) records the most recent native runs, with three repeats in each mode and no negative control.
+The [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json) records the four negative controls and the most recent native runs, with three repeats in each mode.
+The [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json) records the runs before them, with no negative control.
 The [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json) records the runs before them, with no negative control.
 The [inherited sandbox evidence](../experiments/phase3/document-inherited-sandbox-evidence-2026-11-29.json) records the runs before them, with two negative controls.
 The [three-step process evidence](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json) records the runs before them, with patch hash `a7e2e8fe…`.
@@ -139,18 +146,17 @@ Expected results at this checkpoint:
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
 - Both backend loss cases pass in their own engine processes in each mode. Both existing Servo controls pass.
 
-This checkpoint passed all 12 runner tests with a fake binary. Its Python syntax and Rust formatting checks passed.
-The patched E4 fixture passed Clippy with `--features document-scope-multiprocess -- -D warnings` after a fresh preparation with the unchanged patch. Servo dependencies emitted their existing warnings.
-The build log and the Clippy log are in `target/` and their hashes are in the evidence.
-The patch applied without fuzz to fresh copies of the published packages. The Markdown link check and `git diff --check` passed.
-The native runs passed on the host. Single-process mode ran 80 cases in each of three repeats, in 1:31 of wall time. Multiprocess mode ran 137 cases in each of three repeats, in 7:40.
+This checkpoint passed all 12 runner tests with a fake binary. No Rust or Python source changed, so it did not repeat the formatting, syntax, or Clippy checks.
+The patch applied without fuzz to fresh copies of the published packages for each of seven preparations. The Markdown link check and `git diff --check` passed.
+Each negative control edited one copied engine source after the preparation script applied the unchanged patch. Each ran from a private binary copy, as direct invocations of the `documents` part. The edit diffs and their hashes are in the evidence.
+The cross-origin control also ran from a fixture copy in its preparation that runs that case first and alone. With the unchanged patch, that copy passed.
+The native runs of a fresh unmodified build passed on the host. Single-process mode ran 80 cases in each of three repeats, in 1:29 of wall time. Multiprocess mode ran 137 cases in each of three repeats, in 7:48.
 Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0. The binary was built with `--offline --locked`.
-Part times in seconds for the three repeats: single-process `documents` 7.0 to 9.9, `frames` 8.2 to 8.3, `frame-paths` 11.6 to 11.7. The single-process fixture deadline is 30 seconds.
-Multiprocess `documents` 44.0 to 45.2, `frames` 25.2 to 25.7, `frame-paths` 39.2 to 39.5, `processes` 41.2 to 41.3. Each is against an 80-second fixture deadline.
-The multiprocess `documents` part took 43.7 to 44.0 seconds at the previous checkpoint, so the new case added up to about 1.5 seconds. Its margin stays about 35 seconds.
-The first single-process `documents` repeat was slow again (9.9 seconds against 7.0). A direct development run of that part preceded the runner. The cause of the slow first repeat is not established.
+Part times in seconds for the three repeats: single-process `documents` 6.9 to 9.7, `frames` 7.9 to 8.1, `frame-paths` 11.1 to 11.7. The single-process fixture deadline is 30 seconds.
+Multiprocess `documents` 45.7 to 45.8, `frames` 25.8 to 25.9, `frame-paths` 40.1 to 40.3, `processes` 41.4 to 41.6. Each is against an 80-second fixture deadline.
+The first single-process `documents` repeat was slow again (9.7 seconds against 6.9). The runner tests ran during it. The cause of the slow first repeat is not established.
 The earlier checkpoints also compared marker sites, ran 61 portable tests and portable Clippy, and reviewed the notice integration. This checkpoint did not repeat those checks.
-See [Local evidence](phase-3-document-scope.md#local-evidence) for the previous negative controls and timing.
+See [Local evidence](phase-3-document-scope.md#local-evidence) for the negative controls and timing.
 
 These fixture runs need native macOS graphics and window-server access.
 Run them on the host. Do not change or attempt to circumvent the agent's execution environment.
@@ -253,6 +259,8 @@ They also accept the current drop of frame history after whole-view crash recove
 - A `javascript:` URL document in a frame or at `about:blank`, a `javascript:` URL entry in a frame's history, an entry that no diff enters, and an evicted entry have no fixture.
 - The `parser-active-open-reset` case opens the document from a host evaluation, not from page script. The listener holds the body tail on a real loopback socket.
   The write that follows the open is ignored, and a second open returns early, because Servo never clears the aborted-parser flag. These are observed upstream values.
+- The negative controls of the four most recent shared cases ran as direct invocations of the `documents` part only. The other parts did not run with them.
+  The `srcdoc` control's extra snapshot leaves the host gate unchanged. The cross-origin history control is caught first by the same-site `history` case, so its isolated run uses a reordered fixture copy.
 - The inherited sandbox cases cover one source of inherited flags: `window.open()` from a frame with `sandbox='allow-scripts allow-popups'`. The probes read the origin and whether scripts run, not each flag.
   Other sources have no fixture, such as a `target=_blank` link, an opener with a CSP sandbox, an opener that navigates the popup, or a sandboxed frame that navigates the top-level document.
   The stored flags are Servo's target snapshot when the pipeline was created. The specification appears to take a new snapshot when traversal rebuilds an entry. This audit did not check that closely. In the fixture's layout both give the popup's flags.
@@ -274,6 +282,7 @@ Each evidence file records runs, source and binary hashes, negative controls, an
 
 | Evidence | Checkpoint |
 |---|---|
+| [Case controls, 2026-11-29](../experiments/phase3/document-case-controls-evidence-2026-11-29.json) | Negative controls for the parser-time open, parser-active open, `srcdoc` replacement, and cross-origin history cases, and native runs of the unchanged fixture and patch. They cover 80 and 137 cases. |
 | [Parser-active open, 2026-11-29](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json) | Native runs of `document.open()` from a host evaluation while the network parser waits. The patch is unchanged. They cover 80 and 137 cases, with no negative control. |
 | [History, `srcdoc`, and open, 2026-11-29](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json) | First native runs of the cross-origin history, `srcdoc` replacement, and parser-time open cases. The fixture and patch are unchanged from `539d5b1`. They cover 79 and 136 cases, with no negative control. |
 | [Inherited sandbox, 2026-11-29](../experiments/phase3/document-inherited-sandbox-evidence-2026-11-29.json) | Native runs of a popup that inherited a sandboxed frame's flags, with script-thread unwind, exit, and kill. Reload and back after recovery restore the flags. They cover 76 and 133 cases, with two negative controls. |
@@ -353,7 +362,9 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
    - A hung constellation, a process abort, and panics without an event-loop identity also remain untested.
    - Review the queued cancellation, interruption, process-lifeline, and backend loss contracts before integration.
    - Decide whether a product contract revokes or tolerates work that an interrupted script already scheduled.
-   - The cross-origin history, `srcdoc` replacement, parser-time open, and parser-active open cases passed natively in both modes. They have no negative control.
+   - The cross-origin history, `srcdoc` replacement, parser-time open, and parser-active open cases passed natively in both modes. Each has a negative control.
+     The `srcdoc` control adds only a repeated activation snapshot, so no control shows a change of the parent's scope.
+     The cross-origin history control is detected first by the same-site `history` case. No control that only the cross-origin case detects was found without a contrived edit.
    - The parser-time cases cover `document.open()` from a parser-inserted script and from a host evaluation while the network parser waits.
      Other parser-time reset paths remain unchecked, such as an open from a page timer while the parser waits, or of a loading child frame's document.
    - Owner review needed: in Servo 0.7.0 an open while the network parser waits aborts the parser. The aborted document reports `LoadComplete` before the reset activates.
