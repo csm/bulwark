@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 80 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 81 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -1501,13 +1501,27 @@ The case records these Servo 0.7.0 values as observed. It chooses no policy for 
 - The same flag makes the second `document.open()` return early. The window keeps its properties, such as the fixture marker.
 
 The case runs in both modes. It passed natively in three repeats of each mode; see the [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json).
-Other parser-time paths remain unchecked. Examples are an open from a page timer or event handler while the parser waits, an open while a parser-blocking script is pending, and an open of a loading child frame's document.
+The [page timer open](#page-timer-open) case covers an open from a page timer while the network parser waits.
 
 Its negative control moves the patch's fresh incarnation and activation in `Document::Open` to after step 7, before step 8 aborts the document.
 The `documents` part passes twenty cases, including `parser-open-guard`, and fails here with `Unexpected parser-active reset lifecycle`.
 The abort's `LoadComplete` then carries the reset identity, so the host receives `Active`, `LoadComplete`, `DomReady`, and `LoadComplete` for the reset identity only.
-The scope, late-body, and observed-value checks before it pass. Only this case has an active network parser at the open.
+The scope, late-body, and observed-value checks before it pass.
+In that checkpoint, only `parser-active-open-reset` reaches the reset with an active network parser.
 With the [parser-time open](#parser-time-open) control, the two cases fix the position of the reset hook from both sides. See the [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json).
+
+## Page timer open
+
+The `parser-timer-open-reset` case shares a loopback fixture with the host evaluation case. See [Parser-active open](#parser-active-open).
+The response head installs a page timer, and the listener holds the body tail.
+The host retains a reply from the loading document, then sets a flag that lets the timer run its open.
+Before the open, the timer records the `loading` state, the early content, and the absence of the tail element.
+The timer records the return value of `document.open()` and its completion after `document.close()`.
+
+The host checks the timer's observations under a fresh incarnation on the same pipeline.
+It uses the same scope, retained-reply, lifecycle, and late-body checks as the host-evaluation case.
+The case is part of `documents` in both modes. Native execution needs a host with graphics access.
+An open of a loading same-origin child frame's document and an open while a parser-blocking script waits still need cases.
 
 ## Srcdoc replacement
 
@@ -1843,11 +1857,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (57 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
+Both modes run `documents` (58 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
 Multiprocess mode then runs `processes` (57 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 80 cases. Multiprocess mode runs 137 cases.
+Each repeat must cover each case once. Single-process mode runs 81 cases. Multiprocess mode runs 138 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -1935,8 +1949,8 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json) records the current checkpoint, from `18b4eac` with the unchanged patch hash `9f829d18…`.
-It adds negative controls for the four most recent shared cases. The fixture, runner, and patch are unchanged.
+The [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json) records the `a42abb5` checkpoint with the patch hash `9f829d18…`.
+It adds negative controls for four shared cases. The fixture, runner, and patch are unchanged from `18b4eac`.
 Each control edits one copied engine source in its own preparation, after the preparation script applied the final patch. The repository patch was never modified.
 Each ran as direct invocations of the `documents` part from a private binary copy, three in each mode, and failed in all six runs with exit status 1:
 
@@ -2320,7 +2334,8 @@ The owner accepted the upstream recovery that replaces a healthy active document
 The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) describe both.
 Upstream review must settle delegate and callback panic propagation, precedence, and suppression during an existing unwind.
 The host allocation counter does not establish registry revocation, retained-node memory bounds, or production scheduling.
-The parser-time open and parser-active open fixtures cover the parser's script nesting guard and an open outside the parser while the network parser waits. Other parser-time reset paths remain unchecked.
+The parser-time open fixture covers the parser's script nesting guard.
+The parser-active open and page timer open fixtures cover two ways to open a document while the network parser waits.
 The parser-time open, parser-active open, cross-origin history, and `srcdoc` replacement fixtures passed natively. Each has a negative control. The cross-origin history control is detected first by the same-site history case.
 Upstream review must settle the conservative history policy and lifecycle API.
 

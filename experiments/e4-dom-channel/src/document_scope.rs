@@ -65,10 +65,26 @@ const PARTIAL_BLOCKED: &str = "<script src='/held-parser-script'></script><p id=
 const PARTIAL_TAIL: &str = "<script>window.marker='late-body'</script>";
 const PARTIAL_RELOAD: &str =
     "<!doctype html><h1>reloaded</h1><script>window.marker='/partial-parse'</script>";
-// The parser-active open fixture also streams its document from the real HTTP loader.
+// The parser-active open cases also stream their documents from the real HTTP loader.
 const ACTIVE_OPEN_PATH: &str = "/parser-active-open";
+const TIMER_OPEN_PATH: &str = "/parser-timer-open";
 const ACTIVE_OPEN_TAIL: &str =
     "<p id='parser-tail'>late</p><script>window.lateBody = true</script>";
+const TIMER_OPEN_SCRIPT: &str = r#"<script>
+    const openTimer = setInterval(() => {
+        if (window.openTimerArmed !== true) return;
+        clearInterval(openTimer);
+        window.stateBeforeTimerOpen = [
+            document.readyState,
+            document.getElementById('before-stall')?.textContent,
+            document.getElementById('parser-tail') === null,
+        ].join(':');
+        window.timerOpenReturnedDocument = document.open() === document;
+        document.write('<p id=reset>reset</p>');
+        document.close();
+        window.timerOpenFinished = true;
+    }, 10);
+</script>"#;
 
 // Synchronous construction fixtures. Servo builds `about:blank` and `srcdoc` documents in
 // the script thread without a fetch. Parser-inserted scripts from these paths stay withheld.
@@ -563,6 +579,7 @@ fn partial_fixture(
 // its body, then waits for the release signal before it sends the tail.
 // The worker reports whether the socket accepted the held tail, not whether Servo read it.
 fn stalled_document_fixture(
+    path: &'static str,
     head: String,
 ) -> Result<(u16, mpsc::Sender<()>, thread::JoinHandle<Result<bool>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -571,7 +588,7 @@ fn stalled_document_fixture(
     let (release, released) = mpsc::channel();
     let worker = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(60);
-        let expected = format!("GET {ACTIVE_OPEN_PATH} HTTP/1.1\r\n");
+        let expected = format!("GET {path} HTTP/1.1\r\n");
         let mut stream = accept_loopback(&listener, deadline)?;
         ensure!(
             read_loopback_request(&mut stream)?.starts_with(&expected),
@@ -7667,14 +7684,21 @@ fn parser_open_guard(
     Ok(())
 }
 
-// A host evaluation calls open while the network parser waits for body data. Its script
-// nesting level is zero, so the reset goes ahead during parsing. Values observed in Servo
-// 0.7.0 are marked as such; the case chooses no policy for them.
+#[derive(Clone, Copy)]
+enum ParserActiveOpenTrigger {
+    HostEvaluation,
+    PageTimer,
+}
+
+// Code outside the parser calls open while the network parser waits for body data. Its
+// script nesting level is zero, so the reset goes ahead during parsing. The fixture
+// records observed Servo 0.7.0 behavior for the parser abort and later open.
 fn parser_active_open_reset(
     servo: &Servo,
     context: Rc<SoftwareRenderingContext>,
     deadline: Instant,
     engine_errors: &BackendErrors,
+    trigger: ParserActiveOpenTrigger,
 ) -> Result<String> {
     let delegate = Rc::new(Delegate::default());
     let view = WebViewBuilder::new(servo, context)
@@ -7683,17 +7707,19 @@ fn parser_active_open_reset(
         .build();
     drive_until(servo, deadline, || delegate.loads.get() > 0)?;
     let blank = identity(servo, &view, deadline)?;
+    let (path, timer_script) = match trigger {
+        ParserActiveOpenTrigger::HostEvaluation => (ACTIVE_OPEN_PATH, ""),
+        ParserActiveOpenTrigger::PageTimer => (TIMER_OPEN_PATH, TIMER_OPEN_SCRIPT),
+    };
     // Pad with a comment so the parser starts before the stalled tail.
     let head = format!(
-        "<!doctype html><!--{}--><h1>{ACTIVE_OPEN_PATH}</h1><script>window.marker={ACTIVE_OPEN_PATH:?}</script><p id='before-stall'>early</p>",
+        "<!doctype html><!--{}--><h1>{path}</h1><script>window.marker={path:?}</script><p id='before-stall'>early</p>{timer_script}",
         "p".repeat(SNIFF_BYTES)
     );
-    let (port, release, worker) = stalled_document_fixture(head)?;
+    let (port, release, worker) = stalled_document_fixture(path, head)?;
     delegate.loopback_port.set(port);
-    view.load(url::Url::parse(&format!(
-        "http://127.0.0.1:{port}{ACTIVE_OPEN_PATH}"
-    ))?);
-    wait_marker(servo, &view, deadline, ACTIVE_OPEN_PATH)?;
+    view.load(url::Url::parse(&format!("http://127.0.0.1:{port}{path}"))?);
+    wait_marker(servo, &view, deadline, path)?;
     let original = identity(servo, &view, deadline)?;
     ensure!(
         original != blank && delegate.active.get() == Some(original),
@@ -7711,14 +7737,36 @@ fn parser_active_open_reset(
     let generation = delegate.generation.get();
     let reply = scoped(servo, &view, deadline, original, "'retained'")?;
     ensure!(reply.is_ok(), "Parser-active open control failed");
-    // The open runs outside the parser, so the script nesting guard does not apply.
-    stale(scoped(
-        servo,
-        &view,
-        deadline,
-        original,
-        "document.open();document.write('<p id=reset>reset</p>');document.close();'reset'",
-    )?)?;
+    match trigger {
+        ParserActiveOpenTrigger::HostEvaluation => stale(scoped(
+            servo,
+            &view,
+            deadline,
+            original,
+            "document.open();document.write('<p id=reset>reset</p>');document.close();'reset'",
+        )?)?,
+        ParserActiveOpenTrigger::PageTimer => {
+            // The host only arms the page timer after it retains a reply from the loading scope.
+            text(
+                scoped(
+                    servo,
+                    &view,
+                    deadline,
+                    original,
+                    "window.openTimerArmed = true; 'armed'",
+                )?,
+                original,
+                "armed",
+            )?;
+            drive_until(servo, deadline, || {
+                delegate
+                    .active
+                    .get()
+                    .is_some_and(|document| document != original)
+            })
+            .context("Page timer did not activate a reset document")?;
+        }
+    }
     let reset = identity(servo, &view, deadline)?;
     ensure!(
         reset != original && reset.pipeline_id() == original.pipeline_id(),
@@ -7742,8 +7790,21 @@ fn parser_active_open_reset(
             "[document.readyState, document.getElementById('reset') === null, document.getElementById('before-stall') === null, String(document.body), String(window.marker)].join(':')",
         )?,
         reset,
-        &format!("complete:true:true:[object HTMLBodyElement]:{ACTIVE_OPEN_PATH}"),
+        &format!("complete:true:true:[object HTMLBodyElement]:{path}"),
     )?;
+    if matches!(trigger, ParserActiveOpenTrigger::PageTimer) {
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                reset,
+                "[window.stateBeforeTimerOpen, window.timerOpenReturnedDocument, window.timerOpenFinished].join(':')",
+            )?,
+            reset,
+            "loading:early:true:true:true",
+        )?;
+    }
     // Late body data for the aborted parser must not reach the reset document.
     let errors_before_release = engine_errors.0.borrow().len();
     release.send(())?;
@@ -8656,8 +8717,23 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         "S1 parser-open-guard: PASS (parser open retained scope, completed reset replaced it)"
     );
 
-    let detail = parser_active_open_reset(&servo, context.clone(), deadline, &engine_errors)?;
+    let detail = parser_active_open_reset(
+        &servo,
+        context.clone(),
+        deadline,
+        &engine_errors,
+        ParserActiveOpenTrigger::HostEvaluation,
+    )?;
     println!("S1 parser-active-open-reset: PASS ({detail})");
+
+    let detail = parser_active_open_reset(
+        &servo,
+        context.clone(),
+        deadline,
+        &engine_errors,
+        ParserActiveOpenTrigger::PageTimer,
+    )?;
+    println!("S1 parser-timer-open-reset: PASS (page timer ran while loading; {detail})");
 
     srcdoc_replacement(&servo, context.clone(), deadline)?;
     println!("S1 srcdoc-replacement: PASS (child pipeline replaced, parent scope retained)");
@@ -10746,7 +10822,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 57;
+const DOCUMENT_CASES: usize = 58;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 13;
 const PROCESS_CASES: usize = 57;
