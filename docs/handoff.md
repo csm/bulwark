@@ -364,8 +364,11 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 1. Continue P3.1 from the [required mechanisms](phase-3-mechanisms.md#required-upstream-and-integration-contracts).
    - The `frame-parent-loop-pending-failure` case holds a failed frame's same-site pending navigation in the top-level document's healthy event loop. The `frame-sibling-pending-failure` case holds a sibling's there. Both have exit and kill variants. They passed natively.
      The three-step frame path now has exit and kill variants too. The `processes` part now takes 40.3 to 40.5 seconds against its 80-second deadline.
-     Add a case where a sibling's pending navigation runs in the failed frame's event loop. The sibling's current document is healthy, and its pending pipeline fails with the failed frame.
-     The owner must decide what the sibling does. The notice may name the sibling, its current document may stay, and its navigation may have to restart or show an error page. The fixture can check only what the owner chooses.
+     Add a case where Frame B has a healthy current document and its pending navigation runs in Frame A's failed event loop.
+     The owner chose the existing child-frame recovery rule. Frame A shows an error page for its crashed document. Frame B shows an error page for the failed destination.
+     Frame B's error page replaces its current history entry. If an earlier history entry exists, Back can reach it.
+     The parent keeps its document, scope, and pending callbacks. It receives one frame failure notice with a structured path for each frame.
+     The path for Frame A names its failed current pipeline. The path for Frame B names its failed pending pipeline.
      Record a negative control for the parent-loop and sibling cases if the owner wants one. A control for the sibling case needs an engine change that closes the sibling's pending pipeline.
    - Review the open decisions in the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) with the owner.
      The public fallback shape and the choice between two failed pipelines remain open.
