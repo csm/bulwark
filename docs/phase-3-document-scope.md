@@ -1469,7 +1469,7 @@ It also requires the original identity and generation to remain active and the r
 After parsing, a separate `document.open()`, `document.write()`, and `document.close()` resets the document.
 The case requires a fresh incarnation on the same pipeline and rejects the old retained reply.
 This case covers the parser script nesting guard. Other parser-time paths remain unchecked.
-The case runs in both modes. Native execution is pending.
+The case runs in both modes. It passed natively in three repeats of each mode; see the [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json).
 
 ## Srcdoc replacement
 
@@ -1478,14 +1478,14 @@ The intercepted parent starts with a child document that contains `first`.
 The case waits for `second` in a new child pipeline and checks that the child context remains the same.
 The parent keeps its identity and activation generation throughout the replacement.
 A retained parent reply passes the host allocation gate after the replacement.
-The case runs in both modes. Native execution is pending.
+The case runs in both modes. It passed natively in three repeats of each mode; see the [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json).
 
 ## Cross-origin history reactivation
 
 The `cross-origin-history` case navigates between two intercepted fixture origins, then traverses back and forward.
 At each destination, it checks the host activation, a fresh incarnation on the retained pipeline, and the page origin and content.
 The engine rejects obsolete scopes. The host rejects retained replies from both original activations before allocation.
-The case runs in both modes. Native execution is pending.
+The case runs in both modes. It passed natively in three repeats of each mode; see the [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json).
 
 ## JavaScript URL history entry
 
@@ -1885,7 +1885,14 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [inherited sandbox evidence](../experiments/phase3/document-inherited-sandbox-evidence-2026-11-29.json) records the current runs. The engine patch hash changed from `a7e2e8fe…` to `9f829d18…`.
+The [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json) records the current runs, from `539d5b1` with the unchanged patch hash `9f829d18…`.
+They are the first native runs of the [cross-origin history](#cross-origin-history-reactivation), [`srcdoc` replacement](#srcdoc-replacement), and [parser-time open](#parser-time-open) cases.
+The runs passed on the host in three repeats of each mode: 79 cases in single-process mode and 136 in multiprocess mode. No fixture change was needed.
+Part times in seconds: single-process `documents` 6.6 to 6.7, `frames` 8.2 to 8.4, `frame-paths` 11.6 to 11.7. No single-process repeat was slow this time. A direct development run of `documents` preceded the runner.
+Multiprocess `documents` 43.7 to 44.0, `frames` 25.2 to 25.5, `frame-paths` 39.3 to 40.5, `processes` 41.3 to 41.7, each against an 80-second fixture deadline. The runner took 1:27 and 7:39 of wall time.
+The three new cases did not measurably lengthen the multiprocess `documents` part, which took 44.0 to 44.1 seconds at the previous checkpoint.
+The evidence records no negative control.
+The [inherited sandbox evidence](../experiments/phase3/document-inherited-sandbox-evidence-2026-11-29.json) records the previous runs. The engine patch hash changed from `a7e2e8fe…` to `9f829d18…`.
 It adds the [inherited sandboxing audit](#inherited-sandboxing-audit): one shared case and two multiprocess cases. The runs passed on the host in three repeats of each mode: 76 cases in single-process mode and 133 in multiprocess mode.
 Part times in seconds: single-process `documents` 6.6 to 9.5, `frames` 8.3, `frame-paths` 11.7. The first single-process `documents` repeat was again the slow one.
 Multiprocess `documents` 44.0 to 44.1, `frames` 25.4 to 25.6, `frame-paths` 39.6, `processes` 41.7 to 41.8, each against an 80-second fixture deadline. The runner took 1:31 and 7:40 of wall time.
@@ -2241,7 +2248,7 @@ The owner accepted the upstream recovery that replaces a healthy active document
 The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) describe both.
 Upstream review must settle delegate and callback panic propagation, precedence, and suppression during an existing unwind.
 The host allocation counter does not establish registry revocation, retained-node memory bounds, or production scheduling.
-Other parser-time reset paths remain unchecked. The parser-time open, cross-origin history, and `srcdoc` replacement fixtures await native execution.
+Other parser-time reset paths remain unchecked. The parser-time open, cross-origin history, and `srcdoc` replacement fixtures passed natively.
 Upstream review must settle the conservative history policy and lifecycle API.
 
 S2 still needs the complete current document identity on protocol messages.
