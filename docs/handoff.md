@@ -26,7 +26,14 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The current checkpoint adds the shared [loading child open case](phase-3-document-scope.md#loading-child-open) from `080c356`.
+The current checkpoint adds the shared parser-blocking open case from `459ee50`. [Parser-blocking open](phase-3-document-scope.md#parser-blocking-open)
+The host calls `document.open()` while the parser waits for an external script.
+The case checks that the reset replaces the scope and that the host rejects the retained reply.
+After the reset, the host supplies the script responses and checks that neither the script nor the old parser tail takes effect.
+The runner expects 83 cases in single-process mode and 140 in multiprocess mode.
+The case needs native runs in both modes on a host with graphics access.
+
+The `459ee50` checkpoint added the shared [loading child open case](phase-3-document-scope.md#loading-child-open) from `080c356`.
 The parent calls `document.open()` on its same-origin child while the loopback listener holds the response tail.
 The case checks that the child resets in place and ignores the tail.
 It checks that the parent keeps its scope and accepts a retained reply.
@@ -151,19 +158,22 @@ python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 
 Expected results at this checkpoint:
 
-- Single-process mode runs 82 scope cases. It runs 59 in `documents`, 10 in `frames`, and 13 in `frame-paths`.
-- Multiprocess mode adds 57 cases in `processes` for a total of 139.
+- Single-process mode runs 83 scope cases. It runs 60 in `documents`, 10 in `frames`, and 13 in `frame-paths`.
+- Multiprocess mode adds 57 cases in `processes` for a total of 140.
 - Every frame notice case checks the exact path. Active roots have cases with one, two, and three steps. Each depth has script-thread unwind, content-process exit, and host SIGKILL cases. Inactive back and forward roots have a one-step case with `active: false`. The inactive root grants no scope.
 - The inherited sandbox cases check the popup's origin `null` and running scripts before each failure, after reload, and after back to a closed page. Each crash page has the origin `null` and runs no scripts.
-- Both modes expect the `parser-child-open-reset` and `parser-timer-open-reset` markers in `documents`.
+- Both modes expect `parser-blocking-open-reset`, `parser-child-open-reset`, and `parser-timer-open-reset` in `documents`.
 - Both modes also expect `cross-origin-history`, `srcdoc-replacement`, `parser-open-guard`, and `parser-active-open-reset` in `documents`.
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
 - Both backend loss cases pass in their own engine processes in each mode. Both existing Servo controls pass.
 
-The child checkpoint passed the Rust formatting check, the Python syntax check, and all 12 runner tests with a fake binary.
-The isolated candidate passed offline, locked `cargo check` and `cargo clippy --no-deps` with the `document-scope-multiprocess` feature and the cached SpiderMonkey archive.
+The parser-blocking open checkpoint passed the Rust formatting check, the Python syntax check, and all 12 runner tests with a fake binary.
+The isolated candidate passed offline, locked `cargo check` and `cargo clippy --no-deps` with the `document-scope-multiprocess` feature.
+Both Cargo commands used the cached SpiderMonkey archive.
+At `459ee50`, the child checkpoint passed the same checks and all 12 runner tests with a fake binary.
 At `080c356`, the timer checkpoint passed the same Rust formatting and Python syntax checks, the 12 runner tests, and the isolated Cargo check.
-A native preflight with the previous binary stopped in Surfman IOSurface setup. The timer and child cases need host runs in both modes.
+A native preflight with the previous binary stopped in Surfman IOSurface setup.
+The page timer, loading child, and parser-blocking open cases need host runs in both modes.
 
 The `a42abb5` checkpoint passed all 12 runner tests with a fake binary.
 The patch applied without fuzz to fresh copies of the published packages for each of seven preparations. The Markdown link check and `git diff --check` passed.
@@ -281,6 +291,8 @@ They also accept the current drop of frame history after whole-view crash recove
   The write that follows the open is ignored, and a second open returns early, because Servo never clears the aborted-parser flag. These are observed upstream values.
 - The `parser-child-open-reset` case checks the same write behavior in a child document. The frame probe exposes the browsing context and pipeline.
   A console marker orders the child case. The scoped evaluation checks the parsed state.
+- The `parser-blocking-open-reset` case holds the speculative and actual script requests from the intercepted fixture page.
+  It checks that the late responses leave the reset document and its scope intact.
 - The four negative controls at `a42abb5` ran directly in the `documents` part.
   The `srcdoc` control's extra snapshot leaves the host gate unchanged. The cross-origin history control is caught first by the same-site `history` case, so its isolated run uses a reordered fixture copy.
 - The inherited sandbox cases cover one source of inherited flags: `window.open()` from a frame with `sandbox='allow-scripts allow-popups'`. The probes read the origin and whether scripts run, not each flag.
@@ -387,9 +399,7 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
    - The cross-origin history, `srcdoc` replacement, parser-time open, and parser-active open cases passed natively in both modes. Each has a negative control.
      The `srcdoc` control adds only a repeated activation snapshot, so no control shows a change of the parent's scope.
      The cross-origin history control is detected first by the same-site `history` case. No control that only the cross-origin case detects was found without a contrived edit.
-   - The parser-time cases cover a parser-inserted script, a host evaluation, a page timer, and an open of a loading child document.
-     Add a case for `document.open()` while the parser waits for an external parser-blocking script.
-     Run the page timer and loading child cases natively in both modes.
+   - Run the page timer, loading child, and parser-blocking open cases natively in both modes. [Parser-blocking open](phase-3-document-scope.md#parser-blocking-open)
    - Owner review needed: in Servo 0.7.0 an open while the network parser waits aborts the parser. The aborted document reports `LoadComplete` before the reset activates.
      The aborted-parser flag then makes the following `document.write()` and a later `document.open()` return early. The fixture records these observed values and does not choose a policy.
    - Review the explicit shutdown contract, callback ownership cycles, and delegate and callback panic policy before product integration.

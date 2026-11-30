@@ -104,6 +104,9 @@ fn fixture_markup(path: &str) -> &'static str {
         "/parser-open" => {
             "<script src='/held-parser-open'></script><script>window.parserOpenRan = document.open() === document</script><p id='parser-tail'>original</p>"
         }
+        "/parser-blocking-open" => {
+            "<script id='blocking-script' src='/held-parser-blocking-open'></script><p id='parser-tail'>original</p>"
+        }
         "/srcdoc-replacement" => r#"<iframe srcdoc="<p id='child'>first</p>"></iframe>"#,
         SRCDOC_PARENT => {
             "<iframe srcdoc=\"<script>window.marker='srcdoc-child'</script><script src='/held-srcdoc-script'></script><p id='after-srcdoc'>\"></iframe>"
@@ -228,13 +231,7 @@ impl WebViewDelegate for Delegate {
         let url = load.request().url.clone();
         if url.path().starts_with("/held") {
             if self.serve_held.get() {
-                let mut response = WebResourceResponse::new(url);
-                response
-                    .headers
-                    .insert("content-type", "text/javascript".parse().unwrap());
-                let mut served = load.intercept(response);
-                served.send_body_data(HELD_SERVED.as_bytes().to_vec());
-                served.finish();
+                serve_counting_script(load);
             } else {
                 self.held.borrow_mut().push(load);
             }
@@ -1853,6 +1850,16 @@ fn held_count(delegate: &Delegate, path: &str) -> usize {
         .iter()
         .filter(|load| load.request().url.path() == path)
         .count()
+}
+
+fn serve_counting_script(load: WebResourceLoad) {
+    let mut response = WebResourceResponse::new(load.request().url.clone());
+    response
+        .headers
+        .insert("content-type", "text/javascript".parse().unwrap());
+    let mut response = load.intercept(response);
+    response.send_body_data(HELD_SERVED.as_bytes().to_vec());
+    response.finish();
 }
 
 // Release withheld scripts with late data. The failed document must not receive it.
@@ -7635,13 +7642,7 @@ fn parser_open_guard(
         "Unexpected withheld requests"
     );
     for load in held {
-        let mut response = WebResourceResponse::new(load.request().url.clone());
-        response
-            .headers
-            .insert("content-type", "text/javascript".parse()?);
-        let mut response = load.intercept(response);
-        response.send_body_data(HELD_SERVED.as_bytes().to_vec());
-        response.finish();
+        serve_counting_script(load);
     }
     wait_text(
         servo,
@@ -7852,30 +7853,7 @@ fn parser_active_open_reset(
         late_errors.is_empty(),
         "Late body data raised engine errors: {late_errors:?}"
     );
-    // The aborted parser completes the original document's load before the reset activates.
-    // Repeated snapshots of the original activation are skipped.
-    let lifecycle: Vec<DocumentLifecycle> = {
-        let events = delegate.events.borrow();
-        let first = events
-            .iter()
-            .position(|event| *event == DocumentLifecycle::Active(Some(original)))
-            .context("Missing original activation")?;
-        events[first..]
-            .iter()
-            .filter(|event| **event != DocumentLifecycle::Active(Some(original)))
-            .copied()
-            .collect()
-    };
-    ensure!(
-        lifecycle
-            == [
-                DocumentLifecycle::LoadComplete(original),
-                DocumentLifecycle::Active(Some(reset)),
-                DocumentLifecycle::DomReady(reset),
-                DocumentLifecycle::LoadComplete(reset),
-            ],
-        "Unexpected parser-active reset lifecycle: {lifecycle:?}"
-    );
+    check_parser_abort_lifecycle(&delegate, original, reset, "parser-active")?;
     // A second open finds the aborted-parser flag and returns without a reset.
     let reset_ticket = delegate.ticket(reset)?;
     let reset_generation = delegate.generation.get();
@@ -7920,6 +7898,139 @@ fn parser_active_open_reset(
     Ok(format!(
         "open aborted the network parser and replaced scope, write ignored after the abort, late body ignored, aborted-parser open kept scope, tail_delivered={tail_delivered}"
     ))
+}
+
+// The aborted parser completes the original load before the new scope activates. Skip repeated
+// snapshots of the original activation.
+fn check_parser_abort_lifecycle(
+    delegate: &Delegate,
+    original: DocumentIdentity,
+    reset: DocumentIdentity,
+    case: &str,
+) -> Result<()> {
+    let events = delegate.events.borrow();
+    let first = events
+        .iter()
+        .position(|event| *event == DocumentLifecycle::Active(Some(original)))
+        .context("Missing original activation")?;
+    let lifecycle: Vec<_> = events[first..]
+        .iter()
+        .filter(|event| **event != DocumentLifecycle::Active(Some(original)))
+        .copied()
+        .collect();
+    ensure!(
+        lifecycle
+            == [
+                DocumentLifecycle::LoadComplete(original),
+                DocumentLifecycle::Active(Some(reset)),
+                DocumentLifecycle::DomReady(reset),
+                DocumentLifecycle::LoadComplete(reset),
+            ],
+        "Unexpected {case} reset lifecycle: {lifecycle:?}"
+    );
+    Ok(())
+}
+
+// A host evaluation calls open while an external script holds the parser.
+fn parser_blocking_open_reset(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+) -> Result<()> {
+    let path = "/parser-blocking-open";
+    let script_path = "/held-parser-blocking-open";
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    view.load(url::Url::parse(&format!("{ORIGIN}{path}"))?);
+    wait_marker(servo, &view, deadline, path)?;
+    // Servo 0.7.0 issues one prefetch and a second request from the real parser.
+    drive_until(servo, deadline, || held_count(&delegate, script_path) >= 2)
+        .context("Parser-blocking open did not intercept both script requests")?;
+    let original = identity(servo, &view, deadline)?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            original,
+            "(() => { const script = document.getElementById('blocking-script'); return [document.readyState, window.marker, script?.getAttribute('src'), String(window.heldServed), document.getElementById('parser-tail') === null].join(':'); })()",
+        )?,
+        original,
+        &format!("loading:{path}:{script_path}:undefined:true"),
+    )?;
+    let ticket = delegate.ticket(original)?;
+    let reply = scoped(servo, &view, deadline, original, "'retained'")?;
+    ensure!(reply.is_ok(), "Parser-blocking open control failed");
+    let errors_before_reset = engine_errors.0.borrow().len();
+    stale(scoped(
+        servo,
+        &view,
+        deadline,
+        original,
+        "document.open();document.write('<p id=reset>reset</p>');document.close();'reset'",
+    )?)?;
+    let reset = identity(servo, &view, deadline)?;
+    ensure!(
+        reset != original && reset.pipeline_id() == original.pipeline_id(),
+        "Parser-blocking reset did not create a fresh incarnation on the same pipeline"
+    );
+    ensure!(
+        delegate.active.get() == Some(reset) && delegate.generation.get() > ticket.generation,
+        "Parser-blocking reset did not activate a fresh scope"
+    );
+    delegate.reject(ticket, reply)?;
+    stale(scoped(servo, &view, deadline, original, "'obsolete'")?)?;
+    // Servo 0.7.0 ignores the write after it aborts the network parser.
+    let reset_state = "[document.readyState, String(document.body), document.getElementById('reset') === null, document.getElementById('blocking-script') === null, document.getElementById('parser-tail') === null, String(window.heldServed), window.marker].join(':')";
+    let expected = format!("complete:[object HTMLBodyElement]:true:true:true:undefined:{path}");
+    wait_text(servo, &view, deadline, reset, reset_state, &expected)?;
+    let reset_generation = delegate.generation.get();
+
+    let held = delegate.held.take();
+    ensure!(
+        held.len() == 2
+            && held
+                .iter()
+                .all(|load| load.request().url.path() == script_path),
+        "Unexpected parser-blocking open requests: {:?}",
+        held.iter()
+            .map(|load| load.request().url.to_string())
+            .collect::<Vec<_>>()
+    );
+    for load in held {
+        serve_counting_script(load);
+    }
+    let settle = Instant::now() + Duration::from_millis(300);
+    drive_until(servo, deadline, || Instant::now() >= settle)?;
+    ensure!(
+        identity(servo, &view, deadline)? == reset
+            && delegate.active.get() == Some(reset)
+            && delegate.generation.get() == reset_generation,
+        "Late script response changed the reset scope"
+    );
+    text(
+        scoped(servo, &view, deadline, reset, reset_state)?,
+        reset,
+        &expected,
+    )?;
+    check_parser_abort_lifecycle(&delegate, original, reset, "parser-blocking")?;
+    let errors = engine_errors.0.borrow()[errors_before_reset..].to_vec();
+    ensure!(
+        !delegate.crashed.get() && errors.is_empty(),
+        "Parser-blocking open raised engine errors: {errors:?}"
+    );
+    ensure!(
+        delegate.held.borrow().is_empty(),
+        "Reset document made another held request"
+    );
+    view.close_for_document_scope_probe();
+    drive_until(servo, deadline, || delegate.closed.get())?;
+    Ok(())
 }
 
 // The parent calls open on its same-origin child while the child's network parser waits.
@@ -8922,6 +9033,11 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         parser_child_open_reset(&servo, context.clone(), deadline, &engine_errors)?;
     println!(
         "S1 parser-child-open-reset: PASS (loading child reset on the same pipeline, late body ignored, tail_delivered={tail_delivered}, parent scope and retained reply survived)"
+    );
+
+    parser_blocking_open_reset(&servo, context.clone(), deadline, &engine_errors)?;
+    println!(
+        "S1 parser-blocking-open-reset: PASS (open reset the blocked parser, old scope rejected, late script and old parser tail ignored)"
     );
 
     srcdoc_replacement(&servo, context.clone(), deadline)?;
@@ -11011,7 +11127,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 59;
+const DOCUMENT_CASES: usize = 60;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 13;
 const PROCESS_CASES: usize = 57;

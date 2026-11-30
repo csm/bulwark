@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 82 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 83 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -1537,7 +1537,26 @@ The parent keeps its identity and activation generation. The host accepts the re
 The case requires zero top-level lifecycle events, frame failure notices, view crashes, and engine errors during the reset and tail release.
 
 The case is part of `documents` in both modes. Native execution needs a host with graphics access.
-An open while a parser-blocking script waits still needs a case.
+
+## Parser-blocking open
+
+The `parser-blocking-open-reset` case serves a complete HTML response with one external parser-blocking script.
+Servo 0.7.0 issues a speculative prefetch and a request from the parser for that script.
+The host waits for both requests and holds their responses.
+The host checks that the original document is `loading` and contains the script element.
+The original parser tail is still absent from the document.
+
+The host retains a reply, then calls `document.open()`, `document.write()`, and `document.close()` through a scoped evaluation.
+The case expects Servo 0.7.0 to ignore the write after the parser abort.
+The reset creates a fresh incarnation on the same pipeline, and the host rejects the retained reply before allocation.
+The engine rejects the evaluation that initiated the reset and later requests under the old scope.
+The case checks the same lifecycle order as the parser-active open case. [Parser-active open](#parser-active-open)
+
+The host supplies the counting script to both held requests after the reset document reaches `complete`.
+The same script runs successfully in the parser-time open case. [Parser-time open](#parser-time-open)
+The count and parser tail stay absent. The document identity and activation generation stay the same.
+The case requires zero engine errors during reset and late response handling. It also requires zero new held requests.
+The case is part of `documents` in both modes. Native execution needs a host with graphics access.
 
 ## Srcdoc replacement
 
@@ -1806,6 +1825,7 @@ Fixture markers establish test order, without authentication claims.
 | Different views | Each view rejects the other view's document identity. |
 | Subframe isolation | A nested document reset preserves the top identity and cannot emit a different top lifecycle identity. |
 | Loading child open | The parent opens a child document that waits for response data. The child resets on the same pipeline, and the parent keeps its scope. |
+| Parser-blocking open | The host opens the top document while the parser waits for a script. The reset replaces the scope and ignores the late script response. |
 | Close | The engine revokes the document before the close notification. The host rejects the retained reply, and the evaluator releases a pending callback. |
 | Injected crash | The constellation's panic handler revokes the document before the crash notification. The host rejects the retained reply. |
 | Script-thread failure | An actual Rust unwind revokes scope and releases eight pending callbacks exactly once. A new document accepts evaluation after recovery. |
@@ -1874,11 +1894,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (59 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
+Both modes run `documents` (60 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
 Multiprocess mode then runs `processes` (57 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 82 cases. Multiprocess mode runs 139 cases.
+Each repeat must cover each case once. Single-process mode runs 83 cases. Multiprocess mode runs 140 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2354,6 +2374,7 @@ The host allocation counter does not establish registry revocation, retained-nod
 The parser-time open fixture covers the parser's script nesting guard.
 The parser-active open and page timer open fixtures cover two ways to open a document while the network parser waits.
 The loading child open fixture covers an open from a parent into a same-origin child while the child's network parser waits.
+The parser-blocking open fixture covers an open outside the parser while it waits for an external script.
 The parser-time open, parser-active open, cross-origin history, and `srcdoc` replacement fixtures passed natively. Each has a negative control. The cross-origin history control is detected first by the same-site history case.
 Upstream review must settle the conservative history policy and lifecycle API.
 

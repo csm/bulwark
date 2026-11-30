@@ -19,7 +19,7 @@ DOCUMENT_CASES = {
     "queued-reset-race-and-pipeline-collision", "serialization-reset",
     "delayed-host-delivery", "host-cancellation", "reload", "history", "cross-origin-history",
     "srcdoc-replacement", "parser-open-guard", "parser-active-open-reset", "parser-timer-open-reset",
-    "parser-child-open-reset", "redirect",
+    "parser-child-open-reset", "parser-blocking-open-reset", "redirect",
     "failed-load", "cross-view", "subframe-isolation", "close", "injected-crash",
     "script-created-initial-document", "javascript-url-replacement",
     "script-thread-failure-and-callback-cleanup", "unconstructed-view-failure",
