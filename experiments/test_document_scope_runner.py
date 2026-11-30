@@ -113,7 +113,7 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         # Every frame and process case, and the first, last, and parse cases of the documents part.
         documents = sorted(runner.DOCUMENT_CASES)
         checked = dict(runner.PARTS)
-        checked["documents"] = {documents[0], documents[-1], "cross-site-parser-blocked-failure", "cross-origin-history", "srcdoc-replacement", "parser-open-guard"}
+        checked["documents"] = {documents[0], documents[-1], "cross-site-parser-blocked-failure", "cross-origin-history", "srcdoc-replacement", "parser-open-guard", "parser-active-open-reset"}
         for multiprocess in (False, True):
             for part in runner.parts(multiprocess):
                 for missing in sorted(checked[part]):
@@ -181,12 +181,12 @@ class DocumentScopeRunnerTests(unittest.TestCase):
 
     def test_documented_case_counts(self):
         # The scope guide and handoff state these counts. Keep them in step with the markers.
-        self.assertEqual(len(runner.DOCUMENT_CASES), 56)
+        self.assertEqual(len(runner.DOCUMENT_CASES), 57)
         self.assertEqual(len(runner.FRAME_CASES), 10)
         self.assertEqual(len(runner.FRAME_PATH_CASES), 13)
         self.assertEqual(len(runner.PROCESS_CASES), 57)
-        self.assertEqual(len(runner.SHARED_CASES), 79)
-        self.assertEqual(len(runner.MULTIPROCESS_CASES), 136)
+        self.assertEqual(len(runner.SHARED_CASES), 80)
+        self.assertEqual(len(runner.MULTIPROCESS_CASES), 137)
 
     def test_timeout_stops_content_processes(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 79 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 80 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -1470,6 +1470,33 @@ After parsing, a separate `document.open()`, `document.write()`, and `document.c
 The case requires a fresh incarnation on the same pipeline and rejects the old retained reply.
 This case covers the parser script nesting guard. Other parser-time paths remain unchecked.
 The case runs in both modes. It passed natively in three repeats of each mode; see the [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json).
+The [parser-active open](#parser-active-open) case covers an open outside the parser while the network parser waits.
+
+## Parser-active open
+
+The `parser-active-open-reset` case calls `document.open()` while the document's network parser waits for body data.
+A loopback listener sends the response headers and the head of the body, then holds the tail. The head is long enough that the parser starts.
+The host captures the loading identity, activation generation, ticket, and reply while the document is `loading`.
+A scoped host evaluation then calls `document.open()`, `document.write()`, and `document.close()`.
+The evaluation runs outside the parser, so the script nesting guard of the [parser-time open](#parser-time-open) case does not apply.
+
+The case requires a fresh incarnation on the same pipeline and a new host activation.
+The engine rejects the evaluation's own result and the old scope. The host rejects the retained reply before allocation.
+After the host releases the tail, the reset document stays active and contains no late content. The late data raises no engine error.
+The listener's socket accepted the tail in every run. This does not show whether Servo read it or cancelled the fetch at the abort.
+After the original activation, the host receives exactly `LoadComplete` for the original identity, then `Active`, `DomReady`, and `LoadComplete` for the reset identity. The check skips repeated snapshots of the original activation.
+A second `document.open()` on the reset document returns early. The identity, activation generation, and events stay unchanged, and a retained reply passes the host gate.
+A new URL then gives a fresh identity, and the reset identity becomes stale.
+
+The case records these Servo 0.7.0 values as observed. It chooses no policy for them:
+
+- `Document::Open` aborts the document whenever the document has a browsing context. Its step 8 has a TODO for the full stop-loading steps (servo#21937).
+- The parser abort sets the readiness to `interactive` and then `complete`. The original identity therefore reports `LoadComplete` before the reset activation. It reports no `DomReady`.
+- The abort sets the document's active-parser-was-aborted flag, and nothing clears it. The following `document.write()` returns without writing. The reset document is empty except for the elements that `document.close()` creates, and it reaches `complete`.
+- The same flag makes the second `document.open()` return early. The window keeps its properties, such as the fixture marker.
+
+The case runs in both modes. It passed natively in three repeats of each mode; see the [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json).
+Other parser-time paths remain unchecked. Examples are an open from a page timer or event handler while the parser waits, an open while a parser-blocking script is pending, and an open of a loading child frame's document.
 
 ## Srcdoc replacement
 
@@ -1694,7 +1721,7 @@ Such a report causes no revocation. Failures of threads without that identity re
 
 Ordinary fixture resources use interception.
 The redirect fixture uses a temporary loopback HTTP listener for exactly two requests.
-The partial response and cross-site parsing fixtures use loopback listeners that hold one response open and require their exact request paths.
+The partial response, cross-site parsing, and parser-active open fixtures use loopback listeners that hold one response open and require their exact request paths.
 This exercises Servo's HTTP redirect path. An intercepted 302 response did not follow that path in the preliminary run.
 The failed-load fixture uses an unsupported scheme and requires no network request.
 No remote website or external service is necessary.
@@ -1793,11 +1820,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (56 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
+Both modes run `documents` (57 cases), `frames` (10 cases), and `frame-paths` (13 cases), in that order.
 Multiprocess mode then runs `processes` (57 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 79 cases. Multiprocess mode runs 136 cases.
+Each repeat must cover each case once. Single-process mode runs 80 cases. Multiprocess mode runs 137 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -1885,7 +1912,13 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json) records the current runs, from `539d5b1` with the unchanged patch hash `9f829d18…`.
+The [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json) records the current runs, from `3071934` with the unchanged patch hash `9f829d18…`.
+It adds the [parser-active open](#parser-active-open) case to `documents`. The runs passed on the host in three repeats of each mode: 80 cases in single-process mode and 137 in multiprocess mode.
+Part times in seconds: single-process `documents` 7.0 to 9.9, `frames` 8.2 to 8.3, `frame-paths` 11.6 to 11.7. The first single-process `documents` repeat was again the slow one. A direct development run of `documents` preceded the runner.
+Multiprocess `documents` 44.0 to 45.2, `frames` 25.2 to 25.7, `frame-paths` 39.2 to 39.5, `processes` 41.2 to 41.3, each against an 80-second fixture deadline. The runner took 1:31 and 7:40 of wall time.
+The new case added about 0.4 seconds to the single-process `documents` part and about 0.3 to 1.5 seconds to the multiprocess one. The multiprocess `documents` margin stays about 35 seconds.
+The evidence records no negative control.
+The [history, `srcdoc`, and open evidence](../experiments/phase3/document-history-srcdoc-open-evidence-2026-11-29.json) records the previous runs, from `539d5b1` with the same patch hash.
 They are the first native runs of the [cross-origin history](#cross-origin-history-reactivation), [`srcdoc` replacement](#srcdoc-replacement), and [parser-time open](#parser-time-open) cases.
 The runs passed on the host in three repeats of each mode: 79 cases in single-process mode and 136 in multiprocess mode. No fixture change was needed.
 Part times in seconds: single-process `documents` 6.6 to 6.7, `frames` 8.2 to 8.4, `frame-paths` 11.6 to 11.7. No single-process repeat was slow this time. A direct development run of `documents` preceded the runner.
@@ -2248,7 +2281,8 @@ The owner accepted the upstream recovery that replaces a healthy active document
 The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) describe both.
 Upstream review must settle delegate and callback panic propagation, precedence, and suppression during an existing unwind.
 The host allocation counter does not establish registry revocation, retained-node memory bounds, or production scheduling.
-Other parser-time reset paths remain unchecked. The parser-time open, cross-origin history, and `srcdoc` replacement fixtures passed natively.
+The parser-time open and parser-active open fixtures cover the parser's script nesting guard and an open outside the parser while the network parser waits. Other parser-time reset paths remain unchecked.
+The parser-time open, parser-active open, cross-origin history, and `srcdoc` replacement fixtures passed natively.
 Upstream review must settle the conservative history policy and lifecycle API.
 
 S2 still needs the complete current document identity on protocol messages.

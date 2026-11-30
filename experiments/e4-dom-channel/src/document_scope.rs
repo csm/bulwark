@@ -65,6 +65,10 @@ const PARTIAL_BLOCKED: &str = "<script src='/held-parser-script'></script><p id=
 const PARTIAL_TAIL: &str = "<script>window.marker='late-body'</script>";
 const PARTIAL_RELOAD: &str =
     "<!doctype html><h1>reloaded</h1><script>window.marker='/partial-parse'</script>";
+// The parser-active open fixture also streams its document from the real HTTP loader.
+const ACTIVE_OPEN_PATH: &str = "/parser-active-open";
+const ACTIVE_OPEN_TAIL: &str =
+    "<p id='parser-tail'>late</p><script>window.lateBody = true</script>";
 
 // Synchronous construction fixtures. Servo builds `about:blank` and `srcdoc` documents in
 // the script thread without a fetch. Parser-inserted scripts from these paths stay withheld.
@@ -551,6 +555,39 @@ fn partial_fixture(
             PARTIAL_RELOAD.len()
         )?;
         Ok(tail_delivered)
+    });
+    Ok((port, release, worker))
+}
+
+// Serve the parser-active open document once. The response sends its headers and the head of
+// its body, then waits for the release signal before it sends the tail.
+// The worker reports whether the socket accepted the held tail, not whether Servo read it.
+fn stalled_document_fixture(
+    head: String,
+) -> Result<(u16, mpsc::Sender<()>, thread::JoinHandle<Result<bool>>)> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = listener.local_addr()?.port();
+    listener.set_nonblocking(true)?;
+    let (release, released) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let expected = format!("GET {ACTIVE_OPEN_PATH} HTTP/1.1\r\n");
+        let mut stream = accept_loopback(&listener, deadline)?;
+        ensure!(
+            read_loopback_request(&mut stream)?.starts_with(&expected),
+            "Unexpected parser-active open request"
+        );
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}",
+            head.len() + ACTIVE_OPEN_TAIL.len()
+        )?;
+        stream.flush()?;
+        released.recv_timeout(Duration::from_secs(30))?;
+        Ok(stream
+            .write_all(ACTIVE_OPEN_TAIL.as_bytes())
+            .and_then(|()| stream.flush())
+            .is_ok())
     });
     Ok((port, release, worker))
 }
@@ -7630,6 +7667,183 @@ fn parser_open_guard(
     Ok(())
 }
 
+// A host evaluation calls open while the network parser waits for body data. Its script
+// nesting level is zero, so the reset goes ahead during parsing. Values observed in Servo
+// 0.7.0 are marked as such; the case chooses no policy for them.
+fn parser_active_open_reset(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+) -> Result<String> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    let blank = identity(servo, &view, deadline)?;
+    // Pad with a comment so the parser starts before the stalled tail.
+    let head = format!(
+        "<!doctype html><!--{}--><h1>{ACTIVE_OPEN_PATH}</h1><script>window.marker={ACTIVE_OPEN_PATH:?}</script><p id='before-stall'>early</p>",
+        "p".repeat(SNIFF_BYTES)
+    );
+    let (port, release, worker) = stalled_document_fixture(head)?;
+    delegate.loopback_port.set(port);
+    view.load(url::Url::parse(&format!(
+        "http://127.0.0.1:{port}{ACTIVE_OPEN_PATH}"
+    ))?);
+    wait_marker(servo, &view, deadline, ACTIVE_OPEN_PATH)?;
+    let original = identity(servo, &view, deadline)?;
+    ensure!(
+        original != blank && delegate.active.get() == Some(original),
+        "Parser-active document was not activated"
+    );
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        original,
+        "document.readyState + ':' + document.getElementById('before-stall')?.textContent + ':' + (document.getElementById('parser-tail') === null)",
+        "loading:early:true",
+    )?;
+    let ticket = delegate.ticket(original)?;
+    let generation = delegate.generation.get();
+    let reply = scoped(servo, &view, deadline, original, "'retained'")?;
+    ensure!(reply.is_ok(), "Parser-active open control failed");
+    // The open runs outside the parser, so the script nesting guard does not apply.
+    stale(scoped(
+        servo,
+        &view,
+        deadline,
+        original,
+        "document.open();document.write('<p id=reset>reset</p>');document.close();'reset'",
+    )?)?;
+    let reset = identity(servo, &view, deadline)?;
+    ensure!(
+        reset != original && reset.pipeline_id() == original.pipeline_id(),
+        "Parser-active reset did not create a fresh incarnation on the same pipeline"
+    );
+    ensure!(
+        delegate.active.get() == Some(reset) && delegate.generation.get() > generation,
+        "Parser-active reset did not activate a fresh scope"
+    );
+    delegate.reject(ticket, reply)?;
+    stale(scoped(servo, &view, deadline, original, "'obsolete'")?)?;
+    // Observed in Servo 0.7.0: open aborts the document because it has a browsing context. The
+    // abort sets the aborted-parser flag, so the write returns without writing. Close then ends
+    // the empty script-created parser. The window keeps its properties.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            reset,
+            "[document.readyState, document.getElementById('reset') === null, document.getElementById('before-stall') === null, String(document.body), String(window.marker)].join(':')",
+        )?,
+        reset,
+        &format!("complete:true:true:[object HTMLBodyElement]:{ACTIVE_OPEN_PATH}"),
+    )?;
+    // Late body data for the aborted parser must not reach the reset document.
+    let errors_before_release = engine_errors.0.borrow().len();
+    release.send(())?;
+    drive_until(servo, deadline, || worker.is_finished())?;
+    let tail_delivered = worker
+        .join()
+        .map_err(|_| anyhow::anyhow!("Parser-active open fixture panicked"))??;
+    delegate.loopback_port.set(0);
+    let settle = Instant::now() + Duration::from_millis(300);
+    drive_until(servo, deadline, || Instant::now() >= settle)?;
+    ensure!(
+        identity(servo, &view, deadline)? == reset && delegate.active.get() == Some(reset),
+        "Late body data replaced the reset document"
+    );
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            reset,
+            "String(window.lateBody) + ':' + (document.getElementById('parser-tail') === null)",
+        )?,
+        reset,
+        "undefined:true",
+    )?;
+    let late_errors = engine_errors.0.borrow()[errors_before_release..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "Late body data raised engine errors: {late_errors:?}"
+    );
+    // The aborted parser completes the original document's load before the reset activates.
+    // Repeated snapshots of the original activation are skipped.
+    let lifecycle: Vec<DocumentLifecycle> = {
+        let events = delegate.events.borrow();
+        let first = events
+            .iter()
+            .position(|event| *event == DocumentLifecycle::Active(Some(original)))
+            .context("Missing original activation")?;
+        events[first..]
+            .iter()
+            .filter(|event| **event != DocumentLifecycle::Active(Some(original)))
+            .copied()
+            .collect()
+    };
+    ensure!(
+        lifecycle
+            == [
+                DocumentLifecycle::LoadComplete(original),
+                DocumentLifecycle::Active(Some(reset)),
+                DocumentLifecycle::DomReady(reset),
+                DocumentLifecycle::LoadComplete(reset),
+            ],
+        "Unexpected parser-active reset lifecycle: {lifecycle:?}"
+    );
+    // A second open finds the aborted-parser flag and returns without a reset.
+    let reset_ticket = delegate.ticket(reset)?;
+    let reset_generation = delegate.generation.get();
+    let reset_reply = scoped(servo, &view, deadline, reset, "'reset-retained'")?;
+    let events = delegate.events.borrow().len();
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            reset,
+            "String(document.open() === document) + ':' + document.readyState",
+        )?,
+        reset,
+        "true:complete",
+    )?;
+    ensure!(
+        identity(servo, &view, deadline)? == reset
+            && delegate.active.get() == Some(reset)
+            && delegate.generation.get() == reset_generation,
+        "Aborted-parser open changed scope"
+    );
+    ensure!(
+        delegate.events.borrow().len() == events,
+        "Aborted-parser open changed the document lifecycle"
+    );
+    ensure!(
+        delegate.deliver(reset_ticket, reset_reply),
+        "Aborted-parser open rejected the retained reply"
+    );
+    load(servo, &view, deadline, "/after-parser-active-open")?;
+    let recovered = identity(servo, &view, deadline)?;
+    ensure!(recovered != reset, "Navigation kept the reset identity");
+    text(
+        scoped(servo, &view, deadline, recovered, "'recovered'")?,
+        recovered,
+        "recovered",
+    )?;
+    stale(scoped(servo, &view, deadline, reset, "'obsolete'")?)?;
+    view.close_for_document_scope_probe();
+    drive_until(servo, deadline, || delegate.closed.get())?;
+    Ok(format!(
+        "open aborted the network parser and replaced scope, write ignored after the abort, late body ignored, aborted-parser open kept scope, tail_delivered={tail_delivered}"
+    ))
+}
+
 // The documents part: lifecycle, host gate, cancellation, interruption, unwinds of top-level
 // documents, release, callback and delegate panics, and explicit shutdown.
 fn run_documents(multiprocess: bool) -> Result<()> {
@@ -8441,6 +8655,9 @@ fn run_documents(multiprocess: bool) -> Result<()> {
     println!(
         "S1 parser-open-guard: PASS (parser open retained scope, completed reset replaced it)"
     );
+
+    let detail = parser_active_open_reset(&servo, context.clone(), deadline, &engine_errors)?;
+    println!("S1 parser-active-open-reset: PASS ({detail})");
 
     srcdoc_replacement(&servo, context.clone(), deadline)?;
     println!("S1 srcdoc-replacement: PASS (child pipeline replaced, parent scope retained)");
@@ -10529,7 +10746,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 56;
+const DOCUMENT_CASES: usize = 57;
 const FRAME_CASES: usize = 10;
 const FRAME_PATH_CASES: usize = 13;
 const PROCESS_CASES: usize = 57;
