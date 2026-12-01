@@ -119,7 +119,7 @@ fn fixture_markup(path: &str) -> &'static str {
         }
         // A sandboxed frame opens its popup when its parent asks, and reports when it runs.
         INHERITED_FRAME => {
-            "<script>addEventListener('message', event => { if (event.data === 'open') window.open('/inherited-sandbox-popup') }); parent.postMessage('ready', '*')</script>"
+            "<script>addEventListener('message', event => { if (event.data === 'open') window.open('/inherited-sandbox-popup'); if (event.data === 'open-blank') window.open() }); parent.postMessage('ready', '*')</script>"
         }
         _ => "",
     }
@@ -7907,12 +7907,12 @@ fn inherited_sandbox_failure(
     popup.load(url::Url::parse(&format!("{FRAME_ORIGIN}{INHERITED_NEXT}"))?);
     wait_marker(servo, &popup, deadline, INHERITED_NEXT)?;
     let next = identity(servo, &popup, deadline)?;
-    // Observed, not an owner decision: an embedder load uses default target snapshot
-    // parameters, so the next page has no inherited flags.
+    // The popup sandboxing flag set belongs to the browsing context, so an embedder load keeps
+    // the inherited flags: an opaque origin, with the frame's `allow-scripts` running scripts.
     text(
         scoped(servo, &popup, deadline, next, &sandbox_state())?,
         next,
-        &format!("{FRAME_ORIGIN}|{INHERITED_NEXT}|true"),
+        &inherited_state(INHERITED_NEXT),
     )
     .context("The embedder's next page")?;
     let third_crash = fail_view(servo, view, deadline, next, failure)?;
@@ -8018,9 +8018,325 @@ fn inherited_sandbox_failure(
         "inherited-survivor",
     )?;
     Ok(format!(
-        "{} three times in a popup that inherited a sandboxed frame's flags, each crash page had the origin null and ran no scripts, reload restored the origin null with running scripts, back rebuilt the closed first page with its inherited flags and forward reactivated the reloaded page, the embedder's next page had the origin {FRAME_ORIGIN} (observed), back rebuilt the closed crash page and reload from it restored the inherited flags again, the opener and its frame kept their documents, new URL recovers, survivor usable",
+        "{} three times in a popup that inherited a sandboxed frame's flags, each crash page had the origin null and ran no scripts, reload restored the origin null with running scripts, back rebuilt the closed first page with its inherited flags and forward reactivated the reloaded page, the embedder's next page kept the inherited flags (origin null, scripts run), back rebuilt the closed crash page and reload from it restored the inherited flags again, the opener and its frame kept their documents, new URL recovers, survivor usable",
         failure.how(),
     ))
+}
+
+// A view whose frame has `sandbox='allow-scripts allow-popups'` and opens popups when the parent
+// asks. Return the opener, its delegate, and its document.
+fn inherited_opener(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+) -> Result<(WebView, Rc<Delegate>, DocumentIdentity)> {
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        INHERITED_OPENER.into(),
+        format!(
+            "{FRAME_LISTENER}<iframe sandbox='allow-scripts allow-popups' src='{INHERITED_FRAME}'></iframe>"
+        ),
+    ));
+    let opener = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(&format!("{ORIGIN}{INHERITED_OPENER}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &opener, deadline, INHERITED_OPENER).context("The opener did not load")?;
+    let document = identity(servo, &opener, deadline)?;
+    wait_text(
+        servo,
+        &opener,
+        deadline,
+        document,
+        "String(window.frameState)",
+        "ready",
+    )?;
+    Ok((opener, delegate, document))
+}
+
+// Run a script in the opener that opens a popup, and return the popup with its delegate.
+fn open_inherited_popup(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    (opener, delegate, document): (&WebView, &Delegate, DocumentIdentity),
+    script: &str,
+) -> Result<(WebView, Rc<Delegate>)> {
+    let before = delegate.popups.borrow().len();
+    // A `window.open()` in the opener's own script waits for the embedder to build the popup.
+    let opening = queue(opener, document, script);
+    drive_until(servo, deadline, || delegate.popups.borrow().len() > before)?;
+    let popup_delegate = Rc::new(Delegate::default());
+    let popup = delegate
+        .popups
+        .borrow_mut()
+        .pop()
+        .unwrap()
+        .builder(context)
+        .delegate(popup_delegate.clone())
+        .build();
+    text(receive(servo, deadline, opening)?, document, "opening")?;
+    // The popup has no top browsing context until its initial document activates.
+    drive_until(servo, deadline, || popup_delegate.active.get().is_some())?;
+    Ok((popup, popup_delegate))
+}
+
+// Embedder load in a popup: load a page, wait for its marker, and check its state. The state is
+// the origin, the page's marker script, and an inserted script.
+fn embedder_load_state(
+    servo: &Servo,
+    popup: &WebView,
+    deadline: Instant,
+    url: &str,
+    path: &str,
+    expected: &str,
+) -> Result<DocumentIdentity> {
+    popup.load(url::Url::parse(url)?);
+    wait_marker(servo, popup, deadline, path)?;
+    let document = identity(servo, popup, deadline)?;
+    text(
+        scoped(servo, popup, deadline, document, &sandbox_state())?,
+        document,
+        expected,
+    )?;
+    Ok(document)
+}
+
+// The popup sandboxing flag set belongs to the browsing context. It is set when the popup is
+// created and applies to every navigation of the context, including a URL that the embedder
+// loads. The first popup is `window.open()` without a URL, so its initial `about:blank` is the
+// only document that carries the flags until the embedder's load. Two embedder loads follow.
+// The second page is on the opener's own site, which an unsandboxed page would share an event
+// loop with. A popup of an unsandboxed opener is not affected: its embedder load keeps an
+// ordinary origin.
+fn inherited_sandbox_embedder_load(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    multiprocess: bool,
+) -> Result<String> {
+    let (opener, opener_delegate, opener_document) =
+        inherited_opener(servo, context.clone(), deadline)?;
+    let opener_context = (&opener, &*opener_delegate, opener_document);
+    let (popup, delegate) = open_inherited_popup(
+        servo,
+        context.clone(),
+        deadline,
+        opener_context,
+        "frames[0].postMessage('open-blank', '*'); 'opening'",
+    )?;
+    let blank = identity(servo, &popup, deadline)?;
+    text(
+        scoped(servo, &popup, deadline, blank, &sandbox_state())?,
+        blank,
+        "null|undefined|true",
+    )
+    .context("The blank popup did not inherit the frame's flags")?;
+    let opener_process = multiprocess.then(|| opener.content_process_id_for_document_scope_probe());
+
+    let next = embedder_load_state(
+        servo,
+        &popup,
+        deadline,
+        &format!("{FRAME_ORIGIN}{INHERITED_NEXT}"),
+        INHERITED_NEXT,
+        &inherited_state(INHERITED_NEXT),
+    )
+    .context("The first embedder load in the popup")?;
+    let same_site = embedder_load_state(
+        servo,
+        &popup,
+        deadline,
+        &format!("{ORIGIN}{INHERITED_SECOND}"),
+        INHERITED_SECOND,
+        &inherited_state(INHERITED_SECOND),
+    )
+    .context("The second embedder load in the popup")?;
+    ensure!(
+        blank != next && next != same_site,
+        "An embedder load kept an old scope"
+    );
+    stale(scoped(servo, &popup, deadline, next, "'obsolete'")?)?;
+    if let Some(opener_process) = opener_process {
+        ensure!(
+            popup.content_process_id_for_document_scope_probe() != opener_process
+                && popup.content_process_id_for_document_scope_probe() != std::process::id(),
+            "The sandboxed popup's page ran in the opener's process"
+        );
+    }
+
+    // A popup of the same opener that no sandbox applies to keeps an ordinary origin.
+    let (plain, _plain_delegate) = open_inherited_popup(
+        servo,
+        context,
+        deadline,
+        opener_context,
+        &format!("window.open('{INHERITED_POPUP}'); 'opening'"),
+    )?;
+    wait_marker(servo, &plain, deadline, INHERITED_POPUP)?;
+    let plain_document = identity(servo, &plain, deadline)?;
+    text(
+        scoped(servo, &plain, deadline, plain_document, &sandbox_state())?,
+        plain_document,
+        &format!("{ORIGIN}|{INHERITED_POPUP}|true"),
+    )
+    .context("The unsandboxed popup")?;
+    embedder_load_state(
+        servo,
+        &plain,
+        deadline,
+        &format!("{FRAME_ORIGIN}{INHERITED_NEXT}"),
+        INHERITED_NEXT,
+        &format!("{FRAME_ORIGIN}|{INHERITED_NEXT}|true"),
+    )
+    .context("The unsandboxed popup's embedder load")?;
+
+    ensure!(
+        delegate.crash_reasons.borrow().is_empty()
+            && delegate.frame_failures.borrow().is_empty()
+            && opener_delegate.active.get() == Some(opener_document)
+            && !opener_delegate.crashed.get(),
+        "An embedder load raised a failure"
+    );
+    text(
+        scoped(servo, &opener, deadline, opener_document, "'opener-kept'")?,
+        opener_document,
+        "opener-kept",
+    )?;
+    Ok(format!(
+        "a popup from a sandboxed frame's window.open() with no URL kept its inherited flags through two embedder loads (origin null, scripts run, the opener's own site included), an unsandboxed popup's embedder load kept the origin {FRAME_ORIGIN}, no failure, opener usable"
+    ))
+}
+
+// A history entry that eviction closes outside crash recovery. A small session history limit
+// closes the oldest entry's pipeline when a third page loads. Back then rebuilds it from its
+// stored load data, and the rebuilt page must keep the popup's inherited flags. The page after
+// the evicted one is still live, so back to it keeps its page state. The rebuilt page does not.
+fn inherited_sandbox_evicted_entry(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+) -> Result<String> {
+    let (opener, opener_delegate, opener_document) =
+        inherited_opener(servo, context.clone(), deadline)?;
+    let (popup, delegate) = open_inherited_popup(
+        servo,
+        context,
+        deadline,
+        (&opener, &*opener_delegate, opener_document),
+        "frames[0].postMessage('open', '*'); 'opening'",
+    )?;
+    wait_marker(servo, &popup, deadline, INHERITED_POPUP).context("The popup did not load")?;
+    let first = identity(servo, &popup, deadline)?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, first).contains(&"load-complete")
+    })?;
+    let mark = |document: DocumentIdentity, value: &str| -> Result<()> {
+        text(
+            scoped(
+                servo,
+                &popup,
+                deadline,
+                document,
+                &format!("window.kept = '{value}'; 'marked'"),
+            )?,
+            document,
+            "marked",
+        )
+    };
+    text(
+        scoped(servo, &popup, deadline, first, &sandbox_state())?,
+        first,
+        &inherited_state(INHERITED_POPUP),
+    )
+    .context("The popup did not inherit the frame's flags")?;
+    mark(first, "first")?;
+
+    // Keep one entry in the past. The third page's activation then evicts the first entry.
+    servo.set_preference("session_history_max_length", servo::PrefValue::Int(1));
+    let result = (|| -> Result<()> {
+        let mut pages = vec![first];
+        for path in [INHERITED_SECOND, INHERITED_NEXT] {
+            let before = *pages.last().unwrap();
+            text(
+                scoped(
+                    servo,
+                    &popup,
+                    deadline,
+                    before,
+                    &format!("location.href = '{path}'; 'navigating'"),
+                )?,
+                before,
+                "navigating",
+            )?;
+            wait_marker(servo, &popup, deadline, path)?;
+            let page = identity(servo, &popup, deadline)?;
+            ensure!(page != before, "A navigation kept the old scope");
+            mark(page, &path[1..])?;
+            pages.push(page);
+        }
+        let (second, third) = (pages[1], pages[2]);
+        let step_back = |document: DocumentIdentity| -> Result<DocumentIdentity> {
+            let traversal = popup.go_back(1);
+            drive_until(servo, deadline, || {
+                delegate.traversals.borrow().contains(&traversal)
+            })?;
+            drive_until(servo, deadline, || {
+                delegate.active.get().is_some_and(|id| id != document)
+            })?;
+            identity(servo, &popup, deadline)
+        };
+        let state_and_mark = format!("{} + '|' + String(window.kept)", sandbox_state());
+
+        // The second entry is live, so back to it keeps its page state.
+        let back_second = step_back(third)?;
+        ensure!(
+            back_second != second && back_second != third,
+            "Back reused an old scope"
+        );
+        text(
+            scoped(servo, &popup, deadline, back_second, &state_and_mark)?,
+            back_second,
+            &format!(
+                "{}|{}",
+                inherited_state(INHERITED_SECOND),
+                &INHERITED_SECOND[1..]
+            ),
+        )
+        .context("Back to the live second entry")?;
+
+        // The first entry's pipeline closed. Back rebuilds it with its stored flags.
+        let rebuilt = step_back(back_second)?;
+        ensure!(
+            rebuilt != first && rebuilt != back_second,
+            "Back kept an old scope"
+        );
+        wait_marker(servo, &popup, deadline, INHERITED_POPUP)?;
+        drive_until(servo, deadline, || {
+            readiness(&delegate, rebuilt).contains(&"load-complete")
+        })?;
+        text(
+            scoped(servo, &popup, deadline, rebuilt, &state_and_mark)?,
+            rebuilt,
+            &format!("{}|undefined", inherited_state(INHERITED_POPUP)),
+        )
+        .context("Back to the evicted first entry")?;
+        for old in [first, second, third, back_second] {
+            stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
+        }
+        Ok(())
+    })();
+    servo.set_preference("session_history_max_length", servo::PrefValue::Int(20));
+    result?;
+    ensure!(
+        delegate.crash_reasons.borrow().is_empty()
+            && delegate.frame_failures.borrow().is_empty()
+            && opener_delegate.active.get() == Some(opener_document)
+            && !opener_delegate.crashed.get(),
+        "The rebuild raised a failure"
+    );
+    Ok("a popup that inherited a sandboxed frame's flags loaded three pages with a session history limit of one, the first entry's pipeline closed without a failure, back kept the live second entry's page state, back rebuilt the first entry with the origin null, running scripts, and no page state, no crash notification or frame notice, limit restored".into())
 }
 
 fn redirect_fixture() -> Result<(u16, thread::JoinHandle<Result<()>>)> {
@@ -10564,6 +10880,11 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         "S1 crash-history-reload: PASS (back rebuilt a closed crash entry, reload restored the failed load)"
     );
     drop(history_view);
+    // A popup's inherited flags apply to an embedder load, and to an entry that eviction closed.
+    let detail = inherited_sandbox_embedder_load(&servo, context.clone(), deadline, multiprocess)?;
+    println!("S1 inherited-sandbox-embedder-load: PASS ({detail})");
+    let detail = inherited_sandbox_evicted_entry(&servo, context.clone(), deadline)?;
+    println!("S1 inherited-sandbox-evicted-entry: PASS ({detail})");
     // A popup inherits a sandboxed frame's flags. Reload from its crash page must restore them.
     let detail = inherited_sandbox_failure(
         &servo,
@@ -12072,7 +12393,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 60;
+const DOCUMENT_CASES: usize = 62;
 const FRAME_CASES: usize = 11;
 const FRAME_PATH_CASES: usize = 15;
 const PROCESS_CASES: usize = 63;

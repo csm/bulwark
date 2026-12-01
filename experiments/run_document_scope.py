@@ -24,6 +24,7 @@ DOCUMENT_CASES = {
     "script-created-initial-document", "javascript-url-replacement",
     "script-thread-failure-and-callback-cleanup", "unconstructed-view-failure",
     "pending-navigation-failure", "crash-recovery-history", "crash-history-reload",
+    "inherited-sandbox-embedder-load", "inherited-sandbox-evicted-entry",
     "inherited-sandbox-crash-reload",
     "headers-before-parse-failure", "parser-blocked-failure", "about-blank-failure",
     "about-blank-write-failure", "srcdoc-parser-blocked-failure",

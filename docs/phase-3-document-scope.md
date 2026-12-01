@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 86 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 88 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -341,7 +341,8 @@ The [exit and kill variants of the three-step frame path](#exit-and-kill-variant
 The [inherited sandboxing audit](#inherited-sandboxing-audit) adds one shared case and two multiprocess cases, for a total of 133.
 The [sibling frame with a pending navigation in the failed event loop](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) adds one shared case and two multiprocess cases, for a total of 143.
 The [sibling frame with a pending navigation in a third event loop](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) adds one shared case and two multiprocess cases, for a total of 146.
-The [`javascript:` URL document in a frame](#javascript-url-document-in-a-frame) adds one shared case and two multiprocess cases. Multiprocess mode now runs 149 cases.
+The [`javascript:` URL document in a frame](#javascript-url-document-in-a-frame) adds one shared case and two multiprocess cases, for a total of 149.
+The [embedder load and evicted entry cases](#embedder-load-and-evicted-entry) add two shared cases. Multiprocess mode now runs 151 cases.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -1934,7 +1935,7 @@ The flags now travel in the load data that history keeps.
 A new case loads a page after a first failure, fails again, and goes back to the closed crash entry.
 It requires a rebuilt error page with the first failure reason. Reload must then restore the real origin and run the page's scripts.
 The previous patch is its negative control. It passes twenty-nine cases in each mode, and then reload from the rebuilt page has the origin `null`.
-History eviction and document discard keep load data in the same way, but no fixture exercises them.
+History eviction and document discard keep load data in the same way. A later case covers eviction. Document discard has no fixture.
 
 ## Inherited sandboxing audit
 
@@ -1959,7 +1960,7 @@ A crash load keeps the field of the load that it replaced, and history keeps the
 The reload replacement uses those flags as its target snapshot flags. A load without the field uses its restored creation flags.
 A rebuilt top-level history entry also uses the stored flags. A frame's rebuilt entry keeps the upstream default.
 The rebuild change applies to any closed top-level entry, including one that history eviction or document discard closed outside crash recovery.
-Only the recovery path has a fixture.
+A [shared case](#embedder-load-and-evicted-entry) covers an entry that history eviction closed. Document discard has no fixture.
 A view without sandboxing stores empty flags, so the earlier cases see no change.
 
 `inherited-sandbox-crash-reload` runs in `documents`. `inherited-sandbox-process-exit` and `inherited-sandbox-process-kill` run in `processes`.
@@ -1973,10 +1974,9 @@ Back rebuilds it with the first failure reason and every sandboxing flag. Reload
 The opener keeps its document, its frame keeps its pipeline, and neither receives a notice. In multiprocess mode both keep their processes.
 A new URL recovers, and the independent view keeps its scope.
 
-The embedder's load of the next page uses default target snapshot parameters, so that page has no inherited flags.
-The fixture records this as an observed value, not an owner decision.
-The specification keeps the popup sandboxing flag set on the browsing context, not on one document. Servo approximates that set with the active document's flags, and its embedder loads use none.
-The next page is on another site, because an unsandboxed page of the opener's site joins the opener's event loop. A failure there would also end the opener.
+The embedder's load of the next page keeps the inherited flags. The fixture first recorded the origin of the load's own site as an observed value, because Servo's embedder loads used default target snapshot parameters.
+The owner decided on 2026-11-30 that a popup keeps its inherited flags for the life of its browsing context, so the fixture now requires the origin `null` and running scripts. See [embedder load and evicted entry](#embedder-load-and-evicted-entry).
+The three cases' detail string changed with it. The next page is on another site, because an unsandboxed page of the opener's site would join the opener's event loop. A sandboxed page gets its own event loop either way.
 
 Two negative controls each edit one function in a separate preparation of the final patch, and use the final fixture.
 The first restores default target snapshot parameters in the reload replacement. The second restores them in the history rebuild. Each removes only the stored flags from one `TargetSnapshotParams` value.
@@ -1985,6 +1985,42 @@ In multiprocess mode, the `processes` part passes forty-four cases and fails at 
 With the first control, reload from the first crash page has the origin `https://bulwark.invalid`. With the second, back to the first page has that origin.
 The `frames` and `frame-paths` parts, both backend loss cases, and both Servo controls pass with each control.
 Each control stops at its first failure, so the first control does not show whether the rebuild also needs its fix. The second control shows that.
+
+### Embedder load and evicted entry
+
+The popup sandboxing flag set belongs to the browsing context, not to one document.
+The [HTML specification](https://html.spec.whatwg.org/multipage/#popup-sandboxing-flag-set) gives each browsing context that `window.open()` creates a popup sandboxing flag set at creation.
+Every later navigation of the top-level traversable snapshots it as the navigation's sandboxing flags, so the popup's flags last for its life.
+Servo approximates the set with the active document's flags for script navigations. Its embedder loads, such as `WebView::load` for a URL that the user enters, used default parameters and dropped the flags.
+The owner decided on 2026-11-30 to follow the specification.
+
+The patch now keeps the set in the constellation. `ConstellationWebView` has a `popup_sandboxing_flag_set`, empty by default.
+When the constellation creates an auxiliary web view, it sets the field from the initial document's creation flags. The opener's script thread has already built those flags by the specification's propagation rule, so a frame with `allow-popups-to-escape-sandbox` gives an empty set.
+An embedder load takes the set as its target snapshot sandboxing flags, and unions it into the load's creation flags, as a script navigation of the popup does. The creation flags also select a new event loop for a sandboxed origin.
+A view without inherited sandboxing has the empty set, so its target snapshot parameters are the default and its creation flags do not change.
+A popup of a sandboxed frame needs no stored target snapshot field on its first pipeline. A popup that `window.open()` creates with no URL has a script-created initial `about:blank` with no such field, and the set covers an embedder load there.
+
+`inherited-sandbox-embedder-load` runs in `documents`. A sandboxed frame (`allow-scripts allow-popups`) opens a popup with `window.open()` and no URL.
+The popup's initial `about:blank` has the origin `null` and runs an inserted script. Two embedder loads follow, one cross-site and one on the opener's own site. Each page has the origin `null` and runs its script.
+In multiprocess mode the popup's page runs in neither the opener's process nor the host's.
+The opener then opens an ordinary popup with its own script. That popup's embedder load keeps the origin of its site, so a view without inherited sandboxing does not change.
+No failure occurs, and the opener keeps its document.
+The case is a single shared case with no exit or kill variants, because the embedder load is not a failure-recovery path. The three existing inherited sandbox cases already run an embedder load after each failure kind.
+
+`inherited-sandbox-evicted-entry` runs in `documents`. The patch rebuilds any closed top-level history entry with its stored flags, not only during crash recovery.
+Servo's `session_history_max_length` preference can change at run time through `Servo::set_preference`, so the case needs no engine change. The preference is global to the engine process, so the case restores the default of 20 after it, also on failure.
+With the limit at 1, a popup that inherited a sandboxed frame's flags loads three pages. The third page's activation closes the first entry's pipeline without a failure.
+Back to the second entry reactivates a live page, and a marker that the case set on it survives. Back to the first entry rebuilds it in a new pipeline. The rebuilt page has the origin `null`, runs its scripts, and has no marker.
+The popup gets no crash notification and no frame notice. Every earlier document's identity is stale.
+The case is shared and has no exit or kill variants for the same reason.
+
+Both cases run before `inherited-sandbox-crash-reload` in the part, so a control stops at them first.
+Two negative controls each edit one function in a separate preparation of the unchanged patch. Each failed in all six direct runs of the `documents` part, three in each mode, with exit status 1.
+The first restores the default parameters for the embedder load. It fails `inherited-sandbox-embedder-load` at the first embedder load, with the origin `https://frame-site.invalid`.
+The second restores the default parameters in the history rebuild. The embedder load case passes, and `inherited-sandbox-evicted-entry` fails at the rebuilt first entry, with the origin `https://bulwark.invalid`.
+
+The cases cover one source of inherited flags and a set that allows scripts. No fixture checks an inherited set that blocks scripts, because the frame needs scripts to open the popup.
+A rebuilt frame entry and a discarded document have no fixture.
 
 ## Backend loss audit
 
@@ -2148,11 +2184,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (60 cases), `frames` (11 cases), and `frame-paths` (15 cases), in that order.
+Both modes run `documents` (62 cases), `frames` (11 cases), and `frame-paths` (15 cases), in that order.
 Multiprocess mode then runs `processes` (63 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 86 cases. Multiprocess mode runs 149 cases.
+Each repeat must cover each case once. Single-process mode runs 88 cases. Multiprocess mode runs 151 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2240,7 +2276,16 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json) records this checkpoint, from `a7c73bb`. The engine patch changed. Its hash is now `15f8594e…`.
+The [inherited embedder load evidence](../experiments/phase3/document-inherited-embedder-load-evidence-2026-11-30.json) records this checkpoint, from `3674898`. The engine patch changed. Its hash is now `ec2ebebf…`.
+It implements the owner's 2026-11-30 decisions on a popup's inherited sandboxing and on a rebuilt sandboxed entry. See [embedder load and evicted entry](#embedder-load-and-evicted-entry).
+The runner and its tests changed. They expect 62 cases in `documents`, 88 in single-process mode, and 151 in multiprocess mode.
+The three inherited sandbox cases' detail string changed, because the embedder's next page now keeps the inherited flags.
+The runs passed on the host in three repeats of each mode. The build used the main checkout's cached target directory.
+Part times in seconds: single-process `documents` 8.3 to 10.9, `frames` 8.9, `frame-paths` 13.0 to 13.1. Multiprocess `documents` 45.9 to 46.2, `frames` 27.8 to 28.0, `frame-paths` 44.7 to 44.8, `processes` 46.4 to 46.5, each against an 80-second fixture deadline. The runner took 1:41 and 8:23 of wall time.
+The first single-process `documents` repeat was slow again. The runner tests did not run during it.
+Two negative controls each fail their own new case in all six direct runs. See [embedder load and evicted entry](#embedder-load-and-evicted-entry).
+
+The [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json) records the previous checkpoint, from `a7c73bb`. The engine patch changed. Its hash was then `15f8594e…`.
 It implements the owner's 2026-11-30 decisions on [two failed pipelines of one frame](#two-failed-pipelines-of-one-frame) and on the [mark of an unresolved path](#frame-path).
 The runner and its tests are unchanged, and the case counts stay at 86 and 149. The same-site child navigation cases now require both pipelines in every run.
 The runs passed on the host in three repeats of each mode. The build used the main checkout's cached target directory.
@@ -2645,7 +2690,7 @@ Back and forward inside a frame after a contained failure also have evidence. A 
 A whole-view crash with a cross-site frame in history now has evidence too: the crash page replaces the parent's and the frame's entries, and reload loads the parent and a new live frame. The owner accepted that history for now, and a recursive history that keeps frame history is future work.
 Embedder interception no longer replaces crash error pages. Crash pages for `about:blank` documents remain blank. They have the origin `null` and run inserted scripts.
 Reload from a crash page and back to a closed top-level entry now keep sandboxing that a popup inherited from a sandboxed frame.
-An embedder load in such a popup drops those flags. This is observed upstream behavior and needs an owner decision.
+An embedder load in such a popup keeps those flags too, and so does back to an entry that history eviction closed.
 A rebuilt frame entry keeps the upstream default target snapshot, and other ways to inherit sandboxing have no fixture.
 Script-thread unwinds after response headers now cover a top-level document before its DOM exists and while its parser is blocked.
 Script-thread unwinds now also cover `about:blank`, a same-thread `srcdoc` child, `document.write`, `document.open()`, and `javascript:` URL construction.

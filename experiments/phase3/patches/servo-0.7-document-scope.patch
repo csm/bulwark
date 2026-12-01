@@ -970,7 +970,38 @@
              #[cfg(not(feature = "multiprocess"))]
              Request::RemoveProcess(_) => {},
          }
-@@ -1342,6 +1373,271 @@
+@@ -1326,6 +1357,18 @@
+                         return warn!("{}: LoadUrl for unknown browsing context", webview_id);
+                     },
+                 };
++                // Experimental S1: a top-level browsing context keeps its popup sandboxing flag
++                // set for its life, so an embedder load takes it as its target snapshot flags and
++                // creation flags, as a script navigation of the popup does. A view without
++                // inherited sandboxing has the empty set, so the load is unchanged.
++                let popup_sandboxing_flag_set = self
++                    .webviews
++                    .get(&webview_id)
++                    .map(|webview| webview.popup_sandboxing_flag_set)
++                    .unwrap_or_else(SandboxingFlagSet::empty);
++                load_data.creation_sandboxing_flag_set = load_data
++                    .creation_sandboxing_flag_set
++                    .union(popup_sandboxing_flag_set);
+                 // Since this is a top-level load, initiated by the embedder, go straight to load_url,
+                 // bypassing schedule_navigation.
+                 self.load_url(
+@@ -1333,7 +1376,10 @@
+                     pipeline_id,
+                     load_data,
+                     NavigationHistoryBehavior::Push,
+-                    TargetSnapshotParams::default(),
++                    TargetSnapshotParams {
++                        sandboxing_flags: popup_sandboxing_flag_set,
++                        ..TargetSnapshotParams::default()
++                    },
+                 );
+             },
+             // Create a new top level browsing context. Will use response_chan to return
+@@ -1342,6 +1388,271 @@
                  self.handle_new_top_level_browsing_context(url, new_webview_details);
              },
              // Close a top level browsing context.
@@ -1242,7 +1273,7 @@
              EmbedderToConstellationMessage::CloseWebView(webview_id) => {
                  self.handle_close_top_level_browsing_context(webview_id);
              },
-@@ -1408,10 +1704,18 @@
+@@ -1408,10 +1719,18 @@
              EmbedderToConstellationMessage::EvaluateJavaScript(
                  webview_id,
                  evaluation_id,
@@ -1263,7 +1294,7 @@
              EmbedderToConstellationMessage::CreateMemoryReport(sender) => {
                  self.mem_profiler_chan.send(ProfilerMsg::Report(sender));
              },
-@@ -1576,6 +1880,8 @@
+@@ -1576,6 +1895,8 @@
          &mut self,
          webview_id: WebViewId,
          evaluation_id: JavaScriptEvaluationId,
@@ -1272,7 +1303,7 @@
          script: String,
      ) {
          let browsing_context_id = BrowsingContextId::from(webview_id);
-@@ -1591,12 +1897,22 @@
+@@ -1591,12 +1912,22 @@
              return;
          };
 
@@ -1295,7 +1326,7 @@
                  script,
              ))
              .is_err()
-@@ -1795,8 +2111,37 @@
+@@ -1795,8 +2126,37 @@
                  self.handle_joint_session_history_length(webview_id, response_sender);
              },
              // Notification that the new document is ready to become active
@@ -1334,7 +1365,7 @@
              },
              // Update pipeline url after redirections
              ScriptToConstellationMessage::SetFinalUrl(final_url) => {
-@@ -2025,6 +2370,20 @@
+@@ -2025,6 +2385,20 @@
                      .send(mem::ProfilerMsg::Report(sender));
              },
              ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
@@ -1355,7 +1386,7 @@
                  self.handle_finish_javascript_evaluation(evaluation_id, result)
              },
              ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
-@@ -2569,7 +2928,7 @@
+@@ -2569,7 +2943,7 @@
 
                      if let Ok(process) = content.spawn_multiprocess() {
                          let crossbeam_receiver = receiver.route_preserving_errors();
@@ -1364,7 +1395,7 @@
                      } else {
                          return warn!("Failed to spawn process for SW manager.");
                      }
-@@ -2968,11 +3327,21 @@
+@@ -2968,10 +3342,20 @@
      fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
          debug!("{}: Exited", pipeline_id);
          self.remove_worker_animation_frame_providers_for_pipeline(pipeline_id);
@@ -1373,7 +1404,7 @@
          let Some(pipeline) = self.pipelines.remove(&pipeline_id) else {
              return;
          };
-
++
 +        if pipeline.browsing_context_id == BrowsingContextId::from(pipeline.webview_id) {
 +            self.constellation_to_embedder_proxy.send(
 +                ConstellationToEmbedderMsg::DocumentLifecycle(
@@ -1382,11 +1413,10 @@
 +                ),
 +            );
 +        }
-+
+
          // Clean up any registered interests for this pipeline.
          self.pipeline_interests.retain(|_, set| {
-             set.remove(&pipeline_id);
-@@ -2989,6 +3358,34 @@
+@@ -2989,6 +3373,34 @@
          ));
      }
 
@@ -1421,7 +1451,7 @@
      #[servo_tracing::instrument(skip_all)]
      fn handle_send_error(&mut self, pipeline_id: PipelineId, error: SendError) {
          error!("Error sending message to {pipeline_id:?}: {error}",);
-@@ -2997,13 +3394,19 @@
+@@ -2997,13 +3409,19 @@
          let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
              return;
          };
@@ -1446,13 +1476,14 @@
      }
 
      #[servo_tracing::instrument(skip_all)]
-@@ -3024,17 +3427,44 @@
+@@ -3024,17 +3442,44 @@
              return;
          };
          debug!("Panic handler for {event_loop_id:?}: {reason:?}",);
+-
 +        self.handle_event_loop_failure(event_loop_id, None, reason, backtrace);
 +    }
-
++
 +    /// Experimental S1 change: recover from a failure of one event loop. With `only`, this
 +    /// handles only that view's pipelines in the event loop, as the send-error path does.
 +    fn handle_event_loop_failure(
@@ -1493,7 +1524,7 @@
              self.handle_panic_in_webview(webview_id, &reason, &backtrace);
          }
 
-@@ -3050,6 +3480,415 @@
+@@ -3050,6 +3495,415 @@
              // confirmation from the event loop.
              self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
          }
@@ -1909,7 +1940,7 @@
      }
 
      fn handle_panic_in_webview(
-@@ -3058,6 +3897,60 @@
+@@ -3058,6 +3912,60 @@
          reason: &String,
          backtrace: &Option<String>,
      ) {
@@ -1970,7 +2001,7 @@
          self.constellation_to_embedder_proxy
              .send(ConstellationToEmbedderMsg::Panic(
                  webview_id,
-@@ -3104,7 +3997,8 @@
+@@ -3104,7 +4012,8 @@
                      .unwrap_or_else(|| reason.clone()),
              ),
              creation_sandboxing_flag_set: SandboxingFlagSet::all(),
@@ -1980,7 +2011,7 @@
          };
 
          let is_private = false;
-@@ -3402,6 +4296,11 @@
+@@ -3402,6 +4311,11 @@
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
          debug!("{webview_id}: Closing");
@@ -1992,7 +2023,7 @@
          let browsing_context_id = BrowsingContextId::from(webview_id);
          // Step 5. Remove traversable from the user agent's top-level traversable set.
          let browsing_context =
-@@ -3471,7 +4370,7 @@
+@@ -3471,7 +4385,7 @@
      fn handle_finish_javascript_evaluation(
          &mut self,
          evaluation_id: JavaScriptEvaluationId,
@@ -2001,7 +2032,27 @@
      ) {
          self.constellation_to_embedder_proxy.send(
              ConstellationToEmbedderMsg::FinishJavaScriptEvaluation(evaluation_id, result),
-@@ -4739,6 +5638,16 @@
+@@ -3707,6 +4621,10 @@
+             opener_pipeline_id,
+             response_sender,
+         } = load_info;
++        // Experimental S1: the new browsing context's popup sandboxing flag set. The opener's
++        // script thread already applied the propagation rule, so the initial document's creation
++        // flags are the set.
++        let popup_sandboxing_flag_set = load_data.creation_sandboxing_flag_set;
+
+         let Some((webview_id_sender, webview_id_receiver)) = generic_channel::channel() else {
+             warn!("Failed to create channel");
+@@ -3779,6 +4697,8 @@
+             new_browsing_context_id,
+             user_content_manager_id,
+         );
++
++        new_webview.popup_sandboxing_flag_set = popup_sandboxing_flag_set;
+
+         // Inherit the opener's theme, which is also what script does. This
+         // ensures that the two states are in sync.
+@@ -4739,6 +5659,16 @@
                      Some(pipeline) => pipeline.opener,
                      None => None,
                  };
@@ -2018,7 +2069,7 @@
                  let new_pipeline_id = PipelineId::new();
                  self.new_pipeline(
                      new_pipeline_id,
-@@ -4752,7 +5661,7 @@
+@@ -4752,7 +5682,7 @@
                      // TODO(jdm): We need to store the original target snapshot params
                      // with the pipeline when it's created, so we can support reloading
                      // a discarded document properly.
@@ -2027,7 +2078,7 @@
                      None,
                  );
 
-@@ -4947,6 +5856,37 @@
+@@ -4947,6 +5877,37 @@
                  return warn!("{}: Got reload event after closure", browsing_context_id);
              },
          };
@@ -2065,7 +2116,7 @@
          self.send_message_to_pipeline(
              pipeline_id,
              ScriptThreadMessage::Reload(pipeline_id),
-@@ -5840,10 +6780,65 @@
+@@ -5840,10 +6801,65 @@
          }
      }
 
@@ -2131,6 +2182,38 @@
      }
 
      /// Handle updating the size of a browsing context.
+--- a/servo-constellation/constellation_webview.rs
++++ b/servo-constellation/constellation_webview.rs
+@@ -5,6 +5,7 @@
+ use std::cell::Cell;
+ use std::collections::{HashMap, VecDeque};
+
++use content_security_policy::sandboxing_directive::SandboxingFlagSet;
+ use embedder_traits::user_contents::UserContentManagerId;
+ use embedder_traits::{InputEvent, MouseLeftViewportEvent, Theme, ViewportDetails};
+ use euclid::{Point2D, Size2D};
+@@ -76,6 +77,13 @@
+     /// it is `None` otherwise.
+     pub user_content_manager_id: Option<UserContentManagerId>,
+
++    /// Experimental S1 field: the popup sandboxing flag set of this `WebView`'s top-level
++    /// browsing context. A browsing context created by `window.open()` from a sandboxed frame
++    /// gets it at creation and keeps it for its life. Every navigation of the browsing context
++    /// takes it as its target snapshot sandboxing flags, including an embedder load.
++    /// <https://html.spec.whatwg.org/multipage/#popup-sandboxing-flag-set>
++    pub popup_sandboxing_flag_set: SandboxingFlagSet,
++
+     /// The [`Theme`] that this [`ConstellationWebView`] uses. This is communicated to all
+     /// `ScriptThread`s so that they know how to render the contents of a particular `WebView.
+     theme: Theme,
+@@ -112,6 +120,7 @@
+         Self {
+             webview_id,
+             user_content_manager_id,
++            popup_sandboxing_flag_set: SandboxingFlagSet::empty(),
+             active_top_level_pipeline_id: None,
+             active_top_level_pipeline_epoch: Epoch::default(),
+             pending_changes: Default::default(),
 --- a/servo-constellation/embedder.rs
 +++ b/servo-constellation/embedder.rs
 @@ -3,8 +3,9 @@
