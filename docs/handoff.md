@@ -26,13 +26,20 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The current checkpoint starts from `1f84b88`. It adds the shared [frame `javascript:` URL case](phase-3-document-scope.md#javascript-url-document-in-a-frame) and its exit and kill variants.
+The current checkpoint starts from `a7c73bb`. It implements the owner's 2026-11-30 decisions on the frame failure notice. See [two failed pipelines of one frame](phase-3-document-scope.md#two-failed-pipelines-of-one-frame) and the [frame path mark](phase-3-document-scope.md#frame-path).
+When a frame's current and pending pipelines fail together, the notice names both. `FailedFrame.pipeline_id` and the path's last step name the current pipeline, `pending_pipeline_id` names the pending one, and the error page uses the current pipeline's load data. The merge rule no longer depends on hash-map order.
+`FramePath` carries a `resolution` mark: `Complete`, `RootWithoutIdentity`, or `UnresolvedChain`. The host must not treat a marked path as a complete location.
+The engine patch changed (hash `15f8594e…`), and so did the fixture. The runner and the runner tests did not change. The runner still expects 86 cases in single-process mode and 149 in multiprocess mode.
+The same-site child navigation cases now require both pipelines in every run. No fixture can produce the two unresolved marks. The fixture checks the host rule on copies of real paths that carry each mark.
+The native runs passed on the host in three repeats of each mode, and one negative control fails the same-site case as expected. See the [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json).
+
+The `1f84b88` checkpoint added the shared [frame `javascript:` URL case](phase-3-document-scope.md#javascript-url-document-in-a-frame) and its exit and kill variants.
 A cross-site child frame navigates itself to a `javascript:` URL. The result becomes the frame's document in the child's event loop, and then that event loop fails.
 The case checks the containment rule and the `javascript:` URL rule together. Only the frame fails. The parent keeps its document, scope, and pending callbacks, and one notice names the result's pipeline.
 The frame's error page runs in a new event loop. It does not request the result's image again, and the result's script does not post to the parent again.
 Reload of the view loads the frame's original source, not the result.
-The engine patch is unchanged. The fixture, the runner, and the runner tests changed.
-The runner expects 86 cases in single-process mode and 149 in multiprocess mode.
+The engine patch was unchanged. The fixture, the runner, and the runner tests changed.
+The runner expected 86 cases in single-process mode and 149 in multiprocess mode.
 The native runs passed on the host in three repeats of each mode. See the [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json).
 
 The `1f84b88` checkpoint added the shared [third-loop sibling case](phase-3-document-scope.md#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) and its exit and kill variants, from `ea5d8c0`.
@@ -96,10 +103,11 @@ The checkpoint `860bc57` added the [exit and kill variants](phase-3-document-sco
 The checkpoint `8a2553c` added the shared case [a healthy pending navigation in the parent's event loop](phase-3-document-scope.md#healthy-pending-navigation-in-the-parents-event-loop). Its runs were the first native runs of the split and of the three-step case.
 The checkpoint `4b8d00b` added a shared case with two healthy ancestor frames and an exact three-step path.
 The earlier split puts the existing frame cases in two engine processes with independent deadlines.
-The engine patch hash is `9f829d18…`.
+The engine patch hash is `15f8594e…`. It was `9f829d18…` until this checkpoint.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
-The [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) records the most recent native runs, with three repeats in each mode and no negative control.
+The [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json) records the most recent native runs, with three repeats in each mode and one negative control.
+The [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) records the runs before them, with patch hash `9f829d18…` and no negative control.
 The [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json) records the runs before them, with no negative control.
 The [failed-loop sibling evidence](../experiments/phase3/document-sibling-failed-loop-evidence-2026-11-30.json) records the runs before them, with no negative control.
 The [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json) records the four negative controls and the runs before them.
@@ -184,6 +192,7 @@ python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 
 Expected results at this checkpoint:
 
+- The same-site child navigation cases require the current pipeline in `pipeline_id` and in the path's last step, and the pending pipeline in `pending_pipeline_id`. Every frame notice path has `resolution` `Complete`.
 - Single-process mode runs 86 scope cases. It runs 60 in `documents`, 11 in `frames`, and 15 in `frame-paths`.
 - Multiprocess mode adds 63 cases in `processes` for a total of 149.
 - Both modes expect `frame-javascript-url-failure` in `frames`. Multiprocess mode expects `frame-javascript-url-process-exit` and `frame-javascript-url-process-kill` in `processes`.
@@ -195,6 +204,15 @@ Expected results at this checkpoint:
 - Both modes also expect `cross-origin-history`, `srcdoc-replacement`, `parser-open-guard`, and `parser-active-open-reset` in `documents`.
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
 - Both backend loss cases pass in their own engine processes in each mode. Both existing Servo controls pass.
+
+The frame notice pipelines checkpoint passed the Rust formatting check, the Python syntax check, and all 12 runner tests (run without `-v`, before the native runs).
+A fresh preparation applied the changed patch without fuzz, and a second preparation gave byte-identical copies of the two changed engine sources. The isolated candidate passed offline, locked `cargo build`, `cargo check`, and `cargo clippy --no-deps -- -D warnings` with the `document-scope-multiprocess` feature.
+The E4 crate had no Clippy warning. Servo dependencies printed their existing compiler warnings, and the linker printed one `__eh_frame` size warning. The build used the main checkout's cached target directory.
+The native runs passed on the host. Single-process mode ran 86 cases in each of three repeats, in 1:37 of wall time. Multiprocess mode ran 149 cases in each of three repeats, in 8:19.
+Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0.
+Part times in seconds for the three repeats: single-process `documents` 8.0 to 8.1, `frames` 8.8, `frame-paths` 13.0. Multiprocess `documents` 44.2 to 45.1, `frames` 27.4 to 27.8, `frame-paths` 44.4 to 44.8, `processes` 46.5 to 47.0.
+One negative control restores the first-seen choice in a copied engine source. It failed in all six direct runs of `frame-paths`, three in each mode, at `frame-child-same-site-navigation-failure`. Five runs exited with status 1 and one single-process run with signal 11 after the same error.
+The Markdown link check was not run, because the local script is not a repository file. `git diff --check` passed. The portable tests and portable Clippy were not run.
 
 The frame `javascript:` URL checkpoint passed the Rust formatting check, the Python syntax check, and all 12 runner tests with a fake binary.
 A fresh preparation applied the unchanged patch. The isolated candidate passed offline, locked `cargo build`, `cargo check`, and `cargo clippy --no-deps -- -D warnings` with the `document-scope-multiprocess` feature.
@@ -320,7 +338,7 @@ They also accept the current drop of frame history after whole-view crash recove
 - These builds retained the previous line-table debug configuration. Backend cleanup completed 1,472 to 1,501 milliseconds after the crash request; the unwind delay's cause is not established.
 - The inactive parent cases fail an inactive parent's frame through a popup of the frame's site, because the frame probes read only the active document's frames.
   The notice's `document` field names the active document as context. The frame's path starts at the inactive document, with `active` false and the identity that the engine last issued for it. The fixture asserts that path, that the host admission check rejects the root, and that the engine rejects a scoped evaluation for it.
-  The same-site child navigation case accepts either of the frame's two failed pipelines in the path's last step. The final runs named the pending pipeline for the exit, and the current pipeline for the unwind and the kill. A child frame's navigation of the top-level document has no fixture.
+  The same-site child navigation case now requires both of the frame's failed pipelines in every run: the current one in the path's last step and `pipeline_id`, the pending one in `pending_pipeline_id`. A child frame's navigation of the top-level document has no fixture.
 - The `frame-parent-loop-pending-failure` case fails the loaded child's script thread while the frame's same-site navigation waits in the top-level document's event loop. Multiprocess mode checks that the pending pipeline shares the parent's process. Single-process mode has no probe for that pipeline's event loop.
   The case treats the pending navigation as the failed frame's own, so the late response competes with the crash page.
   Content-process exit and kill at this layout have fixtures in `processes`. Native runs passed. See the [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json) and the [parent-loop process evidence](../experiments/phase3/document-parent-loop-process-evidence-2026-11-28.json).
@@ -351,9 +369,11 @@ They also accept the current drop of frame history after whole-view crash recove
   The [three-step frame path](phase-3-document-scope.md#three-step-frame-path) has a script-thread unwind case for both modes, and [content-process exit and kill variants](phase-3-document-scope.md#exit-and-kill-variants-of-the-three-step-path) in `processes`. All passed natively.
   No probe reads the middle frame's process. It shares the outer frame's event loop identifier, which the fixture checks.
   The group fixtures cover script-thread unwind, content-process exit, and host SIGKILL for sibling frames and for a frame inside a failed frame.
-- A missing root identity can mean an unresolved parent chain or a root pipeline that has yet to receive an identity.
-  The unresolved chain can return known ancestors with the failed frame. The type comment describes a single step.
-  Both cases lack fixture evidence and need an owner decision on the public representation.
+- The engine marks a path whose root is unresolved. `RootWithoutIdentity` means the root pipeline has yet to receive an identity. `UnresolvedChain` means the parent chain broke and `frames` holds the steps that the engine could follow.
+  No fixture layout produces either mark. A surviving frame has no broken chain, and the engine issues the root's identity at activation, before any frame of that document can fail. A fixture would need a contrived engine change.
+  The fixture checks that every notice path is `Complete`, and that the host rule treats copies of real paths with each mark as incomplete. The engine's production of the marks is checked only by compilation and by reading the source.
+- When several pending pipelines of one frame fail without its current pipeline, the notice names only the newest. No fixture covers that layout.
+  The error page's use of the current pipeline's load data is read from the source. No probe reads the frame error page's load data. The control for the same-site case is one regression edit to the merge rule.
 - The group fixtures do not read the error page's sandboxing flags.
   The content-process id probe (`frame_content_process_id_for_document_scope_probe`) reports only the newest child frame's process, so the nested inner frame's process is never read.
   Its membership in the failed event loop rests on the event loop identifier that the child frames probe reports before the failure, which equals the outer frame's.
@@ -392,6 +412,7 @@ Each evidence file records runs, source and binary hashes, negative controls, an
 
 | Evidence | Checkpoint |
 |---|---|
+| [Frame notice pipelines, 2026-11-30](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json) | Native runs of the owner's 2026-11-30 decisions on the frame failure notice: both pipelines of a frame are named deterministically, and a path with an unresolved root carries a mark. The patch changed (hash `15f8594e…`). They cover 86 and 149 cases, with one negative control. |
 | [Frame `javascript:` URL, 2026-11-30](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) | Native runs of a failed cross-site frame whose current document is a `javascript:` URL result, with script-thread unwind, exit, and kill. The patch is unchanged. They cover 86 and 149 cases, with no negative control. |
 | [Third-loop sibling, 2026-11-30](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json) | Native runs of a failed frame whose sibling's pending navigation runs in a third event loop, with script-thread unwind, exit, and kill. The patch is unchanged. They cover 85 and 146 cases, with no negative control. |
 | [Failed-loop sibling, 2026-11-30](../experiments/phase3/document-sibling-failed-loop-evidence-2026-11-30.json) | Native runs of a failed frame whose sibling's pending navigation runs in the failed event loop, with script-thread unwind, exit, and kill. The patch is unchanged. They cover 84 and 143 cases, with no negative control. They are the first native runs of the page timer, loading child, and parser-blocking open cases. |
@@ -440,9 +461,9 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 
 ## Next steps
 
-The owner's [2026-11-30 decisions](phase-3-plan.md#recorded-decisions-2026-11-30) set the order. Implement them first, in this order:
+The owner's [2026-11-30 decisions](phase-3-plan.md#recorded-decisions-2026-11-30) set the order. Implement the remaining ones first, in this order:
 
-- Name both pipelines in the notice when a frame's current and pending pipelines fail together, and mark a path whose root is unresolved.
+- Done at this checkpoint: the notice names both pipelines when a frame's current and pending pipelines fail together, and it marks a path whose root is unresolved. See the [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json).
 - Keep a popup's inherited sandboxing flags after an embedder load. Add a fixture for a rebuilt sandboxed entry outside recovery.
 - Record a negative control for the parent-loop pending case.
 
@@ -459,9 +480,10 @@ Then continue with the items below.
      No probe reads the URL of Frame B's error page in the failed-loop case. A Frame B whose current document runs in a third event loop remains unchecked.
      Owner decision (2026-11-30): record a negative control only where one plausible regression edit exists, such as for the parent-loop case.
      The healthy-sibling and frame `javascript:` URL cases need contrived engine changes for a control. Record why they have none.
-   - Implement the owner's 2026-11-30 decisions on the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review).
+   - The owner's 2026-11-30 decisions on the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) are implemented.
      When a frame's current and pending pipelines fail together, the notice names both, deterministically, and the error page uses the current pipeline's load data.
-     A path whose root the engine cannot resolve is marked as unresolved. The mark distinguishes an unresolved chain from a root pipeline that has no identity yet.
+     A path whose root the engine cannot resolve is marked as unresolved. The mark distinguishes an unresolved chain from a root pipeline that has no identity yet. No fixture can produce either mark.
+     The host mapping proposal still needs an owner review before integration. It must treat a marked path as a diagnostic, not a location.
    - A send to a really dead script thread and to a killed content process now has fixtures. A serialization error to a live event loop remains unchecked and cannot be produced without a contrived engine change.
      The other send-error callers and a failed send to a group of frames remain unchecked.
    - A failed frame in an inactive parent, a navigation that the child starts, and a pending traversal inside a frame now have fixtures. The patch changed only for the notice's path.

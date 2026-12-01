@@ -899,12 +899,12 @@
 -    GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome, JSValue,
 +    AnimationState, DocumentIdentity, DocumentJavaScriptResult, DocumentLifecycle,
 +    EmbedderControlId, EmbedderControlResponse, EmbedderProxy, FailedFrame, FocusSequenceNumber,
-+    FrameFailure, FramePath, FramePathStep, GenericEmbedderProxy, InputEvent, InputEventAndId,
++    FrameFailure, FramePath, FramePathResolution, FramePathStep, GenericEmbedderProxy, InputEvent, InputEventAndId,
 +    InputEventOutcome,
      JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
      MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
      NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails, WakeLockDelegate, WakeLockType,
-@@ -190,6 +191,19 @@
+@@ -190,6 +192,22 @@
  use crate::serviceworker::ServiceWorkerUnprivilegedContent;
  use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
 
@@ -912,8 +912,11 @@
 +struct ContainedFrame {
 +    webview_id: WebViewId,
 +    browsing_context_id: BrowsingContextId,
-+    /// The failed pipeline that the frame showed or was loading.
++    /// The failed pipeline that the frame showed or was loading. It is the current pipeline when
++    /// that failed, and otherwise the newest failed pending pipeline.
 +    pipeline_id: PipelineId,
++    /// The newest failed pending pipeline, when the current pipeline failed too.
++    pending_pipeline_id: Option<PipelineId>,
 +    parent_pipeline_id: PipelineId,
 +    /// The frame's path from the document that contains its frame tree.
 +    path: FramePath,
@@ -924,7 +927,7 @@
  struct PendingApprovalNavigation {
      load_data: LoadData,
      history_behaviour: NavigationHistoryBehavior,
-@@ -346,6 +358,7 @@
+@@ -346,6 +364,7 @@
 
      /// Bookkeeping data for all webviews in the constellation.
      webviews: FxHashMap<WebViewId, ConstellationWebView>,
@@ -932,7 +935,7 @@
 
      /// Channels for the constellation to send messages to the public
      /// resource-related threads. There are two groups of resource threads: one
-@@ -679,6 +692,7 @@
+@@ -679,6 +698,7 @@
                      constellation_to_embedder_proxy: state.constellation_to_embedder_proxy,
                      paint_proxy: state.paint_proxy,
                      webviews: Default::default(),
@@ -940,7 +943,7 @@
                      devtools_sender: state.devtools_sender,
                      script_to_devtools_callback: Default::default(),
                      #[cfg(feature = "bluetooth")]
-@@ -1040,6 +1054,13 @@
+@@ -1040,6 +1060,13 @@
              .get(&webview_id)
              .and_then(|webview| webview.user_content_manager_id);
 
@@ -954,7 +957,7 @@
          let new_pipeline_info = NewPipelineInfo {
              webview_state,
              parent_info: parent_pipeline_id,
-@@ -1280,7 +1294,11 @@
+@@ -1280,7 +1307,11 @@
                  self.handle_request_from_background_hang_monitor(message);
              },
              #[cfg(feature = "multiprocess")]
@@ -967,7 +970,7 @@
              #[cfg(not(feature = "multiprocess"))]
              Request::RemoveProcess(_) => {},
          }
-@@ -1342,6 +1360,271 @@
+@@ -1342,6 +1373,271 @@
                  self.handle_new_top_level_browsing_context(url, new_webview_details);
              },
              // Close a top level browsing context.
@@ -1239,7 +1242,7 @@
              EmbedderToConstellationMessage::CloseWebView(webview_id) => {
                  self.handle_close_top_level_browsing_context(webview_id);
              },
-@@ -1408,10 +1691,18 @@
+@@ -1408,10 +1704,18 @@
              EmbedderToConstellationMessage::EvaluateJavaScript(
                  webview_id,
                  evaluation_id,
@@ -1260,7 +1263,7 @@
              EmbedderToConstellationMessage::CreateMemoryReport(sender) => {
                  self.mem_profiler_chan.send(ProfilerMsg::Report(sender));
              },
-@@ -1576,6 +1867,8 @@
+@@ -1576,6 +1880,8 @@
          &mut self,
          webview_id: WebViewId,
          evaluation_id: JavaScriptEvaluationId,
@@ -1269,7 +1272,7 @@
          script: String,
      ) {
          let browsing_context_id = BrowsingContextId::from(webview_id);
-@@ -1591,12 +1884,22 @@
+@@ -1591,12 +1897,22 @@
              return;
          };
 
@@ -1292,7 +1295,7 @@
                  script,
              ))
              .is_err()
-@@ -1795,8 +2098,37 @@
+@@ -1795,8 +2111,37 @@
                  self.handle_joint_session_history_length(webview_id, response_sender);
              },
              // Notification that the new document is ready to become active
@@ -1331,7 +1334,7 @@
              },
              // Update pipeline url after redirections
              ScriptToConstellationMessage::SetFinalUrl(final_url) => {
-@@ -2025,6 +2357,20 @@
+@@ -2025,6 +2370,20 @@
                      .send(mem::ProfilerMsg::Report(sender));
              },
              ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
@@ -1352,7 +1355,7 @@
                  self.handle_finish_javascript_evaluation(evaluation_id, result)
              },
              ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
-@@ -2569,7 +2915,7 @@
+@@ -2569,7 +2928,7 @@
 
                      if let Ok(process) = content.spawn_multiprocess() {
                          let crossbeam_receiver = receiver.route_preserving_errors();
@@ -1361,7 +1364,7 @@
                      } else {
                          return warn!("Failed to spawn process for SW manager.");
                      }
-@@ -2968,11 +3314,21 @@
+@@ -2968,11 +3327,21 @@
      fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
          debug!("{}: Exited", pipeline_id);
          self.remove_worker_animation_frame_providers_for_pipeline(pipeline_id);
@@ -1383,7 +1386,7 @@
          // Clean up any registered interests for this pipeline.
          self.pipeline_interests.retain(|_, set| {
              set.remove(&pipeline_id);
-@@ -2989,6 +3345,34 @@
+@@ -2989,6 +3358,34 @@
          ));
      }
 
@@ -1418,7 +1421,7 @@
      #[servo_tracing::instrument(skip_all)]
      fn handle_send_error(&mut self, pipeline_id: PipelineId, error: SendError) {
          error!("Error sending message to {pipeline_id:?}: {error}",);
-@@ -2997,13 +3381,19 @@
+@@ -2997,13 +3394,19 @@
          let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
              return;
          };
@@ -1443,7 +1446,7 @@
      }
 
      #[servo_tracing::instrument(skip_all)]
-@@ -3024,17 +3414,44 @@
+@@ -3024,17 +3427,44 @@
              return;
          };
          debug!("Panic handler for {event_loop_id:?}: {reason:?}",);
@@ -1490,7 +1493,7 @@
              self.handle_panic_in_webview(webview_id, &reason, &backtrace);
          }
 
-@@ -3050,6 +3467,374 @@
+@@ -3050,6 +3480,415 @@
              // confirmation from the event loop.
              self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
          }
@@ -1517,6 +1520,7 @@
 +                .map(|other| FailedFrame {
 +                    browsing_context_id: other.browsing_context_id,
 +                    pipeline_id: other.pipeline_id,
++                    pending_pipeline_id: other.pending_pipeline_id,
 +                    path: other.path.clone(),
 +                })
 +                .collect();
@@ -1573,8 +1577,14 @@
 +                break;
 +            };
 +            if pipeline.browsing_context_id == top {
++                let document = self.document_identities.get(&parent_pipeline_id).copied();
 +                return FramePath {
-+                    document: self.document_identities.get(&parent_pipeline_id).copied(),
++                    resolution: if document.is_some() {
++                        FramePathResolution::Complete
++                    } else {
++                        FramePathResolution::RootWithoutIdentity
++                    },
++                    document,
 +                    active: self
 +                        .browsing_contexts
 +                        .get(&top)
@@ -1591,7 +1601,8 @@
 +                .get(&pipeline.browsing_context_id)
 +                .and_then(|context| context.parent_pipeline_id);
 +        }
-+        // The chain is broken, so the frame is the only step that the engine can name.
++        // The chain is broken, so the path keeps the steps that the engine could follow and
++        // marks itself unresolved. The host must not treat it as a complete location.
 +        warn!(
 +            "{browsing_context_id}: Frame path has no root, the parent chain of {pipeline_id} is broken"
 +        );
@@ -1599,6 +1610,7 @@
 +            document: None,
 +            active: false,
 +            frames: frames.into_iter().rev().collect(),
++            resolution: FramePathResolution::UnresolvedChain,
 +        }
 +    }
 +
@@ -1663,10 +1675,7 @@
 +            if self
 +                .pipelines
 +                .get(&parent_pipeline_id)
-+                .is_none_or(|parent| parent.event_loop.id() == event_loop_id) ||
-+                frames
-+                    .iter()
-+                    .any(|frame| frame.browsing_context_id == context.id)
++                .is_none_or(|parent| parent.event_loop.id() == event_loop_id)
 +            {
 +                continue;
 +            }
@@ -1674,10 +1683,11 @@
 +                continue;
 +            };
 +            let path = self.frame_path(pipeline.webview_id, context.id, *pipeline_id);
-+            frames.push(ContainedFrame {
++            let candidate = ContainedFrame {
 +                webview_id: pipeline.webview_id,
 +                browsing_context_id: context.id,
 +                pipeline_id: *pipeline_id,
++                pending_pipeline_id: None,
 +                parent_pipeline_id,
 +                path,
 +                load_data: LoadData {
@@ -1693,7 +1703,41 @@
 +                    ),
 +                    ..Self::without_javascript_result(old_load_data)
 +                },
-+            });
++            };
++            // The crashed pipelines come in hash-map order, so a frame's pipelines merge by a
++            // fixed rule. The current pipeline names the frame and supplies the error page's
++            // load data, and the newest failed pending pipeline is named beside it. Without a
++            // failed current pipeline, the newest failed pending pipeline names the frame.
++            // The order of pending changes tells which pending pipeline is newest.
++            let pending_rank = |pipeline_id: PipelineId| {
++                webview
++                    .pending_changes
++                    .iter()
++                    .position(|change| change.new_pipeline_id == pipeline_id)
++            };
++            let Some(index) = frames
++                .iter()
++                .position(|frame| frame.browsing_context_id == context.id)
++            else {
++                frames.push(candidate);
++                continue;
++            };
++            let existing_current = frames[index].pipeline_id == context.pipeline_id;
++            if context.pipeline_id == *pipeline_id {
++                let pending = frames[index].pipeline_id;
++                frames[index] = ContainedFrame {
++                    pending_pipeline_id: Some(pending),
++                    ..candidate
++                };
++            } else if existing_current {
++                let newest = frames[index]
++                    .pending_pipeline_id
++                    .filter(|earlier| pending_rank(*earlier) > pending_rank(*pipeline_id))
++                    .unwrap_or(*pipeline_id);
++                frames[index].pending_pipeline_id = Some(newest);
++            } else if pending_rank(*pipeline_id) > pending_rank(frames[index].pipeline_id) {
++                frames[index] = candidate;
++            }
 +        }
 +        for (webview_id, browsing_context_id, pipeline_id, load_data) in history {
 +            let javascript_url = load_data.js_eval_result.is_some();
@@ -1865,7 +1909,7 @@
      }
 
      fn handle_panic_in_webview(
-@@ -3058,6 +3786,60 @@
+@@ -3058,6 +3897,60 @@
          reason: &String,
          backtrace: &Option<String>,
      ) {
@@ -1926,7 +1970,7 @@
          self.constellation_to_embedder_proxy
              .send(ConstellationToEmbedderMsg::Panic(
                  webview_id,
-@@ -3104,7 +3886,8 @@
+@@ -3104,7 +3997,8 @@
                      .unwrap_or_else(|| reason.clone()),
              ),
              creation_sandboxing_flag_set: SandboxingFlagSet::all(),
@@ -1936,7 +1980,7 @@
          };
 
          let is_private = false;
-@@ -3402,6 +4185,11 @@
+@@ -3402,6 +4296,11 @@
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
          debug!("{webview_id}: Closing");
@@ -1948,7 +1992,7 @@
          let browsing_context_id = BrowsingContextId::from(webview_id);
          // Step 5. Remove traversable from the user agent's top-level traversable set.
          let browsing_context =
-@@ -3471,7 +4259,7 @@
+@@ -3471,7 +4370,7 @@
      fn handle_finish_javascript_evaluation(
          &mut self,
          evaluation_id: JavaScriptEvaluationId,
@@ -1957,7 +2001,7 @@
      ) {
          self.constellation_to_embedder_proxy.send(
              ConstellationToEmbedderMsg::FinishJavaScriptEvaluation(evaluation_id, result),
-@@ -4739,6 +5527,16 @@
+@@ -4739,6 +5638,16 @@
                      Some(pipeline) => pipeline.opener,
                      None => None,
                  };
@@ -1974,7 +2018,7 @@
                  let new_pipeline_id = PipelineId::new();
                  self.new_pipeline(
                      new_pipeline_id,
-@@ -4752,7 +5550,7 @@
+@@ -4752,7 +5661,7 @@
                      // TODO(jdm): We need to store the original target snapshot params
                      // with the pipeline when it's created, so we can support reloading
                      // a discarded document properly.
@@ -1983,7 +2027,7 @@
                      None,
                  );
 
-@@ -4947,6 +5735,37 @@
+@@ -4947,6 +5856,37 @@
                  return warn!("{}: Got reload event after closure", browsing_context_id);
              },
          };
@@ -2021,7 +2065,7 @@
          self.send_message_to_pipeline(
              pipeline_id,
              ScriptThreadMessage::Reload(pipeline_id),
-@@ -5840,10 +6651,65 @@
+@@ -5840,10 +6780,65 @@
          }
      }
 
@@ -2359,7 +2403,7 @@
      /// Sends the generated image key to the image cache associated with this pipeline.
 --- a/servo-embedder-traits/lib.rs
 +++ b/servo-embedder-traits/lib.rs
-@@ -1033,6 +1033,104 @@
+@@ -1033,6 +1033,132 @@
  #[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
  pub struct JavaScriptEvaluationId(pub usize);
 
@@ -2423,13 +2467,19 @@
 +    pub backtrace: Option<String>,
 +}
 +
-+/// A child frame and the failed pipeline that it showed or was loading.
++/// A child frame and the failed pipelines that it showed or was loading.
 +#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 +pub struct FailedFrame {
 +    pub browsing_context_id: servo_base::id::BrowsingContextId,
++    /// The frame's failed current pipeline. If the current pipeline did not fail, it is the
++    /// frame's newest failed pending pipeline instead.
 +    pub pipeline_id: PipelineId,
++    /// The frame's newest failed pending pipeline, when its current pipeline failed too.
++    /// It is `None` when only one of the frame's pipelines failed. The frame's error page
++    /// uses the load data of `pipeline_id`.
++    pub pending_pipeline_id: Option<PipelineId>,
 +    /// Where the frame is, from the document that contains the frame tree. The last step names
-+    /// the same frame and pipeline as the two fields above.
++    /// the same frame and pipeline as `browsing_context_id` and `pipeline_id`.
 +    pub path: FramePath,
 +}
 +
@@ -2442,16 +2492,38 @@
 +    /// inactive document that session history keeps for a back or forward entry. For an
 +    /// inactive document, it is the last identity that the engine issued for that pipeline.
 +    /// Reactivation issues a fresh incarnation, so it never matches a later active document.
-+    /// It is `None` in two cases. The engine never issued an identity to the root pipeline, or
-+    /// the parent chain could not be followed to the top-level pipeline. In the second case
-+    /// there is no root, and `frames` holds only the failed frame.
++    /// It is `None` when `resolution` is not [`FramePathResolution::Complete`].
 +    pub document: Option<DocumentIdentity>,
 +    /// Whether the root was the view's active document when the engine built the path.
-+    /// It is false when there is no root.
++    /// It is false when there is no root pipeline.
 +    pub active: bool,
 +    /// The frames below the root, outermost first. Each names a browsing context and the
 +    /// pipeline that contains the next step. The last step names the failed frame itself.
++    /// When the chain is unresolved, these are the steps that the engine could follow.
 +    pub frames: Vec<FramePathStep>,
++    /// Whether the path is a complete location. The host must not treat a path that is not
++    /// [`FramePathResolution::Complete`] as one.
++    pub resolution: FramePathResolution,
++}
++
++/// Experimental S1 mark on a [`FramePath`] that says whether the engine resolved its root.
++#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
++pub enum FramePathResolution {
++    /// The chain reached the top-level document, and the engine issued it an identity.
++    Complete,
++    /// The chain reached the top-level pipeline, but the engine has yet to issue it a document
++    /// identity. `frames` is the whole chain and `document` is `None`.
++    RootWithoutIdentity,
++    /// The parent chain broke before it reached the top-level pipeline. `frames` holds the
++    /// steps that the engine could follow, which can start below the root. `document` is `None`.
++    UnresolvedChain,
++}
++
++impl FramePath {
++    /// Whether the path is a complete location from a root document that has an identity.
++    pub fn is_complete(&self) -> bool {
++        self.resolution == FramePathResolution::Complete
++    }
 +}
 +
 +/// One frame of a [`FramePath`].
@@ -2464,7 +2536,7 @@
  /// A JavaScript value produced by evaluation of a script.
  #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
  pub enum JSValue {
-@@ -1081,6 +1146,10 @@
+@@ -1081,6 +1207,10 @@
  /// An error that happens when trying to evaluate JavaScript on a `WebView`.
  #[derive(Clone, Debug, Deserialize, EnumMessage, PartialEq, Serialize)]
  pub enum JavaScriptEvaluationError {

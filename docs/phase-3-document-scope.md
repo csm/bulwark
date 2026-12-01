@@ -862,7 +862,7 @@ The view keeps its document and its scope. The notification does not revoke the 
 
 The experimental patch adds `WebViewDelegate::notify_frame_failure` and a `FrameFailure` record.
 The record holds the active document identity, the outermost failed frames, the failure reason, and an optional backtrace.
-Each `FailedFrame` has a browsing context, a failed pipeline, and a structured path.
+Each `FailedFrame` has a browsing context, a failed pipeline, an optional failed pending pipeline, and a structured path.
 The patch exports `BrowsingContextId` and `PipelineId` from the `servo` crate for this record.
 The record's `document` field holds an optional snapshot of the active document identity at the time of sending.
 Each path has its own optional root identity.
@@ -872,10 +872,12 @@ Each path has its own optional root identity.
 The owner decided on 2026-11-28 that the notice must name each failed frame by a structured path, not by the top-level document alone.
 The patch adds two plain data types to `servo-embedder-traits`, and `servo` re-exports them:
 
-- `FramePath { document: Option<DocumentIdentity>, active: bool, frames: Vec<FramePathStep> }`
+- `FramePath { document: Option<DocumentIdentity>, active: bool, frames: Vec<FramePathStep>, resolution: FramePathResolution }`
 - `FramePathStep { browsing_context_id, pipeline_id }`
+- `FramePathResolution`: `Complete`, `RootWithoutIdentity`, or `UnresolvedChain`
 
 `FailedFrame` gains a `path: FramePath` field. Its two earlier fields stay, and they equal the path's last step. `FailedFrame` is no longer `Copy`, because the path holds a vector.
+It also gains `pending_pipeline_id: Option<PipelineId>`. See [Two failed pipelines of one frame](#two-failed-pipelines-of-one-frame).
 
 The path's root is the top-level document that contains the frame tree. This can be the active entry or an inactive back or forward entry.
 The constellation calls `contained_failed_frames` before it closes the failed pipelines.
@@ -887,11 +889,35 @@ The [three-step fixture](#three-step-frame-path) adds a second healthy ancestor 
 
 For a resolved root, `frame_path` reads the last identity for its pipeline.
 It sets `active` by comparing the root pipeline with the current top-level pipeline.
-If the engine has yet to issue an identity for the root pipeline, `FramePath.document` is `None` and the pipeline comparison still sets `active`.
-If the chain ends before the top-level browsing context, the function warns and returns `document: None` and `active: false`.
-The fallback reverses all steps it collected, so it can include known ancestors before the failed frame.
-The public type comment and the fallback comment both describe a single step. The code permits more than one.
-The fixture has no case for either path with a missing root identity. See the [engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch).
+The owner decided on 2026-11-30 that a path with an unresolved root must be marked, and that the mark must tell two causes apart.
+`FramePath.resolution` carries the mark:
+
+- `Complete`: the chain reached the top-level pipeline, and the engine issued that pipeline an identity. `document` holds it.
+- `RootWithoutIdentity`: the chain reached the top-level pipeline, but the engine has yet to issue it an identity. `document` is `None`. `frames` is the whole chain, and `active` is set by the pipeline comparison.
+- `UnresolvedChain`: the parent chain ended before the top-level browsing context. The function warns and returns `document: None` and `active: false`.
+  `frames` holds the steps that the engine could follow, which can include known ancestors before the failed frame and can start below the root.
+
+`FramePath::is_complete` is true only for `Complete`. The host must not treat a path with another mark as a complete location.
+A partial path is a diagnostic. The type comments describe every case, not only a single step.
+
+No fixture layout produces either mark. The engine closes a frame with its parent, so a surviving frame has no broken chain.
+The engine issues the root's identity when it activates the document, before any frame of that document can fail. A whole-view failure removes the identity, but then the view fails and sends no frame notice.
+A fixture would need a contrived engine change, such as an artificial gap in the pipeline table.
+The fixture checks every notice path for `Complete`. It also checks, on copies of each real path that carry each mark, that the host rule treats a marked path as incomplete.
+That check tests the host rule only. The engine's production of the marks is checked by compilation and by reading the source. See the [engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch).
+
+### Two failed pipelines of one frame
+
+A frame can have a current pipeline and one or more pending pipelines in the failed event loop.
+`contained_failed_frames` visits the crashed pipelines in `FxHashMap` order. It now merges those of one browsing context by a fixed rule, so the result does not depend on that order:
+
+- If the current pipeline failed, it is `pipeline_id`, and the path's last step names it. Its load data is the error page's crash load.
+  The newest failed pending pipeline is `pending_pipeline_id`. The position in the view's pending changes tells which is newest.
+- If the current pipeline did not fail, the newest failed pending pipeline is `pipeline_id`, and `pending_pipeline_id` is `None`.
+- If the current pipeline is the only one that failed, `pending_pipeline_id` is `None`.
+
+The notice names no more than two pipelines for one frame. A frame whose several pending pipelines fail without its current pipeline names only the newest. No fixture covers that layout.
+The notice's `frames` list for several frames still has no defined order.
 
 #### Identity of an inactive root
 
@@ -944,13 +970,13 @@ The top-level `FrameFailure.document` supplies context for the notice. An inacti
 The `active` flag records the state at path construction. Scope, callback admission, and handle lifetime remain governed by `DocumentLifecycle`.
 The path and diagnostic text carry no authority. A notice with an absent or unmapped root can remain a view-level diagnostic without a frame location.
 
-The owner decided both open questions on 2026-11-30. See the [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-30). Neither decision is implemented yet:
+The owner decided both open questions on 2026-11-30. See the [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-30). Both are implemented:
 
-- If the root is unavailable, the notice may carry a partial path, but it must mark the path as unresolved.
-  The mark must distinguish an unresolved chain from a root pipeline that has yet to receive an identity. The current code returns an unmarked partial path, and its comments describe a single step.
-- The current and pending pipelines of one frame can both fail. The notice must name both pipelines for that frame, and the error page uses the current pipeline's load data.
-  Today `contained_failed_frames` takes the first eligible pipeline for that browsing context in hash-map iteration order.
-  The same-site navigation fixture accepts both choices. The retained runs observed both choices. See the [retained frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json).
+- If the root is unavailable, the notice may carry a partial path, but it marks the path as unresolved.
+  The mark distinguishes an unresolved chain from a root pipeline that has yet to receive an identity. See [Frame path](#frame-path).
+- The current and pending pipelines of one frame can both fail. The notice names both pipelines for that frame, and the error page uses the current pipeline's load data.
+  Before this change, `contained_failed_frames` took the first eligible pipeline for that browsing context in hash-map iteration order.
+  The same-site navigation fixture then accepted both choices, and the [retained frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json) observed both. It now requires both pipelines. See [Two failed pipelines of one frame](#two-failed-pipelines-of-one-frame).
 
 The retained group fixtures check notice membership without a sibling order. A failed send to a group still lacks a fixture.
 The split suite and the three-step case have since passed native runs. See [Local evidence](#local-evidence).
@@ -1150,14 +1176,12 @@ The late navigation response reaches no live document, the engine reports no err
 Reload loads the original child again without its navigation. A new URL recovers.
 
 In the same-site case, the failed pipeline and the pending pipeline both belong to the frame, and both fail.
-The notice names the frame once. The fixture accepts either pipeline for it, because the panic handler takes whichever of them it visits first while iterating the constellation's `pipelines`, an `FxHashMap` with unspecified iteration order, and the contract does not choose.
-The case's marker records which pipeline the notice named.
-In the final runs, the notice named the pending pipeline for the script-thread unwind and for the child exit, and the current pipeline for the host SIGKILL, in all three repeats.
-An earlier preparation of the same patch named the current pipeline in its unwind runs, so the choice is unspecified and varied between runs and preparations. It is not a property of the failure.
-The frame's crash load takes that pipeline's load data, so the load that a reload of the error page repeats follows the same order.
-A reload of the error page itself still has no fixture, so this is unchecked.
-Which pipeline should name the frame and supply the crash load when both fail is an open owner decision.
-The patch needs no change for either case.
+The notice names the frame once, with both pipelines. The path's last step and `pipeline_id` name the current pipeline, and `pending_pipeline_id` names the pending one.
+The fixture requires exactly that in every run. The owner decided on 2026-11-30 that the notice names both deterministically. See [Two failed pipelines of one frame](#two-failed-pipelines-of-one-frame).
+Before that decision, the panic handler took whichever pipeline it visited first while iterating the constellation's `pipelines`, an `FxHashMap` with unspecified iteration order, and the fixture accepted either one.
+The retained runs named the pending pipeline for the script-thread unwind and for the child exit, and the current pipeline for the host SIGKILL. An earlier preparation named the current pipeline in its unwind runs.
+The frame's crash load takes the current pipeline's load data. A reload of the error page itself still has no fixture, so the load that it repeats is read from the source and unchecked.
+The patch changed for this decision. The [pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json) has a control for the new rule.
 
 The second and third negative controls in the [local evidence](#local-evidence) show the dependence.
 The second removes the patch's check that gives each frame one entry, and the same-site case then fails.
@@ -2215,6 +2239,16 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json) records this checkpoint, from `a7c73bb`. The engine patch changed. Its hash is now `15f8594e…`.
+It implements the owner's 2026-11-30 decisions on [two failed pipelines of one frame](#two-failed-pipelines-of-one-frame) and on the [mark of an unresolved path](#frame-path).
+The runner and its tests are unchanged, and the case counts stay at 86 and 149. The same-site child navigation cases now require both pipelines in every run.
+The runs passed on the host in three repeats of each mode. The build used the main checkout's cached target directory.
+Part times in seconds: single-process `documents` 8.0 to 8.1, `frames` 8.8, `frame-paths` 13.0. Multiprocess `documents` 44.2 to 45.1, `frames` 27.4 to 27.8, `frame-paths` 44.4 to 44.8, `processes` 46.5 to 47.0, each against an 80-second fixture deadline. The runner took 1:37 and 8:19 of wall time.
+The first single-process `documents` repeat was not slow this time.
+One negative control restores the first-seen choice. It edits one copied engine source in its own preparation of the new patch, so that the first pipeline of a frame names it and no pending pipeline is named.
+It failed in all six direct runs of the `frame-paths` part, three in each mode, at `frame-child-same-site-navigation-failure`, with the notice's `pending_pipeline_id` empty. Five runs exited with status 1 and one single-process run with signal 11 after the same error.
+No fixture can produce the unresolved-root marks, so they have no negative control.
 
 The [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) records this checkpoint, from `1f84b88` with the unchanged patch hash `9f829d18…`.
 It adds the [frame `javascript:` URL case](#javascript-url-document-in-a-frame) to `frames`, and its exit and kill variants to `processes`.

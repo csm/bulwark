@@ -4,10 +4,10 @@ use anyhow::{Context, Result, ensure};
 use servo::{
     BrowsingContextId, ConsoleLogLevel, CreateNewWebViewRequest, DocumentIdentity,
     DocumentJavaScriptResult, DocumentLifecycle, FailedFrame, FrameFailure,
-    FramePath as EnginePath, FramePathStep, JSValue, JavaScriptEvaluationError, LoadStatus, Opts,
-    PipelineId, RenderingContext, Servo, ServoBuilder, ServoDelegate, ServoError,
-    SoftwareRenderingContext, TraversalId, WebResourceLoad, WebResourceResponse, WebView,
-    WebViewBuilder, WebViewDelegate,
+    FramePath as EnginePath, FramePathResolution, FramePathStep, JSValue,
+    JavaScriptEvaluationError, LoadStatus, Opts, PipelineId, RenderingContext, Servo, ServoBuilder,
+    ServoDelegate, ServoError, SoftwareRenderingContext, TraversalId, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -1791,9 +1791,11 @@ fn frame_at(
     FailedFrame {
         browsing_context_id: last.0,
         pipeline_id: last.1,
+        pending_pipeline_id: None,
         path: EnginePath {
             document: Some(root),
             active,
+            resolution: FramePathResolution::Complete,
             frames: steps
                 .iter()
                 .map(|&(browsing_context_id, pipeline_id)| FramePathStep {
@@ -1803,6 +1805,13 @@ fn frame_at(
                 .collect(),
         },
     }
+}
+
+// The expected notice entry for a frame whose current and pending pipelines failed together. The
+// path's last step and `pipeline_id` name the current pipeline, and the pending one is named beside it.
+fn with_pending(mut frame: FailedFrame, pending: PipelineId) -> FailedFrame {
+    frame.pending_pipeline_id = Some(pending);
+    frame
 }
 
 // The expected steps from the top-level document down to one frame in the constellation's
@@ -1838,9 +1847,35 @@ fn frame_notice(
         notices.len() == 1
             && notices[0].document == Some(parent)
             && notices[0].frames.as_slice() == std::slice::from_ref(frame)
+            && notices[0]
+                .frames
+                .iter()
+                .all(|named| named.path.is_complete())
             && failure.reported(&notices[0].reason),
         "Unexpected frame failure notices: {notices:?}; expected {frame:?} for {parent:?}"
     );
+    marks_are_incomplete(&frame.path)
+}
+
+// The engine marks a path whose root it could not resolve, or whose root pipeline has no document
+// identity yet, and the host must not treat it as a complete location. No fixture layout makes the
+// engine build such a path, so this checks the host rule on both marks of a copy of a real path.
+fn marks_are_incomplete(path: &EnginePath) -> Result<()> {
+    for resolution in [
+        FramePathResolution::RootWithoutIdentity,
+        FramePathResolution::UnresolvedChain,
+    ] {
+        let marked = EnginePath {
+            document: None,
+            active: false,
+            resolution,
+            frames: path.frames.clone(),
+        };
+        ensure!(
+            path.is_complete() && !marked.is_complete() && marked != *path,
+            "A path marked {resolution:?} counted as complete"
+        );
+    }
     Ok(())
 }
 
@@ -4017,13 +4052,13 @@ fn frame_path_failure(
         "Unexpected child frame state before the failure: {before:?}"
     );
     // In the initial path the failed pipeline is pending. Otherwise it is the current child.
-    // In the child's same-site path, the current and the pending pipeline fail together, and the
-    // notice names the frame once, with either of them.
+    // In the child's same-site path, the current and the pending pipeline fail together. The
+    // notice names the current pipeline in the path and `pipeline_id`, and the pending pipeline
+    // in `pending_pipeline_id`, in every run.
     let same_site_pending = match (path, frame_ids(&view)?) {
-        (FramePath::ChildSameSite, (browsing_context_id, Some(pipeline_id))) => Some(frame_at(
-            parent,
-            true,
-            &[(browsing_context_id, pipeline_id)],
+        (FramePath::ChildSameSite, (browsing_context_id, Some(pending))) => Some(with_pending(
+            frame_at(parent, true, &[(browsing_context_id, before.0)]),
+            pending,
         )),
         (FramePath::ChildSameSite, ids) => {
             anyhow::bail!("The frame had no pending pipeline: {ids:?}")
@@ -4177,14 +4212,10 @@ fn frame_path_failure(
         failure.how()
     );
     // The engine notice precedes the frame's crash navigation, which waits for the parent.
-    // Either way the path has the same structure: the active parent, then one step for the frame.
-    let named_pending = same_site_pending.as_ref().is_some_and(|pending| {
-        notices
-            .first()
-            .is_some_and(|notice| notice.frames == [pending.clone()])
-    });
-    if named_pending {
-        failed_frame = same_site_pending.unwrap();
+    // The path has one step for the frame under the active parent. In the same-site path the
+    // notice names both of the frame's failed pipelines.
+    if let Some(expected) = same_site_pending {
+        failed_frame = expected;
     }
     frame_notice(&notices, parent, &failed_frame, failure)?;
     ensure!(
@@ -4629,10 +4660,8 @@ fn frame_path_failure(
             )?;
             if path == FramePath::ChildNavigation {
                 "loaded child failed while its own navigation to a third site waited in a third event loop, pending navigation closed, history unchanged, crash page replaced the child, frame load event fired, late response ignored, reload and new URL recover"
-            } else if named_pending {
-                "loaded child failed while its own same-site navigation waited in the failed event loop, the notice named the pending pipeline, pending navigation closed with it, history unchanged, crash page replaced the child, frame load event fired, late response ignored, reload and new URL recover"
             } else {
-                "loaded child failed while its own same-site navigation waited in the failed event loop, the notice named the current pipeline, pending navigation closed with it, history unchanged, crash page replaced the child, frame load event fired, late response ignored, reload and new URL recover"
+                "loaded child failed while its own same-site navigation waited in the failed event loop, the notice named the current pipeline in the path and the pending pipeline beside it, pending navigation closed with it, history unchanged, crash page replaced the child, frame load event fired, late response ignored, reload and new URL recover"
             }
         }
         FramePath::Loaded => {
