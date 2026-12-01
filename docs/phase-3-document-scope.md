@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 85 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 86 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -340,7 +340,8 @@ The [sibling frame with a pending navigation in the parent's event loop](#siblin
 The [exit and kill variants of the three-step frame path](#exit-and-kill-variants-of-the-three-step-path) add two multiprocess cases, for a total of 130.
 The [inherited sandboxing audit](#inherited-sandboxing-audit) adds one shared case and two multiprocess cases, for a total of 133.
 The [sibling frame with a pending navigation in the failed event loop](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) adds one shared case and two multiprocess cases, for a total of 143.
-The [sibling frame with a pending navigation in a third event loop](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) adds one shared case and two multiprocess cases. Multiprocess mode now runs 146 cases.
+The [sibling frame with a pending navigation in a third event loop](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) adds one shared case and two multiprocess cases, for a total of 146.
+The [`javascript:` URL document in a frame](#javascript-url-document-in-a-frame) adds one shared case and two multiprocess cases. Multiprocess mode now runs 149 cases.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -931,6 +932,7 @@ The [inactive parent](#frame-in-an-inactive-parent), [future-entry parent](#fram
 The [nested failure across event loops](#nested-failure-across-event-loops) section covers a failed frame whose inner frame runs in a healthy event loop.
 The [failed-loop sibling](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) section covers one notice that names one frame by its current pipeline and its sibling by its pending pipeline.
 The [third-loop sibling](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) section covers a notice that does not name a sibling whose pending navigation runs in a third event loop.
+The [frame JavaScript URL](#javascript-url-document-in-a-frame) section covers a notice that names a `javascript:` URL result by its pipeline.
 The [local evidence](#local-evidence) section describes both path controls. One substituted the active root. The other removed the intermediate step.
 The [three-step fixture](#three-step-frame-path) passed static checks at `4b8d00b`. It then passed natively in the [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json).
 Its [exit and kill variants](#exit-and-kill-variants-of-the-three-step-path) passed natively in the [three-step process evidence](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json).
@@ -1585,7 +1587,7 @@ The reload keeps the rest of the load data, including the source document's poli
 A frame's crash load already used the fetch path, so it never rendered the result.
 Its load data still kept the result, but no path removed the crash details from a frame's load.
 The constellation's crash reload replacement reads only the top-level pipeline, and history keeps the crash details when it rebuilds a page.
-The patch now drops the result from a frame's crash load too. No fixture covers a `javascript:` URL document in a frame.
+The patch now drops the result from a frame's crash load too. The [frame case](#javascript-url-document-in-a-frame) covers a `javascript:` URL document in a frame.
 A `javascript:` URL document whose source was at `about:blank` has the URL `about:blank`.
 Its crash load now takes the synchronous blank path, and the owner's decision for failed views at `about:blank` applies. No fixture covers it.
 At this checkpoint, recovery marked inactive history entries for reload with their own load data. An inactive `javascript:` URL entry kept its result.
@@ -1610,6 +1612,74 @@ Reload then renders the result again, with the real origin, the result's marker,
 The third control drops the result but keeps the `Content-Type` header. Reload then sends that header with its request.
 Each control failed in all three runs of each mode, and each stops at its first failure.
 Both backend loss cases and both existing Servo controls pass with each control.
+
+## JavaScript URL document in a frame
+
+The owner decided that crash recovery must not render a `javascript:` URL document's result again, per the [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-26).
+The [JavaScript URL crash page](#javascript-url-crash-page) section covers a top-level document.
+This case covers a `javascript:` URL document in a cross-site child frame, whose event loop is apart from the top-level document's.
+The containment rule and the `javascript:` URL rule both apply. Only the frame fails, and its error page must not render the result again.
+
+`frame-javascript-url-failure` runs last in `frames` in both modes, after `frame-send-dead-thread`. It adds no engine change.
+It uses the fixture function and checks of the frame path cases, with a new frame path.
+The top-level document is on the fixture origin and has one cross-site frame. The child reports its path to the parent when it loads.
+The parent counts its frame's load events and the `js-frame-result` messages that it receives.
+After the top-level load completes, a host evaluation posts `navigate` to the child. The child then assigns a `javascript:` URL to its own `location`. The host never evaluates in the frame.
+The result is markup with the heading `JS frame result`, an image from the frame's site, and an inline script.
+The script sets the marker `js-frame-result` and posts `js-frame-result` to the parent.
+A new request for the image would show that the result rendered again. A new message would show that its script ran again.
+
+Before the failure, the fixture requires:
+
+- The parent's view: the last message `js-frame-result`, two frame load events, history length one, `SecurityError` for the frame, and one result message.
+  The result replaced the child's history entry.
+- One frame in the child frames probe. It is live, with no crash details and no pending change. Its pipeline differs from the child's, and its event loop identifier equals the child's.
+- Exactly two requests to the frame's site, the child and then the image. Neither has a `Content-Type` request header.
+- In multiprocess mode, the result's process equals the child's process. It differs from the host's, the parent's, and the independent view's.
+
+The host then unwinds the result's script thread through the frame probe, with the parent's script thread held at a barrier.
+Inside the barrier, the fixture requires:
+
+- One frame failure notice with the active top-level document as the root, `active: true`, and one step. The step holds the frame's browsing context and the result's pipeline.
+- No revocation, no crash notification, and no terminal callback for the top-level document. The parent-loop popup keeps its scope too.
+- The result's pipeline closed.
+
+After release, the eight held callbacks complete in the same document, and the retained replies of the top-level document and the popup pass the host allocation check.
+The frame then has a new live pipeline whose crash details begin with the exact reason, and it has no pending pipeline. Its event loop differs from the failed one.
+In multiprocess mode, its process differs from the host's, the parent's, and the failed process.
+The parent's view shows a third frame load event, history length one, and still one result message.
+After 300 milliseconds, the parent keeps its identity, readiness, and scope, the frame keeps the same error page pipeline, and the engine reports no error.
+The host still has only the two requests. The crash fetch skipped interception, and the error page did not request the image.
+The parent still has one notice, no crash notification reaches it, and the popup gets no notice.
+
+A frame's error page cannot be reloaded alone through the embedding API. The case reloads the view instead, as the [whole-view crash history](#whole-view-crash-with-a-frame-in-history) cases do.
+Reload replaces the top-level document with a fresh identity and rejects the old scope.
+The frame loads its original child again. The parent's view shows the child's path, one frame load event, and no result message.
+The frame has a new live pipeline with no crash details and no pending change.
+The host has one more request, for the child, without a `Content-Type` header, and no new image request. A new URL recovers.
+
+The observed engine behavior matches the required behavior. The patch needed no change.
+The result's pipeline is the frame's current pipeline in the failed event loop, so `contained_failed_frames` selects it.
+The crash load uses that pipeline's load data without the result and without the `Content-Type` header. A child frame's crash load always takes the fetch path.
+The crash load's URL is the result's URL, which is the child's URL.
+
+What the fixture cannot probe without an engine change:
+
+- The error page's origin, sandboxing flags, and scripts. The host has no evaluation path into a frame, and the parent reads `SecurityError` for the child's site and for an opaque origin alike.
+  The crash details, the new event loop, and the absent image request and message are the evidence. The source shows that the crash load carries every sandboxing flag, as in the other frame cases.
+- The URL of the error page. The crash load does not reach the host's request hook.
+- Whether the error page's load data keeps the result or the `Content-Type` header. A reload of the frame alone would show it, but the embedding API has no such reload.
+
+The case has no negative control.
+A frame's crash load took the fetch path before the patch dropped the result, so a control would need two engine changes: the synchronous load path for the frame's crash load, and the result kept in its load data.
+
+### Exit and kill variants of the frame JavaScript URL case
+
+`processes` also runs this layout with a content-process exit and with a host SIGKILL.
+The markers are `frame-javascript-url-process-exit` and `frame-javascript-url-process-kill`. Each runs after the third-loop sibling variant of the same kind.
+Both cases use the same fixture function and the same checks as the script-thread case. The reason of the one notice is `Content process disconnected`.
+The probe ends the result's fixture-owned process, which is also the child's process. The parent's process stays alive.
+Both cases passed natively in three repeats. See [Local evidence](#local-evidence).
 
 ## Parser-time open
 
@@ -2026,6 +2096,8 @@ Fixture markers establish test order, without authentication claims.
 | Failed-loop sibling process exit and kill (multiprocess only) | The failed frame's process, which holds the sibling's pending pipeline, exits or is killed. The parent's process stays alive, and the same checks pass. |
 | Sibling pending navigation in a third event loop | A loaded cross-site frame fails while its sibling's navigation to a third site waits in a third event loop. The parent keeps its document and scope, and eight held callbacks succeed. One notice names only the failed frame. The sibling keeps its document and pending navigation. After release, its navigation completes in the third event loop, and the crash page stays. Reload and a new URL recover. |
 | Third-loop sibling process exit and kill (multiprocess only) | The failed frame's process exits or is killed. The parent's process and the sibling's pending process stay alive, and the same checks pass. |
+| `javascript:` URL document in a frame | A loaded cross-site child navigates itself to a `javascript:` URL, and the result's event loop fails. The parent keeps its document and scope, and eight held callbacks succeed. One notice names the result's pipeline. The frame's error page runs in a new event loop. No new request for the result's image and no new result message arrive. Reload of the view loads the child's original source without the result. A new URL recovers. |
+| Frame `javascript:` URL process exit and kill (multiprocess only) | The result's process, which is the child's, exits or is killed. The parent's process stays alive, and the same checks pass. |
 | Child-started frame navigation process exit and kill (multiprocess only) | The same two cases end the child's process. In the same-site case, the probe shows the pending pipeline in the failed process. |
 | Pending traversal inside a frame | Back inside a frame starts a traversal whose new pipeline waits alone in a new event loop, after an earlier failure. That event loop fails. The parent keeps its document and receives a second notice, the host receives the traversal's completion, and a second error page replaces the first. |
 | Pending traversal process exit and kill (multiprocess only) | Both failures end the frame's process and then the pending pipeline's process. The same checks pass. |
@@ -2052,11 +2124,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (60 cases), `frames` (10 cases), and `frame-paths` (15 cases), in that order.
-Multiprocess mode then runs `processes` (61 cases).
+Both modes run `documents` (60 cases), `frames` (11 cases), and `frame-paths` (15 cases), in that order.
+Multiprocess mode then runs `processes` (63 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 85 cases. Multiprocess mode runs 146 cases.
+Each repeat must cover each case once. Single-process mode runs 86 cases. Multiprocess mode runs 149 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2144,7 +2216,15 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json) records this checkpoint, from `ea5d8c0` with the unchanged patch hash `9f829d18…`.
+The [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) records this checkpoint, from `1f84b88` with the unchanged patch hash `9f829d18…`.
+It adds the [frame `javascript:` URL case](#javascript-url-document-in-a-frame) to `frames`, and its exit and kill variants to `processes`.
+The runs passed on the host in three repeats of each mode: 86 cases in single-process mode and 149 in multiprocess mode. The first development run passed. The only later fixture change was a detail string for multiprocess mode.
+Part times in seconds: single-process `documents` 8.1 to 10.9, `frames` 8.9 to 9.0, `frame-paths` 12.9 to 13.0. The first single-process `documents` repeat was again the slow one.
+Multiprocess `documents` 45.0 to 45.2, `frames` 27.8 to 28.1, `frame-paths` 44.4 to 44.6, `processes` 46.2 to 46.5, each against an 80-second fixture deadline. The runner took 1:40 and 8:19 of wall time.
+The new shared case added about 0.5 seconds to the single-process `frames` part and about 3 seconds to the multiprocess one. The two new process cases added about 1.5 seconds to `processes`.
+The evidence records no negative control.
+
+The [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json) records the previous runs, from `ea5d8c0` with the unchanged patch hash `9f829d18…`.
 It adds the [third-loop sibling case](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) to `frame-paths`, and its exit and kill variants to `processes`.
 The runs passed on the host in three repeats of each mode: 85 cases in single-process mode and 146 in multiprocess mode. No fixture change was needed after the first development run.
 Part times in seconds: single-process `documents` 8.1 to 8.3, `frames` 8.2 to 8.6, `frame-paths` 12.9 to 13.3.
@@ -2536,7 +2616,8 @@ A rebuilt frame entry keeps the upstream default target snapshot, and other ways
 Script-thread unwinds after response headers now cover a top-level document before its DOM exists and while its parser is blocked.
 Script-thread unwinds now also cover `about:blank`, a same-thread `srcdoc` child, `document.write`, `document.open()`, and `javascript:` URL construction.
 A crash of a `javascript:` URL document now shows Servo's error page, and reload fetches the document's URL.
-A `javascript:` URL document at `about:blank` and a `javascript:` URL document in a frame have no fixture.
+A `javascript:` URL document in a cross-site frame now has evidence: the frame's error page does not render the result again, and reload of the view loads the frame's original source.
+A `javascript:` URL document at `about:blank` has no fixture.
 Crash recovery now removes an inactive top-level `javascript:` URL history entry. No fixture covers such an entry in a frame's history.
 Failed `about:blank` views rely on the product's native error state.
 Shared-process views now have exit, kill, close, and one ordered close-kill race. Other teardown orders remain untested.

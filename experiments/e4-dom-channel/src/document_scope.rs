@@ -53,6 +53,9 @@ struct Delegate {
     // For each intercepted request of the `javascript:` URL source page, whether it carried a
     // `Content-Type` request header.
     javascript_source_requests: RefCell<Vec<bool>>,
+    // The path of each intercepted request to the cross-site frame origin, and whether it carried
+    // a `Content-Type` request header. A crash fetch skips interception, so it is not listed.
+    frame_requests: RefCell<Vec<(String, bool)>>,
 }
 
 // Servo's request interceptor buffers a body until the load finishes, so it cannot stream.
@@ -274,6 +277,10 @@ impl WebViewDelegate for Delegate {
             return;
         }
         if url.origin().ascii_serialization() == FRAME_ORIGIN {
+            self.frame_requests.borrow_mut().push((
+                url.path().to_owned(),
+                load.request().headers.contains_key("content-type"),
+            ));
             // A cross-site child document reports its path to its parent when it runs.
             let mut response = WebResourceResponse::new(url.clone());
             response
@@ -293,6 +300,10 @@ impl WebViewDelegate for Delegate {
                 ),
                 CHILD_NAV_SAME => format!(
                     "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {CHILD_NAV_SAME_TARGET:?} }})</script>"
+                ),
+                // The child navigates itself to a `javascript:` URL when its parent asks.
+                JS_FRAME_CHILD => format!(
+                    "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_FRAME_URL:?} }})</script>"
                 ),
                 _ => String::new(),
             };
@@ -3514,6 +3525,18 @@ const CHILD_NAV_CROSS: &str = "/frame-child-nav-cross";
 const CHILD_NAV_SAME: &str = "/frame-child-nav-same";
 const CHILD_NAV_CROSS_TARGET: &str = "https://child-target.invalid/held-child-navigation";
 const CHILD_NAV_SAME_TARGET: &str = "/held-child-navigation-same";
+// A cross-site child that navigates itself to a `javascript:` URL when its parent posts
+// `navigate`. The result replaces the child's document in a new pipeline in the child's event
+// loop. The result's markup has a marker and an image of the frame's site, and its script posts
+// one message to the parent. A new request for the image shows that the result rendered again,
+// and a new message shows that its script ran again. The script escapes its closing tag, so the
+// child's own inline script stays intact.
+const JS_FRAME_CHILD: &str = "/frame-javascript-url-child";
+const JS_FRAME_IMAGE: &str = "/js-frame-result-image";
+const JS_FRAME_RESULT: &str = "js-frame-result";
+const JS_FRAME_URL: &str = r#"javascript:'<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker="js-frame-result";parent.postMessage("js-frame-result","*")<\/script>'"#;
+// The parent's view of its frame as `FRAME_VIEW` reads it, then the count of result messages.
+const JS_FRAME_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.jsResults)";
 // The parent's view of two sibling frames: the last reported message, the failed frame's load
 // events, the first frame's path (it shares the parent's origin), and the error that a
 // cross-origin read of the second frame raises.
@@ -3552,6 +3575,9 @@ enum FramePath {
     // response. Its pending pipeline waits in a third event loop, which is neither the parent's
     // nor the failed frame's.
     SiblingThirdLoop,
+    // A loaded cross-site child navigates itself to a `javascript:` URL. The result is the frame's
+    // current document, in the child's event loop, when that event loop fails.
+    JavaScriptUrl,
 }
 
 impl FramePath {
@@ -3566,6 +3592,7 @@ impl FramePath {
             Self::ParentLoopPending => "/frame-parent-loop-pending-parent",
             Self::SiblingPending => "/frame-sibling-pending-parent",
             Self::SiblingThirdLoop => "/frame-sibling-third-loop-parent",
+            Self::JavaScriptUrl => "/frame-javascript-url-parent",
         }
     }
 
@@ -3596,6 +3623,7 @@ impl FramePath {
             Self::SiblingPending | Self::SiblingThirdLoop => {
                 format!("{FRAME_ORIGIN}{FRAME_ACTIVE_CHILD}")
             }
+            Self::JavaScriptUrl => format!("{FRAME_ORIGIN}{JS_FRAME_CHILD}"),
         }
     }
 
@@ -3604,6 +3632,11 @@ impl FramePath {
         match self {
             Self::SiblingPending | Self::SiblingThirdLoop => format!(
                 "{FRAME_LISTENER}<iframe src='{ORIGIN}{SIBLING_INITIAL}'></iframe><iframe {FRAME_LOADS} src='{}'></iframe>",
+                self.frame_src()
+            ),
+            // The parent also counts the messages of the `javascript:` URL result.
+            Self::JavaScriptUrl => format!(
+                "{FRAME_LISTENER}<script>addEventListener('message', event => {{ if (event.data === {JS_FRAME_RESULT:?}) window.jsResults = (window.jsResults || 0) + 1 }})</script><iframe {FRAME_LOADS} src='{}'></iframe>",
                 self.frame_src()
             ),
             _ => format!(
@@ -3617,6 +3650,7 @@ impl FramePath {
     fn view(self) -> &'static str {
         match self {
             Self::SiblingPending | Self::SiblingThirdLoop => SIBLING_VIEW,
+            Self::JavaScriptUrl => JS_FRAME_VIEW,
             _ => FRAME_VIEW,
         }
     }
@@ -3635,6 +3669,8 @@ impl FramePath {
             Self::SiblingPending | Self::SiblingThirdLoop => {
                 format!("{FRAME_ACTIVE_CHILD}|1|{SIBLING_INITIAL}|SecurityError")
             }
+            // The result replaced the child's entry, posted once, and fired a second load event.
+            Self::JavaScriptUrl => format!("{JS_FRAME_RESULT}|2|1|SecurityError|1"),
         }
     }
 
@@ -3653,6 +3689,8 @@ impl FramePath {
             Self::SiblingPending | Self::SiblingThirdLoop => {
                 format!("{FRAME_ACTIVE_CHILD}|2|{SIBLING_INITIAL}|SecurityError")
             }
+            // The error page replaced the result's entry. The result's script did not run again.
+            Self::JavaScriptUrl => format!("{JS_FRAME_RESULT}|3|1|SecurityError|1"),
         }
     }
 
@@ -3695,6 +3733,9 @@ fn frame_path_failure(
     let parent = identity(servo, &view, deadline)?;
     let view_script = path.view();
     let mut first = None;
+    // The child's record and, in multiprocess mode, its process before the `javascript:` URL.
+    let mut javascript_source = None;
+    let mut javascript_process = None;
     match path {
         FramePath::Initial => {
             // The parent's load event waits for the frame's first navigation.
@@ -3766,6 +3807,77 @@ fn frame_path_failure(
             )?;
             let held_path = path.child_navigation().unwrap().1;
             drive_until(servo, deadline, || held_count(&delegate, held_path) == 1)?;
+        }
+        FramePath::JavaScriptUrl => {
+            wait_text(
+                servo,
+                &view,
+                deadline,
+                parent,
+                view_script,
+                &format!("{JS_FRAME_CHILD}|1|1|SecurityError|undefined"),
+            )?;
+            drive_until(servo, deadline, || {
+                readiness(&delegate, parent).contains(&"load-complete")
+            })?;
+            let frames = child_frames(&view);
+            ensure!(
+                frames.len() == 1
+                    && frames[0].live
+                    && frames[0].crash.is_none()
+                    && !frames[0].pending
+                    && frames[0].event_loop.is_some(),
+                "Unexpected child frame before the javascript: URL: {frames:?}"
+            );
+            javascript_source = Some(frames[0].clone());
+            if multiprocess {
+                javascript_process = Some(view.frame_content_process_id_for_document_scope_probe());
+            }
+            // The child's own script navigates it. The host never evaluates in the frame.
+            text(
+                scoped(
+                    servo,
+                    &view,
+                    deadline,
+                    parent,
+                    "frames[0].postMessage('navigate', '*'); 'posted'",
+                )?,
+                parent,
+                "posted",
+            )?;
+            wait_text(servo, &view, deadline, parent, view_script, &path.before())?;
+            // The result rendered once: its image was requested once.
+            drive_until(servo, deadline, || {
+                let frames = child_frames(&view);
+                frames.len() == 1
+                    && !frames[0].pending
+                    && delegate
+                        .frame_requests
+                        .borrow()
+                        .iter()
+                        .any(|(path, _)| path == JS_FRAME_IMAGE)
+            })?;
+            let source = javascript_source.as_ref().unwrap();
+            let frames = child_frames(&view);
+            // The result is a new document in a new pipeline in the child's event loop.
+            ensure!(
+                frames.len() == 1
+                    && frames[0].context == source.context
+                    && frames[0].pipeline != source.pipeline
+                    && frames[0].live
+                    && frames[0].crash.is_none()
+                    && frames[0].event_loop == source.event_loop,
+                "The javascript: URL result did not replace the child in its event loop: source={source:?}, frames={frames:?}"
+            );
+            ensure!(
+                *delegate.frame_requests.borrow()
+                    == [
+                        (JS_FRAME_CHILD.to_owned(), false),
+                        (JS_FRAME_IMAGE.to_owned(), false)
+                    ],
+                "Unexpected frame site requests before the failure: {:?}",
+                delegate.frame_requests.borrow()
+            );
         }
         FramePath::History => {
             wait_text(
@@ -3843,6 +3955,13 @@ fn frame_path_failure(
                     && pending_process != parent_process
                     && pending_process != failed_process,
                 "The healthy pending navigation did not run in a third process"
+            );
+        }
+        // The result runs in the child's process, which is the failed process.
+        if path == FramePath::JavaScriptUrl {
+            ensure!(
+                javascript_process == Some(failed_process),
+                "The javascript: URL result left the child's process"
             );
         }
         if path == FramePath::ChildSameSite {
@@ -4149,6 +4268,17 @@ fn frame_path_failure(
             );
         }
     }
+    // The error page runs in a new event loop.
+    if let Some(source) = &javascript_source {
+        let frames = child_frames(&view);
+        ensure!(
+            frames.len() == 1
+                && frames[0].pipeline == crashed_frame.0
+                && frames[0].event_loop.is_some()
+                && frames[0].event_loop != source.event_loop,
+            "The frame's error page did not run in a new event loop: source={source:?}, frames={frames:?}"
+        );
+    }
     // The parent's load event no longer waits for the frame's first navigation.
     drive_until(servo, deadline, || {
         readiness(&delegate, parent).contains(&"load-complete")
@@ -4208,7 +4338,7 @@ fn frame_path_failure(
         FramePath::ChildNavigation | FramePath::ChildSameSite => {
             release_held_document(&delegate, path.child_navigation().unwrap().1)?
         }
-        FramePath::History | FramePath::Loaded => ensure!(
+        FramePath::History | FramePath::Loaded | FramePath::JavaScriptUrl => ensure!(
             delegate.held.borrow().is_empty(),
             "Unexpected withheld request"
         ),
@@ -4274,6 +4404,20 @@ fn frame_path_failure(
                 "2",
             )?;
         }
+    }
+    // The error page did not render the result again, and the crash fetch skipped interception:
+    // the host saw no new request from the frame's site. The result's script did not run again,
+    // as the parent's view above shows.
+    if path == FramePath::JavaScriptUrl {
+        ensure!(
+            *delegate.frame_requests.borrow()
+                == [
+                    (JS_FRAME_CHILD.to_owned(), false),
+                    (JS_FRAME_IMAGE.to_owned(), false)
+                ],
+            "The error page requested from the frame's site: {:?}",
+            delegate.frame_requests.borrow()
+        );
     }
     let late_errors = engine_errors.0.borrow()[errors_before_release..].to_vec();
     ensure!(
@@ -4398,6 +4542,61 @@ fn frame_path_failure(
                 } else {
                     "loaded frame failed while its sibling's same-site navigation waited in the top-level document's event loop, the parent kept its document, scope, and retained reply, one notice named only the failed frame, the sibling kept its document and pending navigation, crash page replaced the failed frame, the released response completed the sibling's navigation and its document reported itself, the crash page stayed, reload and new URL recover"
                 }
+            }
+        }
+        FramePath::JavaScriptUrl => {
+            // A frame's error page cannot be reloaded alone. Reload of the view replaces the
+            // parent, and the frame loads its original source, not the `javascript:` URL result.
+            view.reload();
+            drive_until(servo, deadline, || {
+                delegate.active.get().is_some_and(|id| id != parent)
+            })?;
+            wait_marker(servo, &view, deadline, parent_path)?;
+            let reloaded = identity(servo, &view, deadline)?;
+            ensure!(reloaded != parent, "Reload kept the parent scope");
+            stale(scoped(servo, &view, deadline, parent, "'obsolete'")?)?;
+            wait_text(
+                servo,
+                &view,
+                deadline,
+                reloaded,
+                view_script,
+                &format!("{JS_FRAME_CHILD}|1|1|SecurityError|undefined"),
+            )?;
+            drive_until(servo, deadline, || {
+                readiness(&delegate, reloaded).contains(&"load-complete")
+            })?;
+            let frames = child_frames(&view);
+            ensure!(
+                frames.len() == 1
+                    && frames[0].pipeline != crashed_frame.0
+                    && frames[0].live
+                    && frames[0].crash.is_none()
+                    && !frames[0].pending,
+                "Reload kept the frame's crash page or a pending navigation: {frames:?}"
+            );
+            // The reload requested the child's source once more, without a `Content-Type`
+            // header, and never the result's image.
+            ensure!(
+                *delegate.frame_requests.borrow()
+                    == [
+                        (JS_FRAME_CHILD.to_owned(), false),
+                        (JS_FRAME_IMAGE.to_owned(), false),
+                        (JS_FRAME_CHILD.to_owned(), false),
+                    ],
+                "Unexpected frame site requests after reload: {:?}",
+                delegate.frame_requests.borrow()
+            );
+            load(
+                servo,
+                &view,
+                deadline,
+                "/after-frame-javascript-url-failure",
+            )?;
+            if processes.is_some() {
+                "loaded child navigated itself to a javascript: URL, the result replaced the child's document in a new pipeline in the child's event loop and process and ran once, the result failed with that event loop, error page in a new event loop and process replaced the result without rendering it again or running its script, frame load event fired, history unchanged, reload of the view loaded the child's original source without the result, new URL recovers"
+            } else {
+                "loaded child navigated itself to a javascript: URL, the result replaced the child's document in a new pipeline in the child's event loop and ran once, the result failed with that event loop, error page in a new event loop replaced the result without rendering it again or running its script, frame load event fired, history unchanged, reload of the view loaded the child's original source without the result, new URL recovers"
             }
         }
         FramePath::ChildNavigation | FramePath::ChildSameSite => {
@@ -10964,6 +11163,19 @@ fn frame_cases(
         ParseFailure::DeadThreadSend,
     )?;
     println!("S1 frame-send-dead-thread: PASS ({detail})");
+    // A loaded child's `javascript:` URL result is the frame's current document when its event
+    // loop fails.
+    let detail = frame_path_failure(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+        FramePath::JavaScriptUrl,
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 frame-javascript-url-failure: PASS ({detail})");
     Ok(())
 }
 
@@ -11772,6 +11984,17 @@ fn process_cases(
             mode,
         )?;
         println!("S1 frame-sibling-third-loop-process-{kind}: PASS ({detail})");
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::JavaScriptUrl,
+            mode,
+        )?;
+        println!("S1 frame-javascript-url-process-{kind}: PASS ({detail})");
         let detail = frame_traversal_failure(
             servo,
             context.clone(),
@@ -11821,9 +12044,9 @@ fn process_cases(
 
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 60;
-const FRAME_CASES: usize = 10;
+const FRAME_CASES: usize = 11;
 const FRAME_PATH_CASES: usize = 15;
-const PROCESS_CASES: usize = 61;
+const PROCESS_CASES: usize = 63;
 
 enum ScopePart {
     Frames,

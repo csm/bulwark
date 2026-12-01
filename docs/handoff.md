@@ -26,13 +26,20 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The current checkpoint starts from `ea5d8c0`. It adds the shared [third-loop sibling case](phase-3-document-scope.md#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) and its exit and kill variants.
+The current checkpoint starts from `1f84b88`. It adds the shared [frame `javascript:` URL case](phase-3-document-scope.md#javascript-url-document-in-a-frame) and its exit and kill variants.
+A cross-site child frame navigates itself to a `javascript:` URL. The result becomes the frame's document in the child's event loop, and then that event loop fails.
+The case checks the containment rule and the `javascript:` URL rule together. Only the frame fails. The parent keeps its document, scope, and pending callbacks, and one notice names the result's pipeline.
+The frame's error page runs in a new event loop. It does not request the result's image again, and the result's script does not post to the parent again.
+Reload of the view loads the frame's original source, not the result.
+The engine patch is unchanged. The fixture, the runner, and the runner tests changed.
+The runner expects 86 cases in single-process mode and 149 in multiprocess mode.
+The native runs passed on the host in three repeats of each mode. See the [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json).
+
+The `1f84b88` checkpoint added the shared [third-loop sibling case](phase-3-document-scope.md#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) and its exit and kill variants, from `ea5d8c0`.
 Frame A fails while Frame B's pending navigation runs in a third event loop, which is neither the parent's nor Frame A's. Frame B's current document runs in the parent's healthy event loop.
 The case checks the containment rule. Only Frame A fails. The parent keeps its document, scope, and pending callbacks, and one notice names only Frame A's current pipeline.
 Frame A's error page runs in a new event loop. Frame B keeps its current document and its pending pipeline. After release, its navigation completes in the third event loop.
-The engine patch is unchanged. The fixture, the runner, and the runner tests changed.
-The runner expects 85 cases in single-process mode and 146 in multiprocess mode.
-The native runs passed on the host in three repeats of each mode. See the [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json).
+Its runner expected 85 cases in single-process mode and 146 in multiprocess mode.
 
 The `ea5d8c0` checkpoint added the shared [failed-loop sibling case](phase-3-document-scope.md#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) and its exit and kill variants, from `c35b826`.
 Frame A fails while Frame B's pending navigation runs in Frame A's event loop. Frame B's current document runs in the parent's healthy event loop, and an earlier document of Frame B is in history.
@@ -92,7 +99,8 @@ The earlier split puts the existing frame cases in two engine processes with ind
 The engine patch hash is `9f829d18…`.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
-The [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json) records the most recent native runs, with three repeats in each mode and no negative control.
+The [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) records the most recent native runs, with three repeats in each mode and no negative control.
+The [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json) records the runs before them, with no negative control.
 The [failed-loop sibling evidence](../experiments/phase3/document-sibling-failed-loop-evidence-2026-11-30.json) records the runs before them, with no negative control.
 The [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json) records the four negative controls and the runs before them.
 The [parser-active open evidence](../experiments/phase3/document-parser-active-open-evidence-2026-11-29.json) records the runs before them, with no negative control.
@@ -114,7 +122,7 @@ The owner required three behaviors. The experimental engine patch implements the
 | Required behavior | Status |
 |---|---|
 | Contain a nested frame's failure to that frame, preserving a healthy top-level document and unrelated views | Implemented. The parent keeps its document, scope, and pending callbacks, and receives one frame failure notice. Only the frame shows Servo's error page. Several frames that fail together, and a frame inside a failed frame, also receive one notice that names only the outermost failed frames. Each failed frame carries a path from its containing document, which can be an inactive history entry, and the notice grants no scope. See [frame failure containment](phase-3-document-scope.md#frame-failure-containment), [frame failure notice](phase-3-document-scope.md#frame-failure-notice), and [frame group failure](phase-3-document-scope.md#frame-group-failure). |
-| Prevent crash recovery from rendering a `javascript:` URL document's result again | Implemented. The crash document is Servo's error page, reload fetches the document's URL, and recovery removes an inactive `javascript:` URL history entry. See [JavaScript URL crash page](phase-3-document-scope.md#javascript-url-crash-page) and [JavaScript URL history entry](phase-3-document-scope.md#javascript-url-history-entry). |
+| Prevent crash recovery from rendering a `javascript:` URL document's result again | Implemented. The crash document is Servo's error page, reload fetches the document's URL, and recovery removes an inactive `javascript:` URL history entry. A `javascript:` URL document in a cross-site frame gets a contained error page that does not render the result again. See [JavaScript URL crash page](phase-3-document-scope.md#javascript-url-crash-page), [JavaScript URL document in a frame](phase-3-document-scope.md#javascript-url-document-in-a-frame), and [JavaScript URL history entry](phase-3-document-scope.md#javascript-url-history-entry). |
 | Preserve the correct original document sandboxing state during recovery and reload | Implemented. The crash page's load data carries the original sandboxing flags, and reload restores them even after history rebuilds the crash page. This includes flags that a popup inherited from a sandboxed frame, and back to a top-level page that recovery closed. See [crash error page audit](phase-3-document-scope.md#crash-error-page-audit) and [inherited sandboxing audit](phase-3-document-scope.md#inherited-sandboxing-audit). |
 
 The other documented P3.1 prerequisites stay explicitly open; see [Open requirements](#open-requirements).
@@ -122,6 +130,7 @@ The fixture covers a failed frame whose healthy pending navigation shares the to
 The three-step frame path now also has script-thread unwind, content-process exit, and host SIGKILL. All three passed natively.
 A healthy sibling whose pending navigation runs in the failed frame's event loop has script-thread unwind, content-process exit, and host SIGKILL cases. All three passed natively.
 A healthy sibling whose pending navigation runs in a third event loop has the same three cases. All three passed natively.
+A `javascript:` URL document in a cross-site frame has the same three cases. All three passed natively.
 A popup that inherited a sandboxed frame's flags keeps them through reload from its crash page and back to a page that recovery closed. Script-thread unwind, content-process exit, and host SIGKILL passed natively. See [Next steps](#next-steps).
 No new milestone is authorized.
 
@@ -175,8 +184,9 @@ python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 
 Expected results at this checkpoint:
 
-- Single-process mode runs 85 scope cases. It runs 60 in `documents`, 10 in `frames`, and 15 in `frame-paths`.
-- Multiprocess mode adds 61 cases in `processes` for a total of 146.
+- Single-process mode runs 86 scope cases. It runs 60 in `documents`, 11 in `frames`, and 15 in `frame-paths`.
+- Multiprocess mode adds 63 cases in `processes` for a total of 149.
+- Both modes expect `frame-javascript-url-failure` in `frames`. Multiprocess mode expects `frame-javascript-url-process-exit` and `frame-javascript-url-process-kill` in `processes`.
 - Both modes expect `frame-sibling-third-loop-failure` in `frame-paths`. Multiprocess mode expects `frame-sibling-third-loop-process-exit` and `frame-sibling-third-loop-process-kill` in `processes`.
 - Both modes expect `frame-sibling-failed-loop-failure` in `frame-paths`. Multiprocess mode expects `frame-sibling-failed-loop-process-exit` and `frame-sibling-failed-loop-process-kill` in `processes`.
 - Every frame notice case checks the exact path. Active roots have cases with one, two, and three steps. Each depth has script-thread unwind, content-process exit, and host SIGKILL cases. Inactive back and forward roots have a one-step case with `active: false`. The inactive root grants no scope.
@@ -185,6 +195,18 @@ Expected results at this checkpoint:
 - Both modes also expect `cross-origin-history`, `srcdoc-replacement`, `parser-open-guard`, and `parser-active-open-reset` in `documents`.
 - Each part runs in its own engine process, prints exactly its own markers, and reports its own case count. Each repeat covers every case of its mode once.
 - Both backend loss cases pass in their own engine processes in each mode. Both existing Servo controls pass.
+
+The frame `javascript:` URL checkpoint passed the Rust formatting check, the Python syntax check, and all 12 runner tests with a fake binary.
+A fresh preparation applied the unchanged patch. The isolated candidate passed offline, locked `cargo build`, `cargo check`, and `cargo clippy --no-deps -- -D warnings` with the `document-scope-multiprocess` feature.
+The E4 crate had no Clippy warning. Servo dependencies printed their existing compiler warnings. The binary was built after the final source edit, and the runs recorded the final fixture hash.
+The native runs passed on the host. Single-process mode ran 86 cases in each of three repeats, in 1:40 of wall time. Multiprocess mode ran 149 cases in each of three repeats, in 8:19.
+Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0.
+Part times in seconds for the three repeats: single-process `documents` 8.1 to 10.9, `frames` 8.9 to 9.0, `frame-paths` 12.9 to 13.0. The single-process fixture deadline is 30 seconds.
+The first single-process `documents` repeat was slow again (10.9 seconds against 8.1). The runner tests ran before the native runs. The cause is not established.
+Multiprocess `documents` 45.0 to 45.2, `frames` 27.8 to 28.1, `frame-paths` 44.4 to 44.6, `processes` 46.2 to 46.5. Each is against an 80-second fixture deadline.
+The new shared case added about 0.5 seconds to the single-process `frames` part and about 3 seconds to the multiprocess one. The two new process cases added about 1.5 seconds to `processes`.
+The Markdown link check and `git diff --check` passed. The link check is a local script, not a repository file.
+No negative control was recorded. The portable tests and portable Clippy were not run.
 
 The third-loop sibling checkpoint passed the Rust formatting check, the Python syntax check, and all 12 runner tests with a fake binary.
 A fresh preparation applied the unchanged patch. The isolated candidate passed offline, locked `cargo build`, `cargo check`, and `cargo clippy --no-deps -- -D warnings` with the `document-scope-multiprocess` feature.
@@ -333,7 +355,11 @@ They also accept the current drop of frame history after whole-view crash recove
 - The group fixtures do not read the error page's sandboxing flags.
   The content-process id probe (`frame_content_process_id_for_document_scope_probe`) reports only the newest child frame's process, so the nested inner frame's process is never read.
   Its membership in the failed event loop rests on the event loop identifier that the child frames probe reports before the failure, which equals the outer frame's.
-- A `javascript:` URL document in a frame or at `about:blank`, a `javascript:` URL entry in a frame's history, an entry that no diff enters, and an evicted entry have no fixture.
+- The `frame-javascript-url-failure` cases have the child navigate itself to the `javascript:` URL, because the host has no evaluation path into a frame.
+  No probe reads the frame error page's origin, sandboxing flags, scripts, URL, or load data. The parent reads `SecurityError` for the child's site and for an opaque origin alike.
+  The evidence that the result did not render or run again is the crash details, the new event loop, no new request for the result's image, and no new result message.
+  A frame's error page cannot be reloaded alone, so the case reloads the view. The cases have no negative control. See the [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json).
+- A `javascript:` URL document at `about:blank`, a `javascript:` URL entry in a frame's history, an entry that no diff enters, and an evicted entry have no fixture.
 - The `parser-active-open-reset` case opens the document from a host evaluation. The `parser-timer-open-reset` case opens it from a page timer.
   In both cases, the loopback listener holds the body tail until after the reset.
   The write that follows the open is ignored, and a second open returns early, because Servo never clears the aborted-parser flag. These are observed upstream values.
@@ -364,6 +390,7 @@ Each evidence file records runs, source and binary hashes, negative controls, an
 
 | Evidence | Checkpoint |
 |---|---|
+| [Frame `javascript:` URL, 2026-11-30](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) | Native runs of a failed cross-site frame whose current document is a `javascript:` URL result, with script-thread unwind, exit, and kill. The patch is unchanged. They cover 86 and 149 cases, with no negative control. |
 | [Third-loop sibling, 2026-11-30](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json) | Native runs of a failed frame whose sibling's pending navigation runs in a third event loop, with script-thread unwind, exit, and kill. The patch is unchanged. They cover 85 and 146 cases, with no negative control. |
 | [Failed-loop sibling, 2026-11-30](../experiments/phase3/document-sibling-failed-loop-evidence-2026-11-30.json) | Native runs of a failed frame whose sibling's pending navigation runs in the failed event loop, with script-thread unwind, exit, and kill. The patch is unchanged. They cover 84 and 143 cases, with no negative control. They are the first native runs of the page timer, loading child, and parser-blocking open cases. |
 | [Case controls, 2026-11-29](../experiments/phase3/document-case-controls-evidence-2026-11-29.json) | Negative controls for the parser-time open, parser-active open, `srcdoc` replacement, and cross-origin history cases, and native runs of the unchanged fixture and patch. They cover 80 and 137 cases. |
@@ -418,7 +445,7 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
      They check the owner's child-frame recovery rule: two error pages, one notice with Frame A's current pipeline and Frame B's pending pipeline, and Back to Frame B's earlier entry.
      The `frame-sibling-third-loop-failure` case holds Frame B's pending navigation in a third event loop. It has exit and kill variants. All three passed natively, and the patch needed no change.
      They check the containment rule: one notice that names only Frame A, and Frame B's navigation completes in the third event loop after release.
-     The `processes` part now takes 44.7 to 45.1 seconds against its 80-second deadline. `frame-paths` takes 44.2 to 45.8 seconds in multiprocess mode.
+     The `processes` part now takes 46.2 to 46.5 seconds against its 80-second deadline. `frame-paths` takes 44.4 to 44.6 seconds in multiprocess mode.
      No probe reads the URL of Frame B's error page in the failed-loop case. A Frame B whose current document runs in a third event loop remains unchecked.
      Record a negative control for the parent-loop, sibling, failed-loop sibling, and third-loop sibling cases if the owner wants one. A control for either healthy sibling case needs an engine change that closes the sibling's pending pipeline.
    - Review the open decisions in the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) with the owner.
@@ -431,7 +458,10 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
      A child frame's navigation of the top-level document remains unchecked.
    - Failed views at `about:blank` rely on the product's native error state. Their blank crash documents have the origin `null` and run inserted scripts.
      The product must not treat them as usable pages.
-   - A `javascript:` URL document in a frame or at `about:blank` has no crash fixture.
+   - A `javascript:` URL document in a cross-site frame now has script-thread unwind, exit, and kill cases. All three passed natively, and the patch needed no change.
+     They check that the frame's error page does not render the result again or run its script, and that reload of the view loads the frame's original source.
+     No probe reads the frame error page's origin, sandboxing flags, or load data. A negative control would need two engine changes.
+   - A `javascript:` URL document at `about:blank` has no crash fixture.
    - Recovery removes an inactive `javascript:` URL entry from a frame's history too. No fixture covers that path, a first entry that no diff enters, or an evicted entry.
    - Reload from a crash page dropped sandboxing that a popup inherited from a sandboxed frame. Back to a top-level page that recovery closed dropped it too.
      The patch now stores the target snapshot sandboxing flags with each load and restores them in both paths. Script-thread unwind, exit, and kill cases passed natively. Each of two negative controls fails at its own check.
