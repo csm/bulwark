@@ -4473,6 +4473,550 @@ fn frame_path_failure(
     ))
 }
 
+// A sibling frame whose pending navigation runs in the failed frame's event loop. The failed
+// frame comes first and the sibling last, because the probes read the newest frame and its
+// newest pending pipeline. The sibling starts at the parent's own site and navigates within it
+// once, so an earlier document of the sibling is in history. Its next navigation goes to the
+// failed frame's site, and the host withholds that response.
+const FAILED_LOOP_PARENT: &str = "/frame-sibling-failed-loop-parent";
+const FAILED_LOOP_CHILD: &str = "/frame-sibling-failed-loop-child";
+const FAILED_LOOP_FIRST: &str = "/frame-sibling-failed-loop-first";
+const FAILED_LOOP_SECOND: &str = "/frame-sibling-failed-loop-second";
+const FAILED_LOOP_PENDING: &str = "/held-sibling-failed-loop-navigation";
+// The parent's view of both frames: the failed frame's last reported path, the sibling frame's
+// load events, the error that a cross-origin read of the failed frame raises, and the sibling's
+// path or that error.
+const FAILED_LOOP_VIEW: &str = "String(window.frameState) + '|' + String(window.siblingLoads) + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + (() => { try { return frames[1].location.pathname; } catch (error) { return error.name; } })()";
+
+// Fail a loaded cross-site frame while its sibling's navigation waits in the same, failed event
+// loop. The sibling's current document runs in the parent's healthy event loop. Per the owner's
+// child-frame recovery rule, each frame gets an error page that replaces its current history
+// entry, and the parent receives one notice with one path for each frame.
+fn frame_sibling_failed_loop_failure(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    multiprocess: bool,
+    survivor: (&WebView, DocumentIdentity),
+    failure: ParseFailure,
+) -> Result<String> {
+    ensure!(!failure.is_send(), "Only frame paths cover a failed send");
+    let reason = failure.reason();
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        FAILED_LOOP_PARENT.into(),
+        format!(
+            "{FRAME_LISTENER}<iframe src='{FRAME_ORIGIN}{FAILED_LOOP_CHILD}'></iframe><iframe onload='window.siblingLoads = (window.siblingLoads || 0) + 1' src='{ORIGIN}{FAILED_LOOP_FIRST}'></iframe>"
+        ),
+    ));
+    let view = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse(&format!("{ORIGIN}{FAILED_LOOP_PARENT}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &view, deadline, FAILED_LOOP_PARENT)?;
+    let parent = identity(servo, &view, deadline)?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, parent).contains(&"load-complete")
+    })?;
+    let view_at = |loads: usize, sibling: &str| {
+        format!("{FAILED_LOOP_CHILD}|{loads}|SecurityError|{sibling}")
+    };
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        FAILED_LOOP_VIEW,
+        &view_at(1, FAILED_LOOP_FIRST),
+    )?;
+    // The sibling is the newest frame. Its first document stays in history after it navigates.
+    let (sibling_context, _) = frame_ids(&view)?;
+    let first = child_frames(&view)
+        .into_iter()
+        .find(|frame| frame.context == sibling_context)
+        .ok_or_else(|| anyhow::anyhow!("The sibling frame is missing"))?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &format!(
+                "document.querySelectorAll('iframe')[1].src = '{ORIGIN}{FAILED_LOOP_SECOND}'; 'navigating'"
+            ),
+        )?,
+        parent,
+        "navigating",
+    )?;
+    // The second document's load event has fired, so the next navigation is not a replacement.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        FAILED_LOOP_VIEW,
+        &view_at(2, FAILED_LOOP_SECOND),
+    )?;
+    text(
+        scoped(servo, &view, deadline, parent, "String(history.length)")?,
+        parent,
+        "2",
+    )?;
+    let second = child_frames(&view)
+        .into_iter()
+        .find(|frame| frame.context == sibling_context)
+        .ok_or_else(|| anyhow::anyhow!("The sibling frame is missing"))?;
+    ensure!(
+        second.pipeline != first.pipeline
+            && second.live
+            && second.crash.is_none()
+            && !second.pending
+            && second.event_loop == first.event_loop,
+        "The sibling's second document did not replace its first: first={first:?}, second={second:?}"
+    );
+    // The sibling's next navigation goes to the failed frame's site, so its pending pipeline
+    // joins that frame's event loop. The host withholds the response.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &format!(
+                "document.querySelectorAll('iframe')[1].src = '{FRAME_ORIGIN}{FAILED_LOOP_PENDING}'; 'navigating'"
+            ),
+        )?,
+        parent,
+        "navigating",
+    )?;
+    drive_until(servo, deadline, || {
+        held_count(&delegate, FAILED_LOOP_PENDING) == 1
+    })?;
+    let before_view = view_at(2, FAILED_LOOP_SECOND);
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        FAILED_LOOP_VIEW,
+        &before_view,
+    )?;
+    ensure!(
+        delegate.active.get() == Some(parent)
+            && readiness(&delegate, parent) == ["dom-ready", "load-complete"],
+        "Unexpected parent lifecycle before the frame failure: {:?}",
+        readiness(&delegate, parent)
+    );
+    ensure!(
+        view.crash_pending_script_thread_for_document_scope_probe()
+            .is_none(),
+        "The frame navigation created a pending top-level pipeline"
+    );
+    // The constellation's records before the failure. The failed frame is live in an event loop
+    // of its own. The sibling keeps its second document, in another event loop, and has a
+    // pending pipeline.
+    let pending = match frame_ids(&view)? {
+        (context, Some(pending)) if context == sibling_context => pending,
+        ids => anyhow::bail!("The sibling had no pending pipeline: {ids:?}"),
+    };
+    let before = child_frames(&view);
+    let failed = before
+        .iter()
+        .find(|frame| frame.context != sibling_context)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("The failed frame is missing: {before:?}"))?;
+    let failed_loop = failed.event_loop.clone();
+    ensure!(
+        before.len() == 2
+            && failed.live
+            && failed.crash.is_none()
+            && !failed.pending
+            && failed_loop.is_some()
+            && failed_loop != second.event_loop
+            && before.contains(&ChildFrame {
+                pending: true,
+                ..second.clone()
+            }),
+        "Unexpected child frames before the failure: {before:?}"
+    );
+    // The notice names the failed frame by its current pipeline and the sibling by its pending
+    // pipeline. Both paths start at the active top-level document.
+    let expected = [
+        frame_at(parent, true, &[(failed.context, failed.pipeline)]),
+        frame_at(parent, true, &[(sibling_context, pending)]),
+    ];
+    // This popup's `about:blank` document shares the parent's event loop.
+    let (parent_loop, parent_loop_delegate, parent_loop_document) =
+        open_popup(servo, &view, &delegate, context.clone(), deadline, parent)?;
+    // The process probes read the newest frame, which is the sibling: its current document runs
+    // in the parent's process, and its pending pipeline runs in the failed frame's process.
+    let processes = if multiprocess {
+        let host = std::process::id();
+        let parent_process = view.content_process_id_for_document_scope_probe();
+        let sibling_process = view.frame_content_process_id_for_document_scope_probe();
+        let failed_process = view.pending_frame_content_process_id_for_document_scope_probe();
+        ensure!(
+            parent_process != host
+                && parent_loop.content_process_id_for_document_scope_probe() == parent_process
+                && sibling_process == parent_process
+                && failed_process != host
+                && failed_process != parent_process
+                && survivor.0.content_process_id_for_document_scope_probe() != failed_process,
+            "The sibling's pending navigation did not run in a process apart from the parent's"
+        );
+        Some((parent_process, failed_process))
+    } else {
+        None
+    };
+    let ticket = delegate.ticket(parent)?;
+    let reply = scoped(servo, &view, deadline, parent, "'before-frame-failure'")?;
+    ensure!(reply.is_ok(), "Frame path control failed");
+    let parent_loop_ticket = parent_loop_delegate.ticket(parent_loop_document)?;
+    let parent_loop_reply = scoped(
+        servo,
+        &parent_loop,
+        deadline,
+        parent_loop_document,
+        "'parent-loop-retained'",
+    )?;
+    ensure!(
+        parent_loop_reply.is_ok(),
+        "Parent-loop popup control failed"
+    );
+    // The failed frame's pipeline closed, and the sibling has lost only its pending pipeline.
+    let sibling_held = ChildFrame {
+        pending: false,
+        ..second.clone()
+    };
+    let gone = |frames: &[ChildFrame]| {
+        frames.len() == 2
+            && frames.contains(&sibling_held)
+            && frames.iter().any(|frame| {
+                frame.context == failed.context && frame.pipeline == failed.pipeline && !frame.live
+            })
+    };
+    let mut separate = None;
+    // Hold the parent's script thread, so its callbacks cannot complete, and neither frame can
+    // navigate, until the constellation has handled the failure. The probes reach the failed
+    // event loop through the sibling's pending pipeline.
+    let (audit, handled, held) = view.with_paused_script_for_document_scope_probe(|| {
+        let audit = CleanupAudit::queue(&view, Some(parent), &delegate, true);
+        match failure {
+            ParseFailure::ScriptThread => {
+                separate = view.crash_pending_frame_script_thread_for_document_scope_probe();
+            }
+            ParseFailure::ProcessExit => {
+                view.with_terminating_pending_frame_content_process_for_document_scope_probe(|| ())
+            }
+            ParseFailure::ProcessKill => {
+                view.with_killed_pending_frame_content_process_for_document_scope_probe(|| ())
+            }
+            ParseFailure::Send | ParseFailure::DeadThreadSend | ParseFailure::DeadProcessSend => {
+                unreachable!("This layout does not cover a failed send")
+            }
+        }
+        let barrier = deadline.min(Instant::now() + Duration::from_secs(4));
+        // A revocation of the parent also ends this wait, so the check below reports it.
+        let handled = drive_until(servo, barrier, || {
+            gone(&child_frames(&view)) || audit.calls.get() > 0 || delegate.crashed.get()
+        })
+        .and_then(|()| settle(servo, barrier, 200));
+        let held = (
+            audit.calls.get(),
+            delegate.active.get(),
+            delegate.crash_reasons.borrow().clone(),
+            child_frames(&view),
+            delegate.frame_failures.borrow().clone(),
+        );
+        (audit, handled, held)
+    });
+    ensure!(
+        failure == ParseFailure::ProcessExit
+            || failure == ParseFailure::ProcessKill
+            || separate == Some(true),
+        "Probe did not reach a pending pipeline in a separate event loop: {separate:?}"
+    );
+    handled.map_err(|error| {
+        anyhow::anyhow!(
+            "The frames' {} was not handled within the barrier: {error}; frames={:?}",
+            failure.how(),
+            child_frames(&view),
+        )
+    })?;
+    let (calls, active, crashes, frames_held, notices) = held;
+    ensure!(
+        (calls, active, crashes.as_slice()) == (0, Some(parent), &[][..]),
+        "The frames' {} revoked the healthy parent: calls={calls}, active={active:?}, crashes={crashes:?}",
+        failure.how()
+    );
+    // One engine notice names both frames. It precedes their crash navigations, which wait for
+    // the parent.
+    group_notice(&notices, parent, &expected, failure)?;
+    ensure!(
+        gone(&frames_held),
+        "The failure did not close exactly the failed frame and the sibling's pending pipeline: {frames_held:?}"
+    );
+    // The parent's held callbacks then complete in the same document.
+    drive_until(servo, deadline, || audit.calls.get() == 8)?;
+    audit.check_completed(parent)?;
+    ensure!(
+        parent_loop_delegate.active.get() == Some(parent_loop_document)
+            && parent_loop_delegate.generation.get() == parent_loop_ticket.generation
+            && !parent_loop_delegate.crashed.get(),
+        "The failure revoked a document in the parent's event loop"
+    );
+    ensure!(
+        parent_loop_delegate.deliver(parent_loop_ticket, parent_loop_reply),
+        "The parent loop's retained reply lost its scope"
+    );
+    // Each frame shows an error page in a new pipeline. The sibling's error page replaces its
+    // healthy second document.
+    let mut crashed = Vec::new();
+    drive_until(servo, deadline, || {
+        let frames = child_frames(&view);
+        crashed = [
+            (failed.context, failed.pipeline),
+            (sibling_context, second.pipeline),
+        ]
+        .iter()
+        .filter_map(|&(context, old)| {
+            frames
+                .iter()
+                .find(|frame| {
+                    frame.context == context
+                        && frame.pipeline != old
+                        && frame.live
+                        && !frame.pending
+                        && frame.crash.is_some()
+                })
+                .cloned()
+        })
+        .collect();
+        frames.len() == 2 && crashed.len() == 2
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "The frames did not activate crash pages: {error}; frames={:?}",
+            child_frames(&view)
+        )
+    })?;
+    let (failed_crash, sibling_crash) = (crashed[0].clone(), crashed[1].clone());
+    ensure!(
+        crashed.iter().all(|frame| {
+            frame
+                .crash
+                .as_deref()
+                .is_some_and(|crash| crash.starts_with(reason))
+                && frame.event_loop.is_some()
+                && frame.event_loop != failed_loop
+                && frame.event_loop != second.event_loop
+                && ![failed.pipeline, second.pipeline, first.pipeline, pending]
+                    .contains(&frame.pipeline)
+        }) && failed_crash.pipeline != sibling_crash.pipeline,
+        "The frames did not get separate crash pages: {crashed:?}"
+    );
+    // Both frames read as cross-origin error pages. The sibling's frame element fired its third
+    // load event, and its crash page replaced its current history entry.
+    let after_view = view_at(3, "SecurityError");
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        FAILED_LOOP_VIEW,
+        &after_view,
+    )?;
+    text(
+        scoped(servo, &view, deadline, parent, "String(history.length)")?,
+        parent,
+        "2",
+    )?;
+    ensure!(
+        readiness(&delegate, parent) == ["dom-ready", "load-complete"]
+            && delegate.active.get() == Some(parent)
+            && delegate.generation.get() == ticket.generation
+            && !delegate.crashed.get()
+            && view.pending_evaluations_for_document_scope_probe() == 0,
+        "The parent did not keep its document: readiness={:?}, active={:?}, crashes={:?}",
+        readiness(&delegate, parent),
+        delegate.active.get(),
+        delegate.crash_reasons.borrow()
+    );
+    ensure!(
+        delegate.deliver(ticket, reply),
+        "The parent's retained reply lost its scope"
+    );
+    if let Some((parent_process, failed_process)) = processes {
+        let crash_process = view.frame_content_process_id_for_document_scope_probe();
+        ensure!(
+            crash_process != parent_process
+                && crash_process != failed_process
+                && crash_process != std::process::id(),
+            "The sibling's crash page did not run in a new content process"
+        );
+    }
+    // The withheld response for the sibling's closed pending pipeline must reach no document.
+    let errors_before_release = engine_errors.0.borrow().len();
+    release_held_document(&delegate, FAILED_LOOP_PENDING)?;
+    settle(servo, deadline, 300)?;
+    let after = child_frames(&view);
+    ensure!(
+        identity(servo, &view, deadline)? == parent
+            && same_frames(&after, &[failed_crash.clone(), sibling_crash.clone()])
+            && readiness(&delegate, parent) == ["dom-ready", "load-complete"]
+            && delegate.crash_reasons.borrow().is_empty()
+            && !parent_loop_delegate.crashed.get(),
+        "The late navigation response changed the parent or a crash page: frames={after:?}"
+    );
+    text(
+        scoped(servo, &view, deadline, parent, FAILED_LOOP_VIEW)?,
+        parent,
+        &after_view,
+    )?;
+    let late_errors = engine_errors.0.borrow()[errors_before_release..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "The late navigation response raised engine errors: {late_errors:?}"
+    );
+    // Only the parent receives a frame notice, and only once.
+    group_notice(
+        &delegate.frame_failures.borrow(),
+        parent,
+        &expected,
+        failure,
+    )?;
+    no_frame_notice("parent-loop popup", &parent_loop_delegate)?;
+    // Back reaches the sibling's first document, which stayed live in the parent's event loop.
+    // The failed frame keeps its crash page. The parent keeps its document and scope.
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    let back_view = view_at(3, FAILED_LOOP_FIRST);
+    wait_text(servo, &view, deadline, parent, FAILED_LOOP_VIEW, &back_view)?;
+    let back = child_frames(&view);
+    ensure!(
+        same_frames(&back, &[failed_crash.clone(), first.clone()]),
+        "Back did not reach the sibling's first document beside the crash page: first={first:?}, frames={back:?}"
+    );
+    if let Some((parent_process, _)) = processes {
+        ensure!(
+            view.frame_content_process_id_for_document_scope_probe() == parent_process,
+            "The sibling's first document left the parent's process"
+        );
+    }
+    // Forward restores the sibling's crash page.
+    let traversal = view.go_forward(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        FAILED_LOOP_VIEW,
+        &after_view,
+    )?;
+    let forward = child_frames(&view);
+    ensure!(
+        same_frames(&forward, &[failed_crash.clone(), sibling_crash.clone()]),
+        "Forward did not restore the sibling's crash page: frames={forward:?}"
+    );
+    ensure!(
+        identity(servo, &view, deadline)? == parent
+            && delegate.active.get() == Some(parent)
+            && delegate.generation.get() == ticket.generation
+            && !delegate.crashed.get()
+            && readiness(&delegate, parent) == ["dom-ready", "load-complete"],
+        "Frame traversal changed the parent's scope"
+    );
+    group_notice(
+        &delegate.frame_failures.borrow(),
+        parent,
+        &expected,
+        failure,
+    )?;
+    // Reload replaces the parent, and both frames load their first documents again.
+    view.reload();
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != parent)
+    })?;
+    wait_marker(servo, &view, deadline, FAILED_LOOP_PARENT)?;
+    let reloaded = identity(servo, &view, deadline)?;
+    ensure!(reloaded != parent, "Reload kept the parent scope");
+    stale(scoped(servo, &view, deadline, parent, "'obsolete'")?)?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        reloaded,
+        FAILED_LOOP_VIEW,
+        &view_at(1, FAILED_LOOP_FIRST),
+    )?;
+    drive_until(servo, deadline, || {
+        let frames = child_frames(&view);
+        frames.len() == 2
+            && frames
+                .iter()
+                .all(|frame| frame.live && frame.crash.is_none() && !frame.pending)
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Reload kept a crash page or a pending navigation: {error}; frames={:?}",
+            child_frames(&view)
+        )
+    })?;
+    load(
+        servo,
+        &view,
+        deadline,
+        "/after-frame-sibling-failed-loop-failure",
+    )?;
+    ensure!(
+        delegate.held.borrow().is_empty(),
+        "Unexpected withheld request"
+    );
+    text(
+        scoped(
+            servo,
+            &parent_loop,
+            deadline,
+            parent_loop_document,
+            "'parent-loop-survivor'",
+        )?,
+        parent_loop_document,
+        "parent-loop-survivor",
+    )?;
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'frame-path-survivor'",
+        )?,
+        survivor_document,
+        "frame-path-survivor",
+    )?;
+    ensure!(
+        audit.calls.get() == 8,
+        "Frame path recovery repeated callbacks"
+    );
+    Ok(format!(
+        "{}, loaded frame failed while its sibling's navigation waited in the same event loop, parent kept its document, scope, and retained reply, one frame notice ({reason:?}) with the failed frame's current pipeline and the sibling's pending pipeline, 8 held parent callbacks completed, parent-loop popup kept scope, {}both frames got separate crash pages, the sibling's crash page replaced its current history entry, late response ignored, back reached the sibling's first document and forward restored its crash page, reload and new URL recover, survivor usable",
+        failure.how(),
+        if processes.is_some() {
+            "the sibling's pending pipeline ran in a process apart from the parent's, "
+        } else {
+            ""
+        }
+    ))
+}
+
 // Frame groups: one failure that ends several frames of a surviving view. A view's frames
 // share an event loop when they come from one site. The parent runs in another event loop.
 const GROUP_HEALTHY: &str = "/child";
@@ -10456,6 +11000,17 @@ fn frame_path_cases(
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-sibling-pending-failure: PASS ({detail})");
+    // A sibling frame's pending navigation runs in the failed frame's event loop.
+    let detail = frame_sibling_failed_loop_failure(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 frame-sibling-failed-loop-failure: PASS ({detail})");
     Ok(())
 }
 
@@ -11079,6 +11634,16 @@ fn process_cases(
             )?;
             println!("S1 {name}-process-{kind}: PASS ({detail})");
         }
+        let detail = frame_sibling_failed_loop_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            mode,
+        )?;
+        println!("S1 frame-sibling-failed-loop-process-{kind}: PASS ({detail})");
         let detail = frame_traversal_failure(
             servo,
             context.clone(),
@@ -11129,8 +11694,8 @@ fn process_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 60;
 const FRAME_CASES: usize = 10;
-const FRAME_PATH_CASES: usize = 13;
-const PROCESS_CASES: usize = 57;
+const FRAME_PATH_CASES: usize = 14;
+const PROCESS_CASES: usize = 59;
 
 enum ScopePart {
     Frames,
