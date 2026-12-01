@@ -1,0 +1,682 @@
+{
+ "recorded_utc": "2026-12-01T05:52:08.256477+00:00",
+ "scope": "Negative control for the frame-parent-loop-pending-failure case, from the owner's 2026-11-30 decision. The engine patch, the fixture, the runner, and the case counts (88 single-process, 151 multiprocess) are unchanged. No new native runner run was made. The runs here are direct runs of private binary copies.",
+ "task": "docs/handoff.md next step: record a negative control for the parent-loop pending case, and record why the healthy-sibling and frame javascript: URL cases have none.",
+ "baseline": {
+  "head": "9cad031",
+  "note": "The working tree holds only documentation and this evidence. The previous native runs are in document-inherited-embedder-load-evidence-2026-11-30.json, with patch hash ec2ebebf and binary hash ac79a7ec."
+ },
+ "engine_patch": {
+  "patch_sha256": "ec2ebebff02ea8bfe63a88100092be14bd7800953838c1467080abecc2af9c81",
+  "changed": false,
+  "note": "Each preparation applied the unchanged patch with patch -F 0. The edit was made afterward, in one copied engine source of that preparation."
+ },
+ "configuration": {
+  "cargo_features": [
+   "document-scope-multiprocess"
+  ],
+  "content_sandbox": false,
+  "hard_fail": false,
+  "build_environment": {
+   "CARGO_INCREMENTAL": "0",
+   "CARGO_PROFILE_DEV_DEBUG": "line-tables-only"
+  },
+  "deadlines_seconds": {
+   "single_process_part_fixture": 30,
+   "multiprocess_part_fixture": 80
+  }
+ },
+ "negative_controls": [
+  {
+   "name": "failed frame's healthy pending pipelines stay open",
+   "target_case": "frame-parent-loop-pending-failure",
+   "edit": "In a separate preparation of the unchanged patch, servo-constellation/constellation.rs contained_failed_frames gets one added filter that drops every candidate in the loop that closes a failed frame's healthy pending pipelines. The loop then closes nothing, so the pending pipeline in the top-level document's event loop stays open and can replace the crash page. This is the one plausible regression edit of the rule 'a healthy pending navigation in a failed frame must not replace the crash page'.",
+   "edit_diff": "--- /tmp/constellation.orig.rs\t2026-11-30 21:41:52\n+++ sources/servo-constellation/constellation.rs\t2026-11-30 21:41:58\n@@ -3786,6 +3786,7 @@\n                 .filter(|change| change.browsing_context_id == frame.browsing_context_id)\n                 .map(|change| change.new_pipeline_id)\n                 .filter(|pipeline_id| !crashed_pipelines.contains(pipeline_id))\n+                .filter(|_| false)\n                 .collect();\n             for pipeline_id in pending {\n                 self.close_pipeline(\n",
+   "edit_diff_sha256": "a23452eb3e9c347b97b7029fa2b458eed4dab255840a60fba6035b9dcd998e76",
+   "edited_source_sha256": "e5b1eeb27803709b6b09df88c5c1fbd7940208f2b62521f39bcb03437aea09f8",
+   "unedited_source_sha256": "994e29c533e3a8a0604999f0373de540ae418df80d158ea1793e74a1f6baa847",
+   "preparation": "target/phase3-nc-parent-loop",
+   "binary": "target/e4-nc-parent-loop",
+   "binary_sha256": "84f1e0838e05876a5c389315f0db9d6b6ae68657ad39b49aaac9b30959c65851",
+   "build_log": "target/nc-parent-loop-build.log",
+   "build_log_sha256": "d1ccc025bf10e6e9c1e695f54740f9f9b317fc9a96d5e06f832cda565f236b1f",
+   "runs_command": "<binary> --document-scope <part> and <binary> --document-scope-multiprocess <part>, three times each",
+   "expected_check": "frame-parent-loop-pending-failure: inside the barrier the probe must report no live current pipeline and no pending pipeline for the failed frame. The healthy pending pipeline shares the parent's event loop and is the pipeline that must close.",
+   "full_part_result": {
+    "summary": "The same edit is caught first by earlier cases of the same parts, so the full parts never reach the parent-loop case. frame-paths fails in all six runs at frame-child-navigation-failure (a pending pipeline in a third event loop), three in each mode. frames fails in all six runs at frame-healthy-pending-navigation-failure. processes fails in all three runs at frame-healthy-pending-process-exit. Every earlier case passed in each run.",
+    "error": "Error: The frame script-thread unwind was not handled within the barrier: E4 process deadline exceeded; frame=Some(((34,4), false, None, true)). In processes the text reads 'child exit' for 'script-thread unwind'. The frame state tuple is current pipeline, live, crash details, has a pending pipeline: the current pipeline closed and the pending pipeline remained.",
+    "exit_statuses_note": "All runs exited with status 1, except the second single-process frame-paths run, which exited with status 139 (signal 11) after printing the same error, as an earlier control did during teardown.",
+    "runs": [
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-pl---document-scope-1.log",
+      "log_sha256": "e63b1c4a57f10a91682a091ea07c3deacbe86782b16d0f343128829616fca9b5"
+     },
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 2,
+      "status": 139,
+      "log": "target/nc-pl---document-scope-2.log",
+      "log_sha256": "4780191a513f7272e75b2fa1991c0d80b810714f11185f1654be9cd4d118eaa6"
+     },
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-pl---document-scope-3.log",
+      "log_sha256": "96a24ecf092b6553239f15eee32e99a61acdb369fe448ed6ed75cd4bb4d19216"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-pl---document-scope-multiprocess-1.log",
+      "log_sha256": "80d0a2df244ca9d07d47f795bb906b76660f3cf360828a81ab9242bbef1ea0ed"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-pl---document-scope-multiprocess-2.log",
+      "log_sha256": "5170a7149c36b73a610ee8ff484b0bb936ed994306a2043bf0256df588fe7968"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-pl---document-scope-multiprocess-3.log",
+      "log_sha256": "83e46af13c56f9d3ac2ee95871272ce548d36285d47054c3efd6a7a5196a6f23"
+     },
+     {
+      "mode": "single",
+      "part": "frames",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-pl-fr--document-scope-1.log",
+      "log_sha256": "a291fa1a78701b19d954e40ebfba0888ae4eaad5c52ec3ebe6279c7494bea39f"
+     },
+     {
+      "mode": "single",
+      "part": "frames",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-pl-fr--document-scope-2.log",
+      "log_sha256": "4a996e26c620f3bf5b5439de5a8ee2d9a2b129e0a5b208aa209b3b3659f5b7c9"
+     },
+     {
+      "mode": "single",
+      "part": "frames",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-pl-fr--document-scope-3.log",
+      "log_sha256": "b64d5fe0dd06b0d24db8d4c6898afc23ca82f7c24741ddbdfc8e77793b48e9cd"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frames",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-pl-fr--document-scope-multiprocess-1.log",
+      "log_sha256": "408afa02f885d61549fa190c7dc149be8d214b702c8af59fa65a05e5b8a1488a"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frames",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-pl-fr--document-scope-multiprocess-2.log",
+      "log_sha256": "5a2e3954186d4bc0f8f5a92c1c90718d533d6c962dbcbc2131cba639d4360606"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frames",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-pl-fr--document-scope-multiprocess-3.log",
+      "log_sha256": "0001e4fa62c210e00bdb7cf13566df82427f01994458e65fa4bf68505725273e"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-pl-pr-1.log",
+      "log_sha256": "65aa689289bd652a990c54506dde06d10ce8ac7e11d9606ff8a6b1fe8667174d"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-pl-pr-2.log",
+      "log_sha256": "748fc4b94b6a04b8d0e47d7124bb5446db6d64ba25473a057f70598af69e5d35"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-pl-pr-3.log",
+      "log_sha256": "ee79038c2d0379b2124be6f3b8e8ea546c04071ccdec8c301795e74094a82228"
+     }
+    ]
+   },
+   "isolated_runs": {
+    "why": "The parent-loop case runs last in frame-paths and its variants run late in processes, after cases that the same edit also fails. The same edit and the same patch, with a fixture copy in the preparation that runs the case first and alone, show that the parent-loop case itself fails. This follows the earlier cross-origin history control.",
+    "fixture_copy_diff": "--- /tmp/document_scope.orig.rs\t2026-11-30 21:45:10\n+++ phase3-nc-parent-loop/candidate/experiments/e4-dom-channel/src/document_scope.rs\t2026-11-30 21:45:10\n@@ -11538,6 +11538,21 @@\n     multiprocess: bool,\n     (failure, recovered): (&WebView, DocumentIdentity),\n ) -> Result<()> {\n+    // Control copy: run the parent-loop pending case first and alone.\n+    let detail = frame_path_failure(\n+        servo,\n+        context.clone(),\n+        deadline,\n+        engine_errors,\n+        multiprocess,\n+        (failure, recovered),\n+        FramePath::ParentLoopPending,\n+        ParseFailure::ScriptThread,\n+    )?;\n+    println!(\"S1 frame-parent-loop-pending-failure: PASS ({detail})\");\n+    if multiprocess || !multiprocess {\n+        return Ok(());\n+    }\n     // One failure ends several frames of a view, or a frame and the frame inside it.\n     for (group, name) in [\n         (FrameGroup::Siblings, \"frame-siblings-failure\"),\n@@ -11702,6 +11717,26 @@\n     (failure, failure_delegate, recovered): (&WebView, &Delegate, DocumentIdentity),\n ) -> Result<()> {\n     let multiprocess = true;\n+    // Control copy: run the parent-loop pending exit and kill cases first and alone.\n+    for (mode, kind) in [\n+        (ParseFailure::ProcessExit, \"exit\"),\n+        (ParseFailure::ProcessKill, \"kill\"),\n+    ] {\n+        let detail = frame_path_failure(\n+            servo,\n+            context.clone(),\n+            deadline,\n+            engine_errors,\n+            multiprocess,\n+            (failure, recovered),\n+            FramePath::ParentLoopPending,\n+            mode,\n+        )?;\n+        println!(\"S1 frame-parent-loop-pending-process-{kind}: PASS ({detail})\");\n+    }\n+    if multiprocess {\n+        return Ok(());\n+    }\n     for (kill, name, path, how) in [\n         (\n             false,\n",
+    "fixture_copy_diff_sha256": "fd45693e829b4278abec6989faca70f93af39a552d3ba2a3d6c2ff1241e7eb8f",
+    "fixture_copy_sha256": "f738acc843cc57cd9333e952e3fc54df9bb348e88ed79b0249afc6859115d711",
+    "checked_in_fixture_sha256": "e7b3cd166154563b879dc520c2769ce3bb3afe11107badb21a1ab1ac74d0f1f7",
+    "binary": "target/e4-nc-parent-loop-isolated",
+    "binary_sha256": "ea47fb5e42367a56c805e98cc5ac23f9e64812817c4f6c056fe5ff75b76b68f6",
+    "build_log": "target/nc-parent-loop-iso-build.log",
+    "build_log_sha256": "b7129bb541d42ccacae76478b44937843b6dc5af4a6806100efae85760993ae1",
+    "result": "With the edit, all nine runs failed with exit status 1. frame-paths (three single-process, three multiprocess) failed in frame-parent-loop-pending-failure with 'The frame script-thread unwind was not handled within the barrier: E4 process deadline exceeded; frame=Some(((3,4), false, None, true))'. processes (three runs) failed in frame-parent-loop-pending-process-exit with 'The frame child exit was not handled within the barrier: ...' and the same frame state. The kill variant was not reached, because the exit variant ran first and the control stops at its first failure, so the control does not show that the kill variant fails too.",
+    "runs": [
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-pli-fp--document-scope-1.log",
+      "log_sha256": "e7e65b9b3dfc98804dae04b087f08dab26ba29546bc5a62c24ddcdfe77adb3e7"
+     },
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-pli-fp--document-scope-2.log",
+      "log_sha256": "71a3a0276071eba253a1cb28214050c9fba80425d5351ab767f7e6bb6c167452"
+     },
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-pli-fp--document-scope-3.log",
+      "log_sha256": "58efa453c144ad755520814cc6f8cc839057f0f805dc28e36a6f0e44bdbb502f"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-pli-fp--document-scope-multiprocess-1.log",
+      "log_sha256": "3bf013a23870e2eb950c01fef763a8a8ca54596b83d8368f8733e9200049fadb"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-pli-fp--document-scope-multiprocess-2.log",
+      "log_sha256": "43ae548f6655e584a5fa6157ade5c9b1bd7a60b116e1445d20649b713e66745b"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-pli-fp--document-scope-multiprocess-3.log",
+      "log_sha256": "d1d22454594b56fb37f4365726de4ea4c619b17b30b0eb5b767956da2d54f8a7"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-pli-pr-1.log",
+      "log_sha256": "fc1ff5d0ba2900ab3df380cc84cbad18a0b1b4643466a5017d730f4ac4762801"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-pli-pr-2.log",
+      "log_sha256": "ec69ff8d59e71dad055571b5ee19b452f89493d1c45d36a10fa1ffd339b1e992"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-pli-pr-3.log",
+      "log_sha256": "5750a28f91acbd6786e702d8880f4cbbf23311f9e8459a8d05c300ee179afe83"
+     }
+    ]
+   },
+   "isolated_baseline": {
+    "why": "The same fixture copy with the unmodified patch, to show that the case passes in the copy.",
+    "preparation": "target/phase3-nc-parent-loop-base",
+    "binary": "target/e4-nc-parent-loop-base",
+    "binary_sha256": "fd10dc14952e39975efcda7877cb6ae0fed760bed2db939a4c3a2b18fab15e94",
+    "build_log": "target/nc-parent-loop-base-build.log",
+    "build_log_sha256": "2dbc27ee3e8d0b8ffcbe2d00ad52d820ecf29c513db3103b503d83d43502fd47",
+    "result": "One run each of frame-paths in both modes and of processes passed with exit status 0: frame-parent-loop-pending-failure, and in processes both frame-parent-loop-pending-process-exit and -kill.",
+    "runs": [
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 1,
+      "status": 0,
+      "log": "target/nc-plb-fp--document-scope-1.log",
+      "log_sha256": "f90d30b974f3ab6b8ddf87a061d21b1c1e7c3d1f462d4ccd38c57ac93d8cfaf0"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 1,
+      "status": 0,
+      "log": "target/nc-plb-fp--document-scope-multiprocess-1.log",
+      "log_sha256": "f43e65e3149b9a2e91fc58b98f1a0d033d77902cea1ca4e0e33c866219103225"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 1,
+      "status": 0,
+      "log": "target/nc-plb-pr-1.log",
+      "log_sha256": "63ff8aaa6c2d3c65691550a843813b4aaca81fc79e41c0cbb96997c63b59f634"
+     }
+    ]
+   },
+   "interpretation": "The case detects the edit by its own check, because the healthy pending pipeline in the parent's event loop is a pipeline of the failed frame that the loop must close. The edit is not specific to this case. The third-site pending case frame-child-navigation-failure, and the earlier frames and processes cases of a pending pipeline in a third event loop, fail under it too, and they run first. No edit that only the parent-loop case detects was found short of a contrived one, for example one that closes pending pipelines only outside the parent's event loop. The control therefore records that the case depends on the close loop, as the earlier first isolation control does for the third-loop case."
+  }
+ ],
+ "cases_without_controls": {
+  "frame-javascript-url-failure": "No fixture check detects the one plausible regression edit (the contained frame's crash load keeps the result). The case would need a fixture assertion that reads the frame error page's load data, for example a probe that reports whether the error page pipeline's load data holds a javascript: URL result or a Content-Type header, or an embedding API that reloads one frame. The same applies to the exit and kill variants.",
+  "frame-sibling-pending-failure, frame-sibling-failed-loop-failure, frame-sibling-third-loop-failure": "See additional_probe_controls. The owner's expectation that these need a contrived or multi-part engine change did not hold: each has a one-line plausible edit that its own case detects. They are not recorded as controls of the checkpoint unless the owner accepts them.",
+  "note": "The reasoning is recorded in docs/phase-3-document-scope.md under 'Controls for the cases that follow the parent-loop case'."
+ },
+ "local_validation": {
+  "runner_tests": {
+   "status": 0,
+   "passed_tests": 12,
+   "command": "python3 -m unittest discover -s experiments -p test_document_scope_runner.py",
+   "note": "Run without -v before the documentation edits. The tests do not exercise the controls."
+  },
+  "unmodified_rebuild": {
+   "status": 0,
+   "command": "CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_TARGET_DIR=/Users/csm/src/bulwark/target cargo build --offline --locked --manifest-path target/phase3-document-backend/candidate/Cargo.toml -p bulwark-experiment-e4 --features document-scope-multiprocess",
+   "log": "target/rebuild-good2.log",
+   "log_sha256": "0c8f33a9cfe7498715ff31872b792350bbdaef774f3c6125c6069ff5688e50b0",
+   "final_binary_sha256": "ac79a7ec8dd66705afed54aa9c52819f3b69220de29e5e2a7c230b645a1b6ef6",
+   "note": "Run after all controls and probes, including the three audit probes, which also built into the same target directory. The main target binary equals the binary of the previous native runs. A fresh preparation matched the existing preparation's engine sources byte for byte. The probe preparations (target/phase3-nc-*) and private binaries (target/e4-nc-*) stay in the ignored target directory."
+  },
+  "git_diff_check": {
+   "status": 0,
+   "command": "git diff --check",
+   "note": "Run after the documentation edits."
+  },
+  "native_runner_runs": "not repeated: no checked-in source changed",
+  "portable_tests": "not run in this checkpoint",
+  "portable_clippy": "not run in this checkpoint"
+ },
+ "limitations": [
+  "Each control run is a direct invocation of one part from a private binary copy, not a runner run, so the runner's patch hash check did not apply.",
+  "The control stops at its first failure, so it does not show which later cases would also fail.",
+  "Multiprocess runs use unsandboxed children on macOS arm64 with software rendering.",
+  "The fixture copy of the isolated runs reorders the cases in its own preparation. The checked-in fixture is unchanged."
+ ],
+ "source_hashes_current": {
+  "experiments/phase3/patches/servo-0.7-document-scope.patch": "ec2ebebff02ea8bfe63a88100092be14bd7800953838c1467080abecc2af9c81",
+  "experiments/e4-dom-channel/src/document_scope.rs": "e7b3cd166154563b879dc520c2769ce3bb3afe11107badb21a1ab1ac74d0f1f7",
+  "experiments/run_document_scope.py": "eb126ee747436f6f11e6c2ca7f43923ef9db24831e9a1650142e7a1ffaef028f",
+  "experiments/test_document_scope_runner.py": "3c8eb3b494fd1a8bb406c05b7207a94f7a707399f5717374e07bdac5d4827a18",
+  "experiments/prepare_document_scope.py": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e"
+ },
+ "additional_probe_controls": {
+  "note": "Found while auditing the owner's request to record why the healthy-sibling and frame javascript: URL cases have no control. Three of the four reasons did not hold: one-line edits of the patch's recovery logic fail the sibling cases. They are recorded here as evidence for the owner to accept or reject. Each is its own preparation of the unchanged patch with one edited source, run directly from a private binary copy.",
+  "sibling_pending_and_third_loop": {
+   "edit": "servo-constellation/constellation.rs contained_failed_frames: the loop that closes a failed frame's healthy pending pipelines no longer selects pending changes by the failed frame's browsing context. It closes every pending change of the contained view that is not itself failed. This over-broad close is one plausible regression.",
+   "edit_diff": "--- /tmp/constellation.orig.rs\t2026-11-30 21:41:52\n+++ phase3-nc-sibling-probe/sources/servo-constellation/constellation.rs\t2026-11-30 21:52:23\n@@ -3783,7 +3783,7 @@\n                 .iter()\n                 .filter_map(|webview_id| self.webviews.get(webview_id))\n                 .flat_map(|webview| webview.pending_changes.iter())\n-                .filter(|change| change.browsing_context_id == frame.browsing_context_id)\n+                .filter(|_| { let _ = frame; true })\n                 .map(|change| change.new_pipeline_id)\n                 .filter(|pipeline_id| !crashed_pipelines.contains(pipeline_id))\n                 .collect();\n",
+   "edit_diff_sha256": "5167833f304c2102352060c2271d062144055466dfb5f9499608b39573598c7d",
+   "preparation": "target/phase3-nc-sibling-probe",
+   "binary": "target/e4-nc-sibling-probe",
+   "binary_sha256": "f08071d513c79240dd2089a641756839473d4c276d69fa051f7212320fe0da9c",
+   "build_log": "target/nc-sibling-probe-build.log",
+   "build_log_sha256": "a1c77ddc4d2bd34017d08bcd39c55b4d78838639eb16020c8dc746a95f55318f",
+   "full_part_result": "frame-paths failed in all six runs and processes in all three, with exit status 1. frame-parent-loop-pending-failure (and its exit variant) passed first. The first failure was frame-sibling-pending-failure (processes: frame-sibling-pending-process-exit) with 'The failure changed the sibling frame': the sibling's pending pipeline closed (pending: true expected, pending: false observed).",
+   "full_part_runs": [
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/nc-sp-fp--document-scope-1.log",
+     "log_sha256": "17ad3109d43c72f804e1551918775cbb90f66e8d9b43a864efb0f7787fb092ee"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/nc-sp-fp--document-scope-2.log",
+     "log_sha256": "64062c9ac742f168047d4fe06362a43c3a32b0d56a5c20d001a1801be95d4670"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/nc-sp-fp--document-scope-3.log",
+     "log_sha256": "d3a7fe420ca42b19c6cead1a8470ec7fea2201d2c5ce1ab3f3a211ff53077666"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/nc-sp-fp--document-scope-multiprocess-1.log",
+     "log_sha256": "c6e197987d14a65f6780ad8ed217038255adc29dd7946d8b13d83ad9c267329a"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/nc-sp-fp--document-scope-multiprocess-2.log",
+     "log_sha256": "f368ab889850135e722fd5d1b20e37cf8eccb3df2debecbabd76dc04e272eb7b"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/nc-sp-fp--document-scope-multiprocess-3.log",
+     "log_sha256": "34d50f0e761acd83a5e4d6711d80b26735577a4925e631a5798ced8c47282203"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/nc-sp-pr-1.log",
+     "log_sha256": "5884aefa09518d639612f50dba94188118f2e2fa73ce667064f175f45251bfaa"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/nc-sp-pr-2.log",
+     "log_sha256": "d74e53eda614ce6977866da63cfa962fbd1e9129fca281caf179ac1c9f617c8e"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/nc-sp-pr-3.log",
+     "log_sha256": "f6420fc8aba2fa5c6f3fc30bbfb609e7d7afdb8b22f082f45e8cfdb5095e7101"
+    }
+   ],
+   "isolated_fixture_copy": {
+    "fixture_copy_diff": "--- /tmp/document_scope.orig2.rs\t2026-11-30 21:54:39\n+++ phase3-nc-sibling-probe/candidate/experiments/e4-dom-channel/src/document_scope.rs\t2026-11-30 21:54:39\n@@ -11538,6 +11538,21 @@\n     multiprocess: bool,\n     (failure, recovered): (&WebView, DocumentIdentity),\n ) -> Result<()> {\n+    // Control copy: run the third-loop sibling case first and alone.\n+    let detail = frame_path_failure(\n+        servo,\n+        context.clone(),\n+        deadline,\n+        engine_errors,\n+        multiprocess,\n+        (failure, recovered),\n+        FramePath::SiblingThirdLoop,\n+        ParseFailure::ScriptThread,\n+    )?;\n+    println!(\"S1 frame-sibling-third-loop-failure: PASS ({detail})\");\n+    if multiprocess || !multiprocess {\n+        return Ok(());\n+    }\n     // One failure ends several frames of a view, or a frame and the frame inside it.\n     for (group, name) in [\n         (FrameGroup::Siblings, \"frame-siblings-failure\"),\n@@ -11702,6 +11717,26 @@\n     (failure, failure_delegate, recovered): (&WebView, &Delegate, DocumentIdentity),\n ) -> Result<()> {\n     let multiprocess = true;\n+    // Control copy: run the third-loop sibling exit and kill cases first and alone.\n+    for (mode, kind) in [\n+        (ParseFailure::ProcessExit, \"exit\"),\n+        (ParseFailure::ProcessKill, \"kill\"),\n+    ] {\n+        let detail = frame_path_failure(\n+            servo,\n+            context.clone(),\n+            deadline,\n+            engine_errors,\n+            multiprocess,\n+            (failure, recovered),\n+            FramePath::SiblingThirdLoop,\n+            mode,\n+        )?;\n+        println!(\"S1 frame-sibling-third-loop-process-{kind}: PASS ({detail})\");\n+    }\n+    if multiprocess {\n+        return Ok(());\n+    }\n     for (kill, name, path, how) in [\n         (\n             false,\n",
+    "fixture_copy_diff_sha256": "bcf61891c048acdbb3cc5d7e990a808657d007eb307bfb5ef14eb65c85df956c",
+    "binary": "target/e4-nc-sibling-isolated",
+    "binary_sha256": "f4de4110b1625b34323a47530edae7c270394436fe4047ed5b2448389ee70245",
+    "build_log": "target/nc-sibling-iso-build.log",
+    "build_log_sha256": "f41890106de3dadb04017e4e1e5b45cf28ccaab71066a33792a7462bec8bf6eb",
+    "result": "The copy runs frame-sibling-third-loop-failure first and alone in frame-paths, and its exit and kill variants first in processes. All nine runs failed with exit status 1 with 'The failure changed the sibling frame', the third-loop sibling's pending pipeline closed. The kill variant was not reached in processes.",
+    "runs": [
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-spi-fp--document-scope-1.log",
+      "log_sha256": "a15b2f061c765d30dfe50bdb5ebb5c1f7cabdec161206bc772ccb6aecfda43c2"
+     },
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-spi-fp--document-scope-2.log",
+      "log_sha256": "baff70371d6d21cbfd5109e42ed77deaecb852e2b7a12e03c6761fdd8016a1d7"
+     },
+     {
+      "mode": "single",
+      "part": "frame-paths",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-spi-fp--document-scope-3.log",
+      "log_sha256": "0cdb98fe5eb8e81286f7906b6361d5bfff9e0efa63edc188763c7d23db5f9b86"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-spi-fp--document-scope-multiprocess-1.log",
+      "log_sha256": "902c0816c8ff8ecf02988cab4a749399385c8b1806e33308d85986ff7629681e"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-spi-fp--document-scope-multiprocess-2.log",
+      "log_sha256": "886be078c4a69f8ac3cca42116091db5c460ba980bc1bc8f4e2cfc98e08afd06"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "frame-paths",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-spi-fp--document-scope-multiprocess-3.log",
+      "log_sha256": "d6e642781a320c459be1f635712f70d2ad4186c5b4f4672cb31f45a3476f3d93"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 1,
+      "status": 1,
+      "log": "target/nc-spi-pr-1.log",
+      "log_sha256": "86d71dbc1210f0bb8028d4eec4f8cc694149c3c9df942dfbc8a77b9555d10ab3"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 2,
+      "status": 1,
+      "log": "target/nc-spi-pr-2.log",
+      "log_sha256": "03f6186f0bc31995afacda5081a58075b743c71a846808db4e695a6eb0413a3d"
+     },
+     {
+      "mode": "multiprocess",
+      "part": "processes",
+      "repeat": 3,
+      "status": 1,
+      "log": "target/nc-spi-pr-3.log",
+      "log_sha256": "f24ee2a332192d7cc38be5ee44bde5338aa6c8f6c751b94e362516d70a088704"
+     }
+    ]
+   },
+   "baseline": "The unmodified patch passes both cases and their variants in the native runs of document-inherited-embedder-load-evidence-2026-11-30.json."
+  },
+  "sibling_failed_loop": {
+   "edit": "servo-constellation/constellation.rs contained_failed_frames: the test that sends a non-current, non-pending pipeline to the history list drops its 'not pending' clause, so a failed pending pipeline is treated as an inactive history entry and names no frame.",
+   "edit_diff": "--- phase3-document-backend/sources/servo-constellation/constellation.rs\t2026-11-30 21:17:00\n+++ phase3-nc-failedloop-probe/sources/servo-constellation/constellation.rs\t2026-11-30 22:05:00\n@@ -3660,7 +3660,7 @@\n             let Some(context) = self.browsing_contexts.get(&pipeline.browsing_context_id) else {\n                 continue;\n             };\n-            if context.pipeline_id != *pipeline_id && !webview.pipeline_is_pending(*pipeline_id) {\n+            if context.pipeline_id != *pipeline_id {\n                 if let Some(load_data) = self.refresh_load_data(*pipeline_id) {\n                     history.push((pipeline.webview_id, context.id, *pipeline_id, load_data));\n                 }\n",
+   "edit_diff_sha256": "ca17aaf0c6d8119b02b7e7d0e6d765aa343e5b7a91fb65a7560357292d158783",
+   "preparation": "target/phase3-nc-failedloop-probe",
+   "binary": "target/e4-nc-failedloop",
+   "binary_sha256": "898d4190a385c8d05d6d5f6826e9c97f6d7ca1780d6b0cfa45345f3e181ca454",
+   "build_log": "target/nc-failedloop-build.log",
+   "build_log_sha256": "b3534d0d9ce9a68f8d1e68e97ecdbd8a9373330c020e20f24f8f4bf297552e91",
+   "fixture_copy_diff": "--- /tmp/document_scope.orig3.rs\t2026-11-30 22:05:00\n+++ phase3-nc-failedloop-probe/candidate/experiments/e4-dom-channel/src/document_scope.rs\t2026-11-30 22:05:00\n@@ -11538,6 +11538,20 @@\n     multiprocess: bool,\n     (failure, recovered): (&WebView, DocumentIdentity),\n ) -> Result<()> {\n+    // Control copy: run the failed-loop sibling case first and alone.\n+    let detail = frame_sibling_failed_loop_failure(\n+        servo,\n+        context.clone(),\n+        deadline,\n+        engine_errors,\n+        multiprocess,\n+        (failure, recovered),\n+        ParseFailure::ScriptThread,\n+    )?;\n+    println!(\"S1 frame-sibling-failed-loop-failure: PASS ({detail})\");\n+    if multiprocess || !multiprocess {\n+        return Ok(());\n+    }\n     // One failure ends several frames of a view, or a frame and the frame inside it.\n     for (group, name) in [\n         (FrameGroup::Siblings, \"frame-siblings-failure\"),\n@@ -11702,6 +11716,25 @@\n     (failure, failure_delegate, recovered): (&WebView, &Delegate, DocumentIdentity),\n ) -> Result<()> {\n     let multiprocess = true;\n+    // Control copy: run the failed-loop sibling exit and kill cases first and alone.\n+    for (mode, kind) in [\n+        (ParseFailure::ProcessExit, \"exit\"),\n+        (ParseFailure::ProcessKill, \"kill\"),\n+    ] {\n+        let detail = frame_sibling_failed_loop_failure(\n+            servo,\n+            context.clone(),\n+            deadline,\n+            engine_errors,\n+            multiprocess,\n+            (failure, recovered),\n+            mode,\n+        )?;\n+        println!(\"S1 frame-sibling-failed-loop-process-{kind}: PASS ({detail})\");\n+    }\n+    if multiprocess {\n+        return Ok(());\n+    }\n     for (kill, name, path, how) in [\n         (\n             false,\n",
+   "fixture_copy_diff_sha256": "cab361e498d9255ee81b6a42a152da070f398a5341671685c6dc9939f54e37a7",
+   "result": "The fixture copy runs frame-sibling-failed-loop-failure first and alone in frame-paths, and its exit and kill variants first in processes. All nine runs failed with 'Unexpected frame failure notices': the notice names only Frame A, with pending_pipeline_id None and no path for Frame B. Eight runs exited with status 1 and the second single-process run with status 139 (signal 11) after the same error. The kill variant was not reached in processes. The full parts were not run, so the earlier lone pending and same-site cases are not shown to fail first.",
+   "runs": [
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/nc-fl-fp--document-scope-1.log",
+     "log_sha256": "020aa678aa4c5b4c7ccd91f5ec19a127176f854e884e4eab7b3a0e811fbd369c"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 2,
+     "status": 139,
+     "log": "target/nc-fl-fp--document-scope-2.log",
+     "log_sha256": "4b57670b2d14bd19129cea34e65b347de021c105138e861c5d4e60cc10094d2b"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/nc-fl-fp--document-scope-3.log",
+     "log_sha256": "ab7a1112de9573f155e22215e1136c7a86f8b83d546e67852d7f7c9b8db8f4b0"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/nc-fl-fp--document-scope-multiprocess-1.log",
+     "log_sha256": "98f32b445a04f3a5c7645f74b7ffa53bbdff2c7dbbd1c1c4400840f083fb08bf"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/nc-fl-fp--document-scope-multiprocess-2.log",
+     "log_sha256": "53ea41236f8806313189457b83d54c3791a0894eefced833ec63283ebd72f2c8"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/nc-fl-fp--document-scope-multiprocess-3.log",
+     "log_sha256": "b62df7e7b387f177e03e5eb6c7d09582a24b8ebedfccbcddb1221103c03762e9"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/nc-fl-pr-1.log",
+     "log_sha256": "d8b2ced51140e1bf1af4365f35683758ed8e0402b512819bf967a926b4377619"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/nc-fl-pr-2.log",
+     "log_sha256": "702b35b01571acf145720fc75390ea254e4a99f58e2d08c78da24213d79db0a5"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/nc-fl-pr-3.log",
+     "log_sha256": "46e21a8a474013ae77ee9c529e3e22f0012a5d2ae6c02305e6677ce8dff3dc00"
+    }
+   ]
+  },
+  "frame_javascript_url": {
+   "edit": "servo-constellation/constellation.rs contained_failed_frames: a contained frame's crash load keeps the failed document's load data as it is, with the javascript: URL result and its Content-Type header, instead of dropping them with without_javascript_result. This is the one plausible regression of the frame javascript: URL rule.",
+   "edit_diff": "--- phase3-document-backend/sources/servo-constellation/constellation.rs\t2026-11-30 21:17:00\n+++ phase3-nc-jsurl-probe/sources/servo-constellation/constellation.rs\t2026-11-30 21:59:29\n@@ -3699,7 +3699,7 @@\n                     crash_reload_sandboxing_flag_set: Some(\n                         old_load_data.creation_sandboxing_flag_set,\n                     ),\n-                    ..Self::without_javascript_result(old_load_data)\n+                    ..old_load_data\n                 },\n             };\n             // The crashed pipelines come in hash-map order, so a frame's pipelines merge by a\n",
+   "edit_diff_sha256": "25185239bf8743f5a9a4dc993b1a6cbeb70822040faaefe833dfb7454165082b",
+   "preparation": "target/phase3-nc-jsurl-probe",
+   "binary": "target/e4-nc-jsurl",
+   "binary_sha256": "51290b0b9b4d1f12ed6cd075e5971b832bf69a99ae59aaf16de017f33b2b2780",
+   "build_log": "target/nc-jsurl-build.log",
+   "build_log_sha256": "3bfd26fef03256328b3cbaaed1c1140ee300bcc22339a1e3a72898c9bfd9d995",
+   "result": "NOT DETECTED. With the edit, frames in both modes (three runs each) and processes (three runs) passed with exit status 0, including frame-javascript-url-failure and its exit and kill variants. The frame's crash load takes the fetch path, so the retained result is never rendered, and no probe reads the error page's load data. A frame's error page cannot be reloaded alone, so no check observes the result in the load data.",
+   "runs": [
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/nc-js-fr--document-scope-1.log",
+     "log_sha256": "8f29449f2ddd281931ed24ad0d4b304bd15306ce373e0407c543b0f410ce6b83"
+    },
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 2,
+     "status": 0,
+     "log": "target/nc-js-fr--document-scope-2.log",
+     "log_sha256": "2e88722726b3724dacf1bcb672a5a2e702321580f8e7682e895356116b0b926e"
+    },
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 3,
+     "status": 0,
+     "log": "target/nc-js-fr--document-scope-3.log",
+     "log_sha256": "7ebaa11da667300d1302ec8311b76ec131a3a398d065a3f1c1af85a4ec856246"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/nc-js-fr--document-scope-multiprocess-1.log",
+     "log_sha256": "dc2bcb4ee5d390c51cb00574100cccc2a0e15a4894cf861509bbd9d03b0b33fe"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 2,
+     "status": 0,
+     "log": "target/nc-js-fr--document-scope-multiprocess-2.log",
+     "log_sha256": "88a1cbeda7b06968df93097ffa2b92e790926e6c2fffea89001c4ec0a84d75df"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 3,
+     "status": 0,
+     "log": "target/nc-js-fr--document-scope-multiprocess-3.log",
+     "log_sha256": "b0bbf4d453128ab15e79e2b5cd762d645733bd445b4fcb922198a4843c8ada2b"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/nc-js-pr-1.log",
+     "log_sha256": "702eb98dd0bfbbb9e791ec16e20846a46626aec4765060a13b9dd949b3b2b97a"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 2,
+     "status": 0,
+     "log": "target/nc-js-pr-2.log",
+     "log_sha256": "b26e1ac6ab5dbb7b83b45d6f806cc242b05ca8f7ea54530f44e8ba83b0adf843"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 3,
+     "status": 0,
+     "log": "target/nc-js-pr-3.log",
+     "log_sha256": "d550937bc40035674650e79211159229cb985f6da6a7c71fe739b1478dc66767"
+    }
+   ]
+  }
+ }
+}

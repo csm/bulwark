@@ -26,7 +26,17 @@ The word "sandbox" has three unrelated meanings in these documents. Do not confu
 
 ## Current baseline
 
-The current checkpoint starts from `3674898`. It implements the owner's 2026-11-30 decisions on sandboxing. See the [inherited sandboxing audit](phase-3-document-scope.md#inherited-sandboxing-audit).
+The current checkpoint starts from `9cad031`. It records negative controls and changes no engine patch, fixture, runner, or test. The case counts stay at 88 and 151. See the [parent-loop control evidence](../experiments/phase3/document-parent-loop-control-evidence-2026-11-30.json) and [Negative control for the parent-loop case](phase-3-document-scope.md#negative-control-for-the-parent-loop-case).
+A control for `frame-parent-loop-pending-failure` keeps a failed frame's healthy pending pipelines open. It adds one filter to the close loop at the end of `contained_failed_frames`, so the loop closes nothing.
+The case fails at the barrier with `The frame script-thread unwind was not handled within the barrier`, and the frame still has a pending pipeline. In isolated runs of a fixture copy that runs it first, it fails in all six runs of `frame-paths` (three in each mode), and its exit variant fails in all three `processes` runs.
+The same edit also fails earlier cases of each full part, so the full parts do not reach the case: `frame-child-navigation-failure` in `frame-paths`, `frame-healthy-pending-navigation-failure` in `frames`, `frame-healthy-pending-process-exit` in `processes`. The kill variant was not reached.
+The owner expected the healthy-sibling and frame `javascript:` URL cases to need contrived changes for a control. The audit did not confirm that. See [the controls that follow the parent-loop case](phase-3-document-scope.md#controls-for-the-cases-that-follow-the-parent-loop-case).
+One edit removes the failed frame's browsing context from the close loop's selection, so the loop closes a sibling's pending pipeline too. It fails `frame-sibling-pending-failure` in the full parts and `frame-sibling-third-loop-failure` in isolated runs, with their exit variants. One edit that drops the "not pending" clause of the frame test in `contained_failed_frames` fails `frame-sibling-failed-loop-failure` in isolated runs.
+No edit that the frame `javascript:` URL cases detect was found. Keeping the result in a contained frame's crash load data passes all of them, because that load takes the fetch path anyway and no probe reads the error page's load data. A control would need a fixture assertion that reads it.
+These three sibling edits are audit evidence, not a requirement. The owner decides whether to keep them as controls.
+The unmodified rebuild gave the binary hash `ac79a7ec…`, the same as the previous native runs. All 12 runner tests passed.
+
+The previous checkpoint started from `3674898`. It implemented the owner's 2026-11-30 decisions on sandboxing. See the [inherited sandboxing audit](phase-3-document-scope.md#inherited-sandboxing-audit).
 A popup keeps the sandboxing flags that it inherited from a sandboxed frame for the life of its browsing context, including after an embedder load. The constellation now keeps a popup sandboxing flag set for each top-level browsing context. A browsing context that `window.open()` creates gets the set at creation. An embedder load takes it as its target snapshot flags and creation flags. A view without inherited sandboxing has the empty set, so its loads do not change.
 A new shared case, `inherited-sandbox-embedder-load`, opens a popup from a sandboxed frame with `window.open()` and no URL. Two embedder loads keep the origin `null` with running scripts. An unsandboxed popup keeps an ordinary origin through its own embedder load.
 A new shared case, `inherited-sandbox-evicted-entry`, sets `session_history_max_length` to 1 with `Servo::set_preference`, so loading a third page closes the first entry's pipeline outside crash recovery. Back to the live second entry keeps its page state. Back to the first entry rebuilds it with the origin `null`, running scripts, and no page state.
@@ -114,6 +124,7 @@ The earlier split puts the existing frame cases in two engine processes with ind
 The engine patch hash is `ec2ebebf…`. It was `15f8594e…` until this checkpoint.
 Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
 The two AOT workarounds remain until a replacement pin passes their regressions.
+The [parent-loop control evidence](../experiments/phase3/document-parent-loop-control-evidence-2026-11-30.json) records the most recent controls. It has no native runner runs.
 The [inherited embedder load evidence](../experiments/phase3/document-inherited-embedder-load-evidence-2026-11-30.json) records the most recent native runs, with three repeats in each mode and two negative controls.
 The [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json) records the runs before them, with patch hash `15f8594e…` and one negative control.
 The [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) records the runs before them, with patch hash `9f829d18…` and no negative control.
@@ -367,19 +378,20 @@ They also accept the current drop of frame history after whole-view crash recove
   The same-site child navigation case now requires both of the frame's failed pipelines in every run: the current one in the path's last step and `pipeline_id`, the pending one in `pending_pipeline_id`. A child frame's navigation of the top-level document has no fixture.
 - The `frame-parent-loop-pending-failure` case fails the loaded child's script thread while the frame's same-site navigation waits in the top-level document's event loop. Multiprocess mode checks that the pending pipeline shares the parent's process. Single-process mode has no probe for that pipeline's event loop.
   The case treats the pending navigation as the failed frame's own, so the late response competes with the crash page.
+  The case has a negative control, which fails it only in isolation. See [Negative control for the parent-loop case](phase-3-document-scope.md#negative-control-for-the-parent-loop-case).
   Content-process exit and kill at this layout have fixtures in `processes`. Native runs passed. See the [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json) and the [parent-loop process evidence](../experiments/phase3/document-parent-loop-process-evidence-2026-11-28.json).
 - The `frame-sibling-pending-failure` case fails a cross-site frame while a sibling's same-site navigation waits in the top-level document's event loop. The sibling is the first frame and the failed frame is the last, because the frame probes read the newest frame.
   The engine kept the sibling's current document and pending pipeline, as required. The fixture checks the sibling's record from the child frames probe, and in multiprocess mode that the pending pipeline stays in the parent's process.
   The probes give no identifier for the sibling's pending pipeline, and none reads the sibling's current process or the top-level event loop's identifier. The completed navigation after release is the evidence that the pending pipeline survived. Single-process mode has no probe for the pending pipeline's event loop.
-  Exit and kill at this layout have fixtures in `processes`. Native runs passed. See the [sibling pending evidence](../experiments/phase3/document-sibling-pending-evidence-2026-11-28.json).
+  Exit and kill at this layout have fixtures in `processes`. Native runs passed. One edit of the close loop fails the case (see the [audit of the later cases](phase-3-document-scope.md#controls-for-the-cases-that-follow-the-parent-loop-case)). See the [sibling pending evidence](../experiments/phase3/document-sibling-pending-evidence-2026-11-28.json).
 - The `frame-sibling-failed-loop-failure` cases fail Frame A's event loop through Frame B's pending pipeline, because the probes read the newest frame and its newest pending pipeline. Frame B is the last frame.
   Frame A's closed pipeline is the evidence that both pipelines shared one event loop. No probe reads Frame A's process. Single-process mode has no probe for the pending pipeline's event loop.
   No probe reads the URL of Frame B's error page. The crash load skips the request hook, and the page has an opaque origin. The source shows that the crash load uses the load data of the pending pipeline that the notice names.
-  Frame B's current document runs in the parent's event loop. A Frame B whose current document runs in a third event loop has no fixture. The cases have no negative control. See the [failed-loop sibling evidence](../experiments/phase3/document-sibling-failed-loop-evidence-2026-11-30.json).
+  Frame B's current document runs in the parent's event loop. A Frame B whose current document runs in a third event loop has no fixture. The cases have no recorded negative control, but one edit fails them in isolated runs. See the [failed-loop sibling evidence](../experiments/phase3/document-sibling-failed-loop-evidence-2026-11-30.json).
 - The `frame-sibling-third-loop-failure` cases fail Frame A, the newest frame, while Frame B's navigation to a third site waits in a third event loop. Frame B is the first frame.
   The probes give no identifier for Frame B's pending pipeline. In multiprocess mode, the fixture checks that the pending pipeline's process stays the same through the failure. The completed navigation after release is the evidence that the pipeline survived.
   No probe reads the process of Frame B's new document. Its event loop identifier differs from the parent's, the failed event loop, and Frame A's crash page's. Single-process mode has no probe for the pending pipeline's event loop before it completes.
-  The cases have no negative control. See the [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json).
+  The cases have no recorded negative control, but one edit fails them in isolated runs. See the [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json).
 - The `frame-future-parent-failure` cases fail the frame's event loop through a popup of the frame's site, as the inactive parent cases do. Multiprocess mode asserts that the popup and the frame share one process. Single-process mode has no probe for the popup's event loop, so the closed frame pipeline is the evidence.
   The path for a failed frame in a future-entry parent starts at the future document, as for a past entry.
   The readiness of the plain page that back reactivated is an observed value (empty: no new `dom-ready` or `load-complete`). The fixture requires it not to change.
@@ -406,7 +418,7 @@ They also accept the current drop of frame history after whole-view crash recove
 - The `frame-javascript-url-failure` cases have the child navigate itself to the `javascript:` URL, because the host has no evaluation path into a frame.
   No probe reads the frame error page's origin, sandboxing flags, scripts, URL, or load data. The parent reads `SecurityError` for the child's site and for an opaque origin alike.
   The evidence that the result did not render or run again is the crash details, the new event loop, no new request for the result's image, and no new result message.
-  A frame's error page cannot be reloaded alone, so the case reloads the view. The cases have no negative control. See the [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json).
+  A frame's error page cannot be reloaded alone, so the case reloads the view. The cases have no negative control. No edit that they detect was found, and a control needs an assertion that reads the error page's load data. See the [frame `javascript:` URL evidence](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json).
 - A `javascript:` URL document at `about:blank`, a `javascript:` URL entry in a frame's history, an entry that no diff enters, and an evicted entry have no fixture.
 - The `parser-active-open-reset` case opens the document from a host evaluation. The `parser-timer-open-reset` case opens it from a page timer.
   In both cases, the loopback listener holds the body tail until after the reset.
@@ -441,6 +453,7 @@ Each evidence file records runs, source and binary hashes, negative controls, an
 
 | Evidence | Checkpoint |
 |---|---|
+| [Parent-loop control, 2026-11-30](../experiments/phase3/document-parent-loop-control-evidence-2026-11-30.json) | A negative control for the parent-loop pending case, three audit controls for the healthy-sibling cases, and a probe of the frame `javascript:` URL case that no edit fails. No engine, fixture, or runner change, and no native runner run. |
 | [Inherited embedder load, 2026-11-30](../experiments/phase3/document-inherited-embedder-load-evidence-2026-11-30.json) | Native runs of the owner's 2026-11-30 sandboxing decisions: a popup keeps its inherited flags through an embedder load, and back rebuilds an evicted sandboxed entry outside crash recovery. The patch changed (hash `ec2ebebf…`). They cover 88 and 151 cases, with two negative controls. |
 | [Frame notice pipelines, 2026-11-30](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json) | Native runs of the owner's 2026-11-30 decisions on the frame failure notice: both pipelines of a frame are named deterministically, and a path with an unresolved root carries a mark. The patch changed (hash `15f8594e…`). They cover 86 and 149 cases, with one negative control. |
 | [Frame `javascript:` URL, 2026-11-30](../experiments/phase3/document-frame-javascript-url-evidence-2026-11-30.json) | Native runs of a failed cross-site frame whose current document is a `javascript:` URL result, with script-thread unwind, exit, and kill. The patch is unchanged. They cover 86 and 149 cases, with no negative control. |
@@ -491,11 +504,12 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 
 ## Next steps
 
-The owner's [2026-11-30 decisions](phase-3-plan.md#recorded-decisions-2026-11-30) set the order. Implement the remaining ones first, in this order:
+The owner's [2026-11-30 decisions](phase-3-plan.md#recorded-decisions-2026-11-30) set the order. All of them that need engine, fixture, or control work are now done:
 
-- Done at this checkpoint: the notice names both pipelines when a frame's current and pending pipelines fail together, and it marks a path whose root is unresolved. See the [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json).
-- Done at this checkpoint: a popup keeps its inherited sandboxing flags after an embedder load, and a shared case covers a rebuilt sandboxed entry outside recovery. See the [inherited embedder load evidence](../experiments/phase3/document-inherited-embedder-load-evidence-2026-11-30.json).
-- Record a negative control for the parent-loop pending case.
+- Done at `3674898`: the notice names both pipelines when a frame's current and pending pipelines fail together, and it marks a path whose root is unresolved. See the [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json).
+- Done at `9cad031`: a popup keeps its inherited sandboxing flags after an embedder load, and a shared case covers a rebuilt sandboxed entry outside recovery. See the [inherited embedder load evidence](../experiments/phase3/document-inherited-embedder-load-evidence-2026-11-30.json).
+- Done at this checkpoint: a negative control for the parent-loop pending case, and an audit of the reasons for the cases without controls. See the [parent-loop control evidence](../experiments/phase3/document-parent-loop-control-evidence-2026-11-30.json).
+  The owner decides whether to keep the three sibling edits as recorded controls, and whether the frame `javascript:` URL case needs an assertion that reads the error page's load data.
 
 Then continue with the items below.
 
@@ -508,8 +522,8 @@ Then continue with the items below.
      They check the containment rule: one notice that names only Frame A, and Frame B's navigation completes in the third event loop after release.
      The `processes` part now takes 46.2 to 46.5 seconds against its 80-second deadline. `frame-paths` takes 44.4 to 44.6 seconds in multiprocess mode.
      No probe reads the URL of Frame B's error page in the failed-loop case. A Frame B whose current document runs in a third event loop remains unchecked.
-     Owner decision (2026-11-30): record a negative control only where one plausible regression edit exists, such as for the parent-loop case.
-     The healthy-sibling and frame `javascript:` URL cases need contrived engine changes for a control. Record why they have none.
+     Owner decision (2026-11-30): record a negative control only where one plausible regression edit exists, such as for the parent-loop case. The parent-loop control is recorded.
+     The audit found one-line edits that fail the three healthy-sibling cases in isolated runs, so the expectation of a contrived change did not hold for them. No edit that the frame `javascript:` URL cases detect was found.
    - The owner's 2026-11-30 decisions on the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) are implemented.
      When a frame's current and pending pipelines fail together, the notice names both, deterministically, and the error page uses the current pipeline's load data.
      A path whose root the engine cannot resolve is marked as unresolved. The mark distinguishes an unresolved chain from a root pipeline that has no identity yet. No fixture can produce either mark.
@@ -524,7 +538,7 @@ Then continue with the items below.
      The product must not treat them as usable pages.
    - A `javascript:` URL document in a cross-site frame now has script-thread unwind, exit, and kill cases. All three passed natively, and the patch needed no change.
      They check that the frame's error page does not render the result again or run its script, and that reload of the view loads the frame's original source.
-     No probe reads the frame error page's origin, sandboxing flags, or load data. A negative control would need two engine changes.
+     No probe reads the frame error page's origin, sandboxing flags, or load data. The one plausible edit, keeping the result in the frame's crash load data, passes every case, so a control needs an assertion that reads it.
    - A `javascript:` URL document at `about:blank` has no crash fixture.
    - Recovery removes an inactive `javascript:` URL entry from a frame's history too. No fixture covers that path, a first entry that no diff enters, or an evicted entry.
    - Reload from a crash page dropped sandboxing that a popup inherited from a sandboxed frame. Back to a top-level page that recovery closed dropped it too.
