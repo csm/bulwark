@@ -944,12 +944,12 @@ The top-level `FrameFailure.document` supplies context for the notice. An inacti
 The `active` flag records the state at path construction. Scope, callback admission, and handle lifetime remain governed by `DocumentLifecycle`.
 The path and diagnostic text carry no authority. A notice with an absent or unmapped root can remain a view-level diagnostic without a frame location.
 
-Two decisions remain before the product can depend on the path and recovery data:
+The owner decided both open questions on 2026-11-30. See the [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-30). Neither decision is implemented yet:
 
-- If the root is unavailable, decide the public fallback shape. The current code can return a partial path, and its comments describe a single step.
-  Define whether the representation must distinguish an unresolved chain from a root pipeline that has yet to receive an identity.
-- The current and pending pipelines of one frame can both fail. Decide which one names the frame and supplies the crash load data.
-  `contained_failed_frames` takes the first eligible pipeline for that browsing context in hash-map iteration order.
+- If the root is unavailable, the notice may carry a partial path, but it must mark the path as unresolved.
+  The mark must distinguish an unresolved chain from a root pipeline that has yet to receive an identity. The current code returns an unmarked partial path, and its comments describe a single step.
+- The current and pending pipelines of one frame can both fail. The notice must name both pipelines for that frame, and the error page uses the current pipeline's load data.
+  Today `contained_failed_frames` takes the first eligible pipeline for that browsing context in hash-map iteration order.
   The same-site navigation fixture accepts both choices. The retained runs observed both choices. See the [retained frame path evidence](../experiments/phase3/document-frame-path-evidence-2026-11-28.json).
 
 The retained group fixtures check notice membership without a sibling order. A failed send to a group still lacks a fixture.

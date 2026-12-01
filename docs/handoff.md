@@ -307,6 +307,8 @@ Page-controlled agent data is not authenticated host metadata. A custom protocol
 The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) in the Phase 3 plan are authoritative.
 They cover crash-page replacement for a failed pending navigation, recoverable error pages with a native error state, frame failure containment,
 the `javascript:` URL crash rule, failed views at `about:blank`, the `servo-net` patch approval, the frame failure notice, the send-error rule, and the history drop.
+The 2026-11-30 decisions cover the sibling recovery rule, two failed pipelines of one frame, unresolved path roots, popup sandboxing after an embedder load, sandboxed entry rebuilds, the aborted-parser baseline, interrupted-script work, and negative controls.
+The next development rounds implement them before other P3.1 work.
 The 2026-11-28 decisions require a structured frame path in the frame failure notice, rooted at the document that contains the frame tree, including an inactive back or forward entry.
 They also accept the current drop of frame history after whole-view crash recovery, with a recursive history left as future work.
 
@@ -438,6 +440,14 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 
 ## Next steps
 
+The owner's [2026-11-30 decisions](phase-3-plan.md#recorded-decisions-2026-11-30) set the order. Implement them first, in this order:
+
+- Name both pipelines in the notice when a frame's current and pending pipelines fail together, and mark a path whose root is unresolved.
+- Keep a popup's inherited sandboxing flags after an embedder load. Add a fixture for a rebuilt sandboxed entry outside recovery.
+- Record a negative control for the parent-loop pending case.
+
+Then continue with the items below.
+
 1. Continue P3.1 from the [required mechanisms](phase-3-mechanisms.md#required-upstream-and-integration-contracts).
    - The `frame-parent-loop-pending-failure` case holds a failed frame's same-site pending navigation in the top-level document's healthy event loop. The `frame-sibling-pending-failure` case holds a sibling's there. Both have exit and kill variants. They passed natively.
      The three-step frame path now has exit and kill variants too.
@@ -447,9 +457,11 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
      They check the containment rule: one notice that names only Frame A, and Frame B's navigation completes in the third event loop after release.
      The `processes` part now takes 46.2 to 46.5 seconds against its 80-second deadline. `frame-paths` takes 44.4 to 44.6 seconds in multiprocess mode.
      No probe reads the URL of Frame B's error page in the failed-loop case. A Frame B whose current document runs in a third event loop remains unchecked.
-     Record a negative control for the parent-loop, sibling, failed-loop sibling, and third-loop sibling cases if the owner wants one. A control for either healthy sibling case needs an engine change that closes the sibling's pending pipeline.
-   - Review the open decisions in the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review) with the owner.
-     The public fallback shape and the choice between two failed pipelines remain open.
+     Owner decision (2026-11-30): record a negative control only where one plausible regression edit exists, such as for the parent-loop case.
+     The healthy-sibling and frame `javascript:` URL cases need contrived engine changes for a control. Record why they have none.
+   - Implement the owner's 2026-11-30 decisions on the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review).
+     When a frame's current and pending pipelines fail together, the notice names both, deterministically, and the error page uses the current pipeline's load data.
+     A path whose root the engine cannot resolve is marked as unresolved. The mark distinguishes an unresolved chain from a root pipeline that has no identity yet.
    - A send to a really dead script thread and to a killed content process now has fixtures. A serialization error to a live event loop remains unchecked and cannot be produced without a contrived engine change.
      The other send-error callers and a failed send to a group of frames remain unchecked.
    - A failed frame in an inactive parent, a navigation that the child starts, and a pending traversal inside a frame now have fixtures. The patch changed only for the notice's path.
@@ -465,11 +477,11 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
    - Recovery removes an inactive `javascript:` URL entry from a frame's history too. No fixture covers that path, a first entry that no diff enters, or an evicted entry.
    - Reload from a crash page dropped sandboxing that a popup inherited from a sandboxed frame. Back to a top-level page that recovery closed dropped it too.
      The patch now stores the target snapshot sandboxing flags with each load and restores them in both paths. Script-thread unwind, exit, and kill cases passed natively. Each of two negative controls fails at its own check.
-     Owner decision needed: an embedder load in a sandboxed popup uses default target snapshot parameters, so the new page has no inherited flags. The specification keeps popup sandboxing flags on the browsing context, not on one document.
-     The fixture records the current value and does not choose a policy.
+     An embedder load in a sandboxed popup uses default target snapshot parameters, so the new page has no inherited flags. The fixture records this current value.
+     Owner decision (2026-11-30): follow the specification. The popup keeps its inherited flags for the life of its browsing context, including after an embedder load. Implement this in the patch with a fixture.
      Other sources of inherited sandboxing and a sandboxed frame's rebuilt entry after recovery remain unchecked.
-     Owner review needed: the rebuild change also changes behavior outside recovery. Any closed top-level entry, such as an evicted or discarded one, now gets its stored flags instead of the upstream default.
-     A rebuild of a sandboxed entry outside recovery has no fixture.
+     The rebuild change also changes behavior outside recovery. Any closed top-level entry, such as an evicted or discarded one, now gets its stored flags instead of the upstream default.
+     Owner decision (2026-11-30): this wider change is accepted. Add a fixture for a rebuilt sandboxed entry outside recovery.
    - A whole-view crash with a cross-site frame in history now has fixtures. The patch needed no change. A frame's error page cannot be reloaded alone through the embedding API, so reload of the view's crash page covers the frame.
      Owner decision (2026-11-28): dropping the failed document's frame history entries is accepted for now. A rich, recursive history that keeps them is future work.
      A frame with a sandbox attribute after reload, and frame history entries in a `javascript:` URL or `about:blank` parent, remain unchecked.
@@ -479,13 +491,14 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
    - Forced termination during JavaScript execution and IPC writes also remains untested.
    - A hung constellation, a process abort, and panics without an event-loop identity also remain untested.
    - Review the queued cancellation, interruption, process-lifeline, and backend loss contracts before integration.
-   - Decide whether a product contract revokes or tolerates work that an interrupted script already scheduled.
+   - Owner decision (2026-11-30): interruption revokes host-bound work tied to the interrupted evaluation, its host callbacks and evaluation replies. Page-owned timers and promise jobs may still run. No fixture checks this contract yet.
    - The cross-origin history, `srcdoc` replacement, parser-time open, and parser-active open cases passed natively in both modes. Each has a negative control.
      The `srcdoc` control adds only a repeated activation snapshot, so no control shows a change of the parent's scope.
      The cross-origin history control is detected first by the same-site `history` case. No control that only the cross-origin case detects was found without a contrived edit.
    - The page timer, loading child, and parser-blocking open cases passed natively in both modes. They have no negative control. [Parser-blocking open](phase-3-document-scope.md#parser-blocking-open)
-   - Owner review needed: in Servo 0.7.0 an open while the network parser waits aborts the parser. The aborted document reports `LoadComplete` before the reset activates.
-     The aborted-parser flag then makes the following `document.write()` and a later `document.open()` return early. The fixture records these observed values and does not choose a policy.
+   - In Servo 0.7.0 an open while the network parser waits aborts the parser. The aborted document reports `LoadComplete` before the reset activates.
+     The aborted-parser flag then makes the following `document.write()` and a later `document.open()` return early.
+     Owner decision (2026-11-30): accept these observed values as the baseline. The aborted document's `LoadComplete` is advisory. The product must not treat it as evidence that the new scope is ready.
    - Review the explicit shutdown contract, callback ownership cycles, and delegate and callback panic policy before product integration.
    - Review the proposed history reactivation policy before product integration.
    - The current host counter still needs a production registry and handle revocation.

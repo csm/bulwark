@@ -321,5 +321,28 @@ The review needs these decisions:
 - Whole-view crash recovery may drop the failed document's frame history entries for now, as the [whole-view crash history](phase-3-document-scope.md#whole-view-crash-with-a-frame-in-history) section records.
   A rich, recursive session history that keeps frame history through recovery is future work. No milestone schedules it.
 
+### Recorded decisions, 2026-11-30
+
+- A healthy sibling whose pending navigation runs in a failed frame's event loop follows the existing child-frame recovery rule.
+  Each frame shows an error page. The sibling's error page is for the failed destination and replaces its current history entry. Back can reach an earlier entry.
+  The notice has one path for each frame. The failed frame's path names its current pipeline. The sibling's path names its pending pipeline.
+- A frame's current and pending pipelines can fail together. The notice must name both pipelines for that frame, deterministically.
+  The error page uses the current pipeline's load data. Today the engine names one of the two in hash-map order, per the [notice integration review](phase-3-document-scope.md#frame-failure-notice-integration-review).
+- If the engine cannot resolve a path's root, the notice may carry a partial path, but it must mark the path as unresolved.
+  The mark must distinguish a chain that could not be resolved from a root pipeline that has yet to receive a document identity.
+  The host must not treat a marked path as a complete location.
+- A popup keeps the sandboxing flags that it inherited from a sandboxed frame for the life of its browsing context, as the HTML specification requires.
+  This includes an embedder load in that popup, such as a URL that the user enters. Today such a load uses default parameters and drops the flags.
+- The engine patch may restore stored sandboxing flags whenever it rebuilds a closed top-level history entry, not only during crash recovery.
+  This covers an evicted or discarded entry. A fixture must cover a rebuilt sandboxed entry outside recovery.
+- An open while the network parser waits aborts the parser in Servo 0.7.0. The observed behavior is accepted as the baseline.
+  The early returns of the following `document.write()` and `document.open()` follow the specification's aborted-parser flag.
+  The aborted document's `LoadComplete` is advisory. The product must not treat it as evidence that the new scope is ready. Scope follows `DocumentLifecycle` only.
+- When the host interrupts running JavaScript, the product revokes host-bound work tied to the interrupted evaluation: its host callbacks and evaluation replies.
+  Page-owned work that the script scheduled, such as timers and promise jobs, may still run. The document stays live and keeps its scope.
+- Negative controls are recorded only where one plausible regression edit exists, such as for the parent-loop pending case.
+  Cases whose control needs a contrived or multi-part engine change, such as the healthy-sibling and frame `javascript:` URL cases, record why they have none.
+- The next development rounds implement these decisions before other P3.1 work.
+
 The contract review produces concrete ADRs and bounded schemas in P3.1.
 No new extension trust claim, engine pin, display scope, or failed acceptance criterion changes without a recorded decision.
