@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 84 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 85 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -339,7 +339,8 @@ The [exit and kill variants of that layout](#healthy-pending-navigation-in-the-p
 The [sibling frame with a pending navigation in the parent's event loop](#sibling-frame-with-a-pending-navigation-in-the-parents-event-loop) adds one shared case and two multiprocess cases, for a total of 128.
 The [exit and kill variants of the three-step frame path](#exit-and-kill-variants-of-the-three-step-path) add two multiprocess cases, for a total of 130.
 The [inherited sandboxing audit](#inherited-sandboxing-audit) adds one shared case and two multiprocess cases, for a total of 133.
-The [sibling frame with a pending navigation in the failed event loop](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) adds one shared case and two multiprocess cases. Multiprocess mode now runs 143 cases.
+The [sibling frame with a pending navigation in the failed event loop](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) adds one shared case and two multiprocess cases, for a total of 143.
+The [sibling frame with a pending navigation in a third event loop](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) adds one shared case and two multiprocess cases. Multiprocess mode now runs 146 cases.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -929,6 +930,7 @@ The [frame group failure](#frame-group-failure) section covers a view with sever
 The [inactive parent](#frame-in-an-inactive-parent), [future-entry parent](#frame-in-a-future-entry-parent), and [frame inside a healthy frame](#frame-inside-a-healthy-frame) sections record the path for a failed frame of an inactive document and for a failed frame whose parent is another frame.
 The [nested failure across event loops](#nested-failure-across-event-loops) section covers a failed frame whose inner frame runs in a healthy event loop.
 The [failed-loop sibling](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) section covers one notice that names one frame by its current pipeline and its sibling by its pending pipeline.
+The [third-loop sibling](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) section covers a notice that does not name a sibling whose pending navigation runs in a third event loop.
 The [local evidence](#local-evidence) section describes both path controls. One substituted the active root. The other removed the intermediate step.
 The [three-step fixture](#three-step-frame-path) passed static checks at `4b8d00b`. It then passed natively in the [parent-loop pending evidence](../experiments/phase3/document-parent-loop-pending-evidence-2026-11-28.json).
 Its [exit and kill variants](#exit-and-kill-variants-of-the-three-step-path) passed natively in the [three-step process evidence](../experiments/phase3/document-three-step-process-evidence-2026-11-29.json).
@@ -1396,7 +1398,7 @@ What the fixture cannot probe without an engine change:
 - Single-process mode has no probe for the pending pipeline's event loop.
 
 A sibling whose pending navigation runs in the failed event loop has [its own section](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop).
-The case does not cover a sibling whose pending navigation runs in a third event loop. It has no negative control.
+A sibling whose pending navigation runs in a third event loop has [its own section](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop). The case has no negative control.
 A control that closes the sibling's pending pipeline would be an engine change, so the fixture does not carry one.
 
 ### Exit and kill variants of the sibling case
@@ -1476,7 +1478,7 @@ What the fixture cannot probe without an engine change:
 - Frame A's process. The process probes read the newest frame, which is Frame B.
 - The pending pipeline's event loop in single-process mode. Frame A's closed pipeline is the evidence.
 
-The case does not cover a sibling whose pending navigation runs in a third event loop. It has no negative control.
+A sibling whose pending navigation runs in a third event loop has [its own section](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop). The case has no negative control.
 
 ### Exit and kill variants of the failed-loop sibling case
 
@@ -1484,6 +1486,76 @@ The case does not cover a sibling whose pending navigation runs in a third event
 The markers are `frame-sibling-failed-loop-process-exit` and `frame-sibling-failed-loop-process-kill`. Each runs after the sibling variant of the same kind.
 Both cases use the same fixture function and the same checks as the script-thread case. The reason of the one notice is `Content process disconnected`.
 The probe ends the process of Frame B's pending pipeline. That process is Frame A's fixture-owned process. The parent's process stays alive.
+Both cases passed natively in three repeats. See [Local evidence](#local-evidence).
+
+## Sibling frame with a pending navigation in a third event loop
+
+The [sibling case](#sibling-frame-with-a-pending-navigation-in-the-parents-event-loop) holds a sibling's navigation in the top-level document's event loop.
+The [failed-loop sibling case](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) holds it in the failed frame's event loop.
+This case holds it in a third event loop, which is neither the parent's nor the failed frame's.
+Frame A is the failed frame. Frame B is its sibling. Frame B has a healthy current document in the parent's event loop, and its pending navigation goes to a third site.
+
+The owner decision on containment gives the required result.
+Frame B is not in the failed event loop, so neither its current document nor its pending navigation may close. Only Frame A fails.
+
+`frame-sibling-third-loop-failure` runs last in `frame-paths` in both modes, after the failed-loop sibling case. It adds no engine change.
+It uses the fixture function, layout, and checks of the sibling case, with one more variant of the frame path.
+The top-level document is on the fixture origin and has two frames.
+Frame B comes first. It starts at a path on the fixture origin, so its document runs in the top-level document's event loop.
+Frame A comes last, because the frame probes read the newest child frame. It is cross-site and runs in an event loop of its own.
+After the top-level load completes, a host evaluation sets Frame B's `src` to a held path on a third site, `sibling-target.invalid`.
+The new pipeline is Frame B's pending change. It runs in a new event loop for that site.
+The host withholds the response, so the pending pipeline has no document.
+The pending-pipeline probe reads the newest pending change of any child frame. Here that change is Frame B's, because Frame A has none.
+
+Before the failure, the fixture requires two frames in the child frames probe. Frame B is live, has no crash details, and has a pending change.
+Its event loop identifier differs from Frame A's.
+In multiprocess mode, Frame B's pending pipeline runs in a process that differs from the host's, the parent's, Frame A's, and the independent view's.
+
+The host then unwinds Frame A's script thread through the frame probe, with the parent's script thread held at a barrier.
+Inside the barrier, the fixture requires:
+
+- One frame failure notice with the active top-level document as the root, `active: true`, and one step. The step holds Frame A's browsing context and its current pipeline.
+  The notice lists no other frame, so Frame B is not in it.
+- No revocation, no crash notification, and no terminal callback for the top-level document. The parent-loop popup keeps its scope too.
+- Frame A's pipeline closed. Frame B's record equal to its record before the failure, with its pending change.
+
+After release, the eight held callbacks complete in the same document, and the retained replies of the top-level document and the popup pass the host allocation check.
+Frame A then has a new live pipeline whose crash details begin with the exact reason, and it has no pending pipeline.
+The crash page's event loop differs from the failed event loop and from Frame B's.
+In multiprocess mode, the crash page's process differs from the host's, the parent's, the failed process, and Frame B's pending process.
+Frame B's record still equals its record before the failure. In multiprocess mode, the pending-pipeline probe still reports the same third process.
+The history length is still one.
+
+The host then answers the withheld response with a document that sets a marker and posts `sibling-navigated` to its parent.
+The parent's view shows that message, and `SecurityError` for both frames, because Frame B's new document is on the third site.
+Frame B then has a new live pipeline with no crash details and no pending change.
+Its event loop differs from the parent's, the failed event loop, and the crash page's. The history length is two.
+Frame A's crash page pipeline and crash details do not change.
+After 300 milliseconds, the top-level document keeps its identity, readiness, and scope, and the engine reports no error.
+The parent still has one notice, no crash notification reaches it, and the popup gets no notice.
+Reload replaces the top-level document, and both frames load their original documents again, with no crash page and no pending change. A new URL recovers.
+
+The observed engine behavior matches the required behavior. The patch needed no change.
+`contained_failed_frames` reads only the pipelines of the failed event loop, so Frame B's pending pipeline is not a candidate.
+The patch closes the pending pipelines of the failed frame only, so Frame B's pending pipeline stays open.
+No owner question follows from this result.
+
+What the fixture cannot probe without an engine change:
+
+- Frame B's pending pipeline has no identifier in any probe. The fixture checks the pending flag, the multiprocess process, and the completed navigation after release.
+- The process of Frame B's new document. The frame process probe reads the newest frame, which is Frame A.
+  The event loop identifier is the evidence that the new document runs outside the parent's, the failed, and the crash page's event loops.
+- The pending pipeline's event loop in single-process mode before the navigation completes. The site rule and the completed document's event loop identifier are the evidence.
+
+The case has no negative control. A control that closes Frame B's pending pipeline would be an engine change.
+
+### Exit and kill variants of the third-loop sibling case
+
+`processes` also runs this layout with a content-process exit and with a host SIGKILL.
+The markers are `frame-sibling-third-loop-process-exit` and `frame-sibling-third-loop-process-kill`. Each runs after the failed-loop sibling variant of the same kind.
+Both cases use the same fixture function and the same checks as the script-thread case. The reason of the one notice is `Content process disconnected`.
+The probe ends Frame A's fixture-owned process only. The parent's process and the process of Frame B's pending pipeline stay alive.
 Both cases passed natively in three repeats. See [Local evidence](#local-evidence).
 
 ## JavaScript URL crash page
@@ -1952,6 +2024,8 @@ Fixture markers establish test order, without authentication claims.
 | Parent-loop pending process exit and kill (multiprocess only) | The failed frame's own process exits or is killed while its pending navigation waits in the parent's process. The parent's process stays alive, and the same checks pass. |
 | Sibling pending navigation in the failed event loop | A loaded cross-site frame fails while its sibling's navigation to the same site waits in the failed event loop. The sibling's current document runs in the parent's event loop. The parent keeps its document and scope, and eight held callbacks succeed. One notice names the failed frame's current pipeline and the sibling's pending pipeline. Both frames get error pages. The sibling's error page replaces its current entry, back reaches its first document, and forward restores the error page. Reload and a new URL recover. |
 | Failed-loop sibling process exit and kill (multiprocess only) | The failed frame's process, which holds the sibling's pending pipeline, exits or is killed. The parent's process stays alive, and the same checks pass. |
+| Sibling pending navigation in a third event loop | A loaded cross-site frame fails while its sibling's navigation to a third site waits in a third event loop. The parent keeps its document and scope, and eight held callbacks succeed. One notice names only the failed frame. The sibling keeps its document and pending navigation. After release, its navigation completes in the third event loop, and the crash page stays. Reload and a new URL recover. |
+| Third-loop sibling process exit and kill (multiprocess only) | The failed frame's process exits or is killed. The parent's process and the sibling's pending process stay alive, and the same checks pass. |
 | Child-started frame navigation process exit and kill (multiprocess only) | The same two cases end the child's process. In the same-site case, the probe shows the pending pipeline in the failed process. |
 | Pending traversal inside a frame | Back inside a frame starts a traversal whose new pipeline waits alone in a new event loop, after an earlier failure. That event loop fails. The parent keeps its document and receives a second notice, the host receives the traversal's completion, and a second error page replaces the first. |
 | Pending traversal process exit and kill (multiprocess only) | Both failures end the frame's process and then the pending pipeline's process. The same checks pass. |
@@ -1978,11 +2052,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (60 cases), `frames` (10 cases), and `frame-paths` (14 cases), in that order.
-Multiprocess mode then runs `processes` (59 cases).
+Both modes run `documents` (60 cases), `frames` (10 cases), and `frame-paths` (15 cases), in that order.
+Multiprocess mode then runs `processes` (61 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 84 cases. Multiprocess mode runs 143 cases.
+Each repeat must cover each case once. Single-process mode runs 85 cases. Multiprocess mode runs 146 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2070,7 +2144,15 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
-The [failed-loop sibling evidence](../experiments/phase3/document-sibling-failed-loop-evidence-2026-11-30.json) records this checkpoint, from `c35b826` with the unchanged patch hash `9f829d18…`.
+The [third-loop sibling evidence](../experiments/phase3/document-sibling-third-loop-evidence-2026-11-30.json) records this checkpoint, from `ea5d8c0` with the unchanged patch hash `9f829d18…`.
+It adds the [third-loop sibling case](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) to `frame-paths`, and its exit and kill variants to `processes`.
+The runs passed on the host in three repeats of each mode: 85 cases in single-process mode and 146 in multiprocess mode. No fixture change was needed after the first development run.
+Part times in seconds: single-process `documents` 8.1 to 8.3, `frames` 8.2 to 8.6, `frame-paths` 12.9 to 13.3.
+Multiprocess `documents` 44.8 to 45.9, `frames` 24.9 to 25.5, `frame-paths` 44.2 to 45.8, `processes` 44.7 to 45.1, each against an 80-second fixture deadline. The runner took 1:37 and 8:09 of wall time.
+The new shared case added about 0.7 seconds to the single-process `frame-paths` part and about 2 to 3 seconds to the multiprocess one. The two new process cases added about 1.6 to 1.9 seconds to `processes`.
+The evidence records no negative control.
+
+The [failed-loop sibling evidence](../experiments/phase3/document-sibling-failed-loop-evidence-2026-11-30.json) records the previous runs, from `c35b826` with the unchanged patch hash `9f829d18…`.
 It adds the [failed-loop sibling case](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop) to `frame-paths`, and its exit and kill variants to `processes`.
 The runs passed on the host in three repeats of each mode: 84 cases in single-process mode and 143 in multiprocess mode. No fixture change was needed after the first development run.
 They are also the first native runs of the [page timer open](#page-timer-open), [loading child open](#loading-child-open), and [parser-blocking open](#parser-blocking-open) cases. All three passed in both modes.
