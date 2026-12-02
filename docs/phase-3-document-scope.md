@@ -320,7 +320,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 88 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 94 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -343,6 +343,7 @@ The [sibling frame with a pending navigation in the failed event loop](#sibling-
 The [sibling frame with a pending navigation in a third event loop](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop) adds one shared case and two multiprocess cases, for a total of 146.
 The [`javascript:` URL document in a frame](#javascript-url-document-in-a-frame) adds one shared case and two multiprocess cases, for a total of 149.
 The [embedder load and evicted entry cases](#embedder-load-and-evicted-entry) add two shared cases. Multiprocess mode now runs 151 cases.
+The [link and CSP sources](#link-and-content-security-policy-sources) add six shared cases and four multiprocess cases. Multiprocess mode now runs 161 cases.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -2115,8 +2116,52 @@ Two negative controls each edit one function in a separate preparation of the un
 The first restores the default parameters for the embedder load. It fails `inherited-sandbox-embedder-load` at the first embedder load, with the origin `https://frame-site.invalid`.
 The second restores the default parameters in the history rebuild. The embedder load case passes, and `inherited-sandbox-evicted-entry` fails at the rebuilt first entry, with the origin `https://bulwark.invalid`.
 
-The cases cover one source of inherited flags and a set that allows scripts. No fixture checks an inherited set that blocks scripts, because the frame needs scripts to open the popup.
+The cases cover three sources of inherited flags, with a set that allows scripts. The [link and CSP sources](#link-and-content-security-policy-sources) have their own cases. No fixture checks an inherited set that blocks scripts, because each opener needs scripts to open the popup.
 A rebuilt frame entry and a discarded document have no fixture.
+
+### Link and Content-Security-Policy sources
+
+The owner's 2026-12-01 decisions add two sources of inherited flags. The first is a popup that the activation of a `target=_blank` link opens, in a frame with `sandbox='allow-scripts allow-popups'`. The second is a popup of a top-level document whose response has `Content-Security-Policy: sandbox allow-scripts allow-popups`.
+Neither source uses `allow-popups-to-escape-sandbox`. The engine patch is unchanged. Every new case passed on its first run, so no source dropped the inherited flags.
+
+The fixture takes the source as a parameter of the three functions that the frame source's cases call. The frame source's case names, markers, and PASS details are unchanged. Its failure case now opens its popup through the helper that its evicted-entry case already used.
+The link opener is `/inherited-sandbox-link-opener`. Its frame, `/inherited-sandbox-link-frame`, holds a link with `target=_blank` and `href=/inherited-sandbox-popup`. The frame calls `click()` on the link when its parent posts a message. The opener page also holds an unsandboxed link, for the control popup.
+The CSP opener is `/inherited-sandbox-csp-opener`. The fixture's intercepted response for that path has the CSP header. The popup's own pages have no header, so the popup's flags can come only from inheritance. The fixture first checks that the opener's own origin is `null`, which shows that the header applied. The host asks the opener to run `window.open`.
+
+What the source reading shows, and what it does not:
+
+- A link with `target=_blank` and `window.open()` both reach `create_auxiliary_browsing_context`, which reads the opener document's active sandboxing flag set. The constellation's popup sandboxing flag set, the stored target snapshot flags, and the history rebuild read the popup, not the opener.
+  These steps are the same for every source in the reading. The reading is not a test, so the fixture repeats each case for each source. The cost is small in multiprocess mode: the six shared cases add about 12 seconds to `documents`, and the four process cases add about 3 seconds to `processes`.
+- The sources differ before that function. A frame's flags come from its `sandbox` attribute and the creation flags of the frame's document. CSP-derived flags enter the document's active flag set when the response arrives, and the creation flag set does not hold them.
+  A link navigation also builds its own load data. It takes the creation flags of the link's document. `window.open` takes those of the target document.
+- A link in a document with a CSP sandbox has no fixture. Its load data would carry the link document's creation flags, which lack the CSP-derived flags. The effect is not checked.
+
+Cases for each source, with the names `inherited-sandbox-link-` and `inherited-sandbox-csp-`:
+
+- `embedder-load` in `documents`. The first popup page has the origin `null` and runs scripts, and two embedder loads, one cross-site and one on the opener's site, keep that. The link source starts from the page that the link opens, because a link always has a URL. The CSP source opens a popup with no URL, as the frame source does.
+  The link source's control, a popup from the opener's own unsandboxed link, keeps the origin of its site through an embedder load. The CSP source has no such control, because the opener's own document is sandboxed. The frame source's control covers a view without inherited sandboxing.
+- `evicted-entry` in `documents`. History eviction closes the first entry, and back rebuilds it with the origin `null`, running scripts, and no page state.
+- `crash-reload` in `documents`, and `process-exit` and `process-kill` in `processes`. These are the frame source's three failure cases: reload from the crash page, back to the page that recovery closed, the embedder's next page, and the rebuilt crash page. Each failure kind runs for each source, because the failure kinds differ in what they stop.
+  In multiprocess mode the popup, the opener, and, for the link source, the sandboxed frame, run in separate processes, and the failures leave the opener's and the frame's processes in place. The CSP opener has no frame.
+
+Each source adds three shared cases and two process cases. The runner expects 68 cases in `documents` (was 62), 94 in single-process mode (was 88), 67 in `processes` (was 63), and 161 in multiprocess mode (was 151).
+The checks read the origin and whether scripts run. They do not read each flag.
+
+The native runs passed in three repeats of each mode. The multiprocess `documents` part now takes 60.1 to 60.5 seconds against an 80-second fixture deadline, 75 percent. It took 47 seconds before. The `processes` part takes 49.3 to 49.4 seconds, against 46.5 before. About 20 seconds of the `documents` deadline remain.
+
+Each source has one negative control. Each edits one copied `servo-script` source in its own preparation of the unchanged patch. Each ran against the full parts, three runs of each in each mode, and in isolated runs of a fixture copy that runs one case first and alone.
+
+- The CSP control reads the popup's sandboxing flag set from the opener's creation flags instead of its active flags, in `create_auxiliary_browsing_context`. CSP-derived flags then do not reach the popup. `documents` failed in all six runs at `inherited-sandbox-csp-embedder-load`, with the origin `https://frame-site.invalid` in the first embedder load. `processes` failed in all three runs at `inherited-sandbox-csp-process-exit`. The frame and link cases passed, because a frame's creation flags hold its attribute.
+  The isolated runs failed in all 24: the three `documents` cases in both modes, and the exit and kill variants. The error text varied between runs, `The popup did not load` or `The popup did not inherit the frame's flags`. The cause of the variation is not established.
+- The link control gives a link navigation's load data an empty creation flag set in `follow_hyperlink`. `documents` failed in all six runs at `inherited-sandbox-link-evicted-entry`, and `processes` in all three at `inherited-sandbox-link-process-exit`. `inherited-sandbox-link-embedder-load` passes under it. The isolated runs failed in all 18: the evicted-entry and crash-reload cases in both modes, and the exit and kill variants. The embedder load case passed in all six isolated runs.
+  The failures were a `SecurityError` from a marker read in the popup, and the check that the popup runs in its own process (the earlier fixture's message). The cause of the `SecurityError` is not established.
+- `frames` and `frame-paths` passed in all runs of both controls, because they have no inherited sandbox case.
+- An unmodified preparation with the same fixture copy passed all 16 isolated runs.
+
+Each control stops at its first failure. The full `documents` part under the CSP control never reaches `inherited-sandbox-csp-evicted-entry` and `-crash-reload`, and the full `processes` part never reaches a kill variant. The isolated runs reach them.
+The controls and the first native runs used a fixture with the hash `10cf570b…`. The final fixture (`4cd51c13…`) differs from it only in a failure message. The frame and link sources keep the original message `The opener, its sandboxed frame, and the popup did not run in three processes`, and the CSP source has its own two-process message. The native runs were repeated with the final fixture. The controls were not. The link control's `processes` logs print the earlier text, `did not run in separate processes`.
+A general rename of that message is a proposal for the owner. It is not made.
+The [evidence](../experiments/phase3/document-inherited-sources-evidence-2026-12-01.json) has the diffs, hashes, and run logs.
 
 ## Backend loss audit
 
@@ -2280,11 +2325,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (62 cases), `frames` (11 cases), and `frame-paths` (15 cases), in that order.
-Multiprocess mode then runs `processes` (63 cases).
+Both modes run `documents` (68 cases), `frames` (11 cases), and `frame-paths` (15 cases), in that order.
+Multiprocess mode then runs `processes` (67 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 88 cases. Multiprocess mode runs 151 cases.
+Each repeat must cover each case once. Single-process mode runs 94 cases. Multiprocess mode runs 161 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2371,6 +2416,12 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [inherited sources evidence](../experiments/phase3/document-inherited-sources-evidence-2026-12-01.json) records this checkpoint, from `2b0288a`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
+It adds fixtures for a popup from a `target=_blank` link in a sandboxed frame and for a popup from a document with a CSP `sandbox` directive, and records one negative control for each. See [link and CSP sources](#link-and-content-security-policy-sources). The runner expects 68 cases in `documents`, 67 in `processes`, 94 in single-process mode, and 161 in multiprocess mode.
+The native runs passed on the host in three repeats of each mode, with 94 and 161 cases. The binary hash is `9430a53d…`. The build used the main checkout's cached target directory.
+Part times in seconds: single-process `documents` 9.0 to 11.3, `frames` 8.9 to 9.0, `frame-paths` 13.0. Multiprocess `documents` 60.1 to 60.5, `frames` 28.0 to 28.1, `frame-paths` 44.7 to 44.8, `processes` 49.3 to 49.4, each against an 80-second fixture deadline. The runner took 1:43 and 9:15 of wall time.
+All 12 runner tests passed.
 
 The [frame load data evidence](../experiments/phase3/document-frame-javascript-load-data-evidence-2026-12-01.json) records this checkpoint, from `ccf322c`. The engine patch changed. Its hash became `8e266d89…`. The fixture changed. The runner, its tests, and the case counts (88 and 151) did not.
 It adds the [load data probe](#the-load-data-probe) and its assertions in the three frame `javascript:` URL cases, and records [the control](#control-for-the-frame-javascript-url-cases) that keeps the result in the frame's crash load data. The control fails the three cases. The full `processes` part stops at the exit variant, and isolated runs of a fixture copy reached the kill variant.

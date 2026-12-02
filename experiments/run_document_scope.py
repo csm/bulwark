@@ -26,6 +26,10 @@ DOCUMENT_CASES = {
     "pending-navigation-failure", "crash-recovery-history", "crash-history-reload",
     "inherited-sandbox-embedder-load", "inherited-sandbox-evicted-entry",
     "inherited-sandbox-crash-reload",
+    "inherited-sandbox-link-embedder-load", "inherited-sandbox-link-evicted-entry",
+    "inherited-sandbox-link-crash-reload",
+    "inherited-sandbox-csp-embedder-load", "inherited-sandbox-csp-evicted-entry",
+    "inherited-sandbox-csp-crash-reload",
     "headers-before-parse-failure", "parser-blocked-failure", "about-blank-failure",
     "about-blank-write-failure", "srcdoc-parser-blocked-failure",
     "document-write-parser-blocked-failure", "document-open-write-failure",
@@ -88,6 +92,8 @@ PROCESS_CASES = {
     "frame-traversal-process-exit", "frame-traversal-process-kill",
     "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
     "inherited-sandbox-process-exit", "inherited-sandbox-process-kill",
+    "inherited-sandbox-link-process-exit", "inherited-sandbox-link-process-kill",
+    "inherited-sandbox-csp-process-exit", "inherited-sandbox-csp-process-kill",
 }
 # The processes part ends content processes, so it runs only in multiprocess mode.
 PARTS = {
