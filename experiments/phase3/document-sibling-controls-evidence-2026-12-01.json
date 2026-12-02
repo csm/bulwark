@@ -1,0 +1,1058 @@
+{
+ "recorded_utc": "2026-12-02T05:20:06.662278+00:00",
+ "scope": "Recorded negative controls for the healthy-sibling cases (frame-sibling-pending-failure, frame-sibling-third-loop-failure, frame-sibling-failed-loop-failure and their -process-exit and -process-kill variants), from the owner's 2026-12-01 decision. The engine patch, the fixture, the runner, and the case counts (88 single-process, 151 multiprocess) are unchanged. The control runs are direct invocations of private binary copies, not runner runs. A fresh unmodified build ran the runner natively in three repeats of each mode. Count note: the audit had two sibling edits and a third edit for the frame javascript: URL case, which no case detects. The decision's 'three one-line edits' is read as two edits that cover the three sibling cases. The third edit becomes the javascript: URL control under next step 2.",
+ "task": "docs/handoff.md next step 1: record the three healthy-sibling edits as negative controls. Run each against the full parts, and reach the kill variants.",
+ "baseline": {
+  "head": "ab6e37d",
+  "note": "The working tree holds only documentation and this evidence. The previous native runs are in document-inherited-embedder-load-evidence-2026-11-30.json, with patch hash ec2ebebf and binary hash ac79a7ec."
+ },
+ "engine_patch": {
+  "patch_sha256": "ec2ebebff02ea8bfe63a88100092be14bd7800953838c1467080abecc2af9c81",
+  "changed": false,
+  "note": "Each preparation applied the unchanged patch with patch -F 0 (prepare_document_scope.py). The edit was made afterward, in one copied engine source of that preparation."
+ },
+ "configuration": {
+  "cargo_features": [
+   "document-scope-multiprocess"
+  ],
+  "content_sandbox": false,
+  "hard_fail": false,
+  "build_environment": {
+   "CARGO_INCREMENTAL": "0",
+   "CARGO_PROFILE_DEV_DEBUG": "line-tables-only"
+  },
+  "deadlines_seconds": {
+   "single_process_part_fixture": 30,
+   "multiprocess_part_fixture": 80
+  }
+ },
+ "method": {
+  "full_parts": "Direct runs of the checked-in fixture's frames, frame-paths, and processes parts from a private binary copy of each control, three runs in each mode (processes only in multiprocess mode). The documents part has no frame case and was not run under the controls.",
+  "isolated_copy": "The control's own preparation also holds a fixture copy. The copy honors two environment variables, E4_CONTROL_CASE (sibling-pending, sibling-third-loop, or sibling-failed-loop) and E4_CONTROL_MODE (script, exit, or kill). With them set, the frame-paths part (script) or the processes part (exit or kill) runs that one case and returns, before any other case. Each variant therefore runs first and alone, and the kill variant is reached. With the variables unset the copy behaves as the checked-in fixture. The copy is one file in each candidate directory. The repository's fixture is unchanged.",
+  "fixture_copy_diff": "--- target/ctl/document_scope.orig.rs\t2026-12-01 20:55:15\n+++ target/phase3-nc-sibling/candidate/experiments/e4-dom-channel/src/document_scope.rs\t2026-12-01 20:55:34\n@@ -11538,6 +11538,16 @@\n     multiprocess: bool,\n     (failure, recovered): (&WebView, DocumentIdentity),\n ) -> Result<()> {\n+    // Control copy: E4_CONTROL_CASE runs one healthy-sibling case first and alone.\n+    if let Ok(case) = std::env::var(\"E4_CONTROL_CASE\") {\n+        if std::env::var(\"E4_CONTROL_MODE\").as_deref() == Ok(\"script\") {\n+            control_sibling_case(\n+                servo, context.clone(), deadline, engine_errors, multiprocess,\n+                (failure, recovered), &case, ParseFailure::ScriptThread,\n+            )?;\n+            return Ok(());\n+        }\n+    }\n     // One failure ends several frames of a view, or a frame and the frame inside it.\n     for (group, name) in [\n         (FrameGroup::Siblings, \"frame-siblings-failure\"),\n@@ -11693,6 +11703,38 @@\n     Ok(())\n }\n \n+// Control copy helper: runs one healthy-sibling case with the given failure mode.\n+fn control_sibling_case(\n+    servo: &Servo,\n+    context: Rc<dyn RenderingContext>,\n+    deadline: Instant,\n+    engine_errors: &BackendErrors,\n+    multiprocess: bool,\n+    (failure, recovered): (&WebView, DocumentIdentity),\n+    case: &str,\n+    mode: ParseFailure,\n+) -> Result<()> {\n+    let name = match mode {\n+        ParseFailure::ScriptThread => format!(\"frame-{case}-failure\"),\n+        ParseFailure::ProcessExit => format!(\"frame-{case}-process-exit\"),\n+        _ => format!(\"frame-{case}-process-kill\"),\n+    };\n+    let detail = match case {\n+        \"sibling-failed-loop\" => frame_sibling_failed_loop_failure(\n+            servo, context, deadline, engine_errors, multiprocess,\n+            (failure, recovered), mode,\n+        )?,\n+        _ => frame_path_failure(\n+            servo, context, deadline, engine_errors, multiprocess,\n+            (failure, recovered),\n+            if case == \"sibling-pending\" { FramePath::SiblingPending } else { FramePath::SiblingThirdLoop },\n+            mode,\n+        )?,\n+    };\n+    println!(\"S1 {name}: PASS ({detail})\");\n+    Ok(())\n+}\n+\n // The processes part: content-process exit and kill. It runs only in multiprocess mode.\n fn process_cases(\n     servo: &Servo,\n@@ -11702,6 +11744,19 @@\n     (failure, failure_delegate, recovered): (&WebView, &Delegate, DocumentIdentity),\n ) -> Result<()> {\n     let multiprocess = true;\n+    // Control copy: E4_CONTROL_CASE and E4_CONTROL_MODE (exit or kill) run one variant first and alone.\n+    if let Ok(case) = std::env::var(\"E4_CONTROL_CASE\") {\n+        let mode = match std::env::var(\"E4_CONTROL_MODE\").as_deref() {\n+            Ok(\"exit\") => ParseFailure::ProcessExit,\n+            Ok(\"kill\") => ParseFailure::ProcessKill,\n+            _ => return Err(anyhow::anyhow!(\"E4_CONTROL_MODE must be exit or kill\")),\n+        };\n+        control_sibling_case(\n+            servo, context.clone(), deadline, engine_errors, multiprocess,\n+            (failure, recovered), &case, mode,\n+        )?;\n+        return Ok(());\n+    }\n     for (kill, name, path, how) in [\n         (\n             false,\n",
+  "fixture_copy_diff_sha256": "40bba9be27675447fb45abf174f41088e730f05ef764e4ae28aa2d34720af9ac",
+  "fixture_copy_sha256": "c471ef90e44d37cab44a5d0e1aa29cb213b3432696d140dc6267d7e98a91184e",
+  "checked_in_fixture_sha256": "e7b3cd166154563b879dc520c2769ce3bb3afe11107badb21a1ab1ac74d0f1f7",
+  "run_counts": "Per control and per target case: three single-process frame-paths runs, three multiprocess frame-paths runs, three multiprocess processes runs for the exit variant, and three for the kill variant. Per control, three runs of each full part in each mode that it has."
+ },
+ "negative_controls": [
+  {
+   "name": "close loop selects every pending change of the view",
+   "target_cases": [
+    "sibling-pending",
+    "sibling-third-loop"
+   ],
+   "edit": "In a separate preparation of the unchanged patch, servo-constellation/constellation.rs contained_failed_frames: the loop that closes a failed frame's healthy pending pipelines no longer selects pending changes by the failed frame's browsing context. The filter is replaced by one that keeps every pending change of the contained view. This over-broad close is one plausible regression. The edit is the one that the 2026-11-30 audit found, rebuilt here in a new preparation.",
+   "edit_diff": "--- ctl/constellation.orig.rs\t2026-12-01 20:51:43\n+++ phase3-nc-sibling/sources/servo-constellation/constellation.rs\t2026-12-01 20:51:43\n@@ -3783,7 +3783,7 @@\n                 .iter()\n                 .filter_map(|webview_id| self.webviews.get(webview_id))\n                 .flat_map(|webview| webview.pending_changes.iter())\n-                .filter(|change| change.browsing_context_id == frame.browsing_context_id)\n+                .filter(|_| { let _ = frame; true })\n                 .map(|change| change.new_pipeline_id)\n                 .filter(|pipeline_id| !crashed_pipelines.contains(pipeline_id))\n                 .collect();\n",
+   "edit_diff_sha256": "1c0b97d6b5410041681d38c4d715f738feb3eacfc043a04bdb15c6bf03a56186",
+   "edited_source_sha256": "64503b3a8a6a31e769c0545d01445190c646ddf5a3a2cb3256c8c92719740fea",
+   "unedited_source_sha256": "994e29c533e3a8a0604999f0373de540ae418df80d158ea1793e74a1f6baa847",
+   "preparation": "target/phase3-nc-sibling",
+   "binary": "target/e4-nc-sibling",
+   "binary_sha256": "c2965448654f0792e7348c8d8b8e62dec44a6fd20d74261d73393451e4edac32",
+   "build_log": "target/nc-sibling-build.log",
+   "build_log_sha256": "a3fd46ffe027663f55a9f1331d672fdbf380b0e059fd3298f692676c9575a233",
+   "isolated_binary": "target/e4-nc-sibling-iso",
+   "isolated_binary_sha256": "1b7749d4048f533e3fe9322abd48e053e4dafbbb141afe829dcf0ce302670e19",
+   "isolated_build_log": "target/nc-sibling-iso-build.log",
+   "isolated_build_log_sha256": "e9981a6cc036edb95bc9eead71fbfda8cb774e1dc275d495e4d3eb9f620bfcf2",
+   "full_part_runs": [
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/full-sibling-single-frames-1.log",
+     "log_sha256": "f8fb09df402709fb54187606d0a3498ad44fa35e99b9d9d2a7b32bf10352e425",
+     "cases_passed_before_failure": 11,
+     "summary": "S1 document-scope frames: PASS (11 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-single-frame-paths-1.log",
+     "log_sha256": "e8da1b0c2657ba14b99942cd42c47d028f02b9180abc5d952539b2a0df0e2362",
+     "cases_passed_before_failure": 12,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (64,2), parent: Some((0,31)), pipeline: (64,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(63)\") }, frames=[ChildFrame { context: (64,2), parent: Some(",
+     "failing_case": "frame-sibling-pending-failure",
+     "last_passing_case": "frame-parent-loop-pending-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/full-sibling-multi-frames-1.log",
+     "log_sha256": "2f94af6b4cd4c6c5deb09c9a2fa919be3adf416d07dd3ac3ba53963dfe4af0ad",
+     "cases_passed_before_failure": 11,
+     "summary": "S1 document-scope frames: PASS (11 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-multi-frame-paths-1.log",
+     "log_sha256": "24fb08fa1993f4a53ad63609580009fd71b064c2cdb9ad225af00540a6e7b8ca",
+     "cases_passed_before_failure": 12,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (64,2), parent: Some((0,31)), pipeline: (64,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(63)\") }, frames=[ChildFrame { context: (64,2), parent: Some(",
+     "failing_case": "frame-sibling-pending-failure",
+     "last_passing_case": "frame-parent-loop-pending-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-multi-processes-1.log",
+     "log_sha256": "3dee8ff6041bfafae0d8aaaf46402736a23bcbf083f012b32a941655572836d3",
+     "cases_passed_before_failure": 41,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (160,2), parent: Some((0,84)), pipeline: (160,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(159)\") }, frames=[ChildFrame { context: (160,2), parent: S",
+     "failing_case": "frame-sibling-pending-process-exit",
+     "last_passing_case": "frame-parent-loop-pending-process-exit"
+    },
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 2,
+     "status": 0,
+     "log": "target/ctl/logs/full-sibling-single-frames-2.log",
+     "log_sha256": "a3accf4a1649154c2205373977daf435eff6af45b1b5fb2248dab3f9f995e49e",
+     "cases_passed_before_failure": 11,
+     "summary": "S1 document-scope frames: PASS (11 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-single-frame-paths-2.log",
+     "log_sha256": "b0ec0aee52da80cf409afc2b427b9665d0508e3f132e1cc57c1a9603876bd87c",
+     "cases_passed_before_failure": 12,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (64,2), parent: Some((0,31)), pipeline: (64,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(63)\") }, frames=[ChildFrame { context: (64,2), parent: Some(",
+     "failing_case": "frame-sibling-pending-failure",
+     "last_passing_case": "frame-parent-loop-pending-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 2,
+     "status": 0,
+     "log": "target/ctl/logs/full-sibling-multi-frames-2.log",
+     "log_sha256": "c6ea5e1f7913b6269ca3e3e6972d9dd73bae3cea34b6b19f9718cb89b5def757",
+     "cases_passed_before_failure": 11,
+     "summary": "S1 document-scope frames: PASS (11 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-multi-frame-paths-2.log",
+     "log_sha256": "67ec5090f98cd72b4e3c83958173da1f24397b96e3c8bdb694fcd755a6b61881",
+     "cases_passed_before_failure": 12,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (64,2), parent: Some((0,31)), pipeline: (64,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(63)\") }, frames=[ChildFrame { context: (64,2), parent: Some(",
+     "failing_case": "frame-sibling-pending-failure",
+     "last_passing_case": "frame-parent-loop-pending-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-multi-processes-2.log",
+     "log_sha256": "6dff28fc999549ecc5185f85f13954b78c2c9f676e014872dcbd21fde207d9e7",
+     "cases_passed_before_failure": 41,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (160,2), parent: Some((0,84)), pipeline: (160,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(159)\") }, frames=[ChildFrame { context: (160,2), parent: S",
+     "failing_case": "frame-sibling-pending-process-exit",
+     "last_passing_case": "frame-parent-loop-pending-process-exit"
+    },
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 3,
+     "status": 0,
+     "log": "target/ctl/logs/full-sibling-single-frames-3.log",
+     "log_sha256": "cab21d6181e072eb0dc73a12469c4551a04f1cc3bd371cca68b284cd7b2b0f99",
+     "cases_passed_before_failure": 11,
+     "summary": "S1 document-scope frames: PASS (11 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-single-frame-paths-3.log",
+     "log_sha256": "038e6229765284d44120c7a16c865738c50a0845058cbc2048f3b776a88f15e3",
+     "cases_passed_before_failure": 12,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (65,2), parent: Some((0,31)), pipeline: (65,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(64)\") }, frames=[ChildFrame { context: (65,2), parent: Some(",
+     "failing_case": "frame-sibling-pending-failure",
+     "last_passing_case": "frame-parent-loop-pending-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 3,
+     "status": 0,
+     "log": "target/ctl/logs/full-sibling-multi-frames-3.log",
+     "log_sha256": "2b2efc7f1eddecf35d9817298b18ee9271a7b6ad2ca2f7de38fdb0cb09994765",
+     "cases_passed_before_failure": 11,
+     "summary": "S1 document-scope frames: PASS (11 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-multi-frame-paths-3.log",
+     "log_sha256": "a5a61e1f6d43dfb7e49811f0fc3fc1d10890407481d7bbae2da1a441dc44893e",
+     "cases_passed_before_failure": 12,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (64,2), parent: Some((0,31)), pipeline: (64,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(63)\") }, frames=[ChildFrame { context: (64,2), parent: Some(",
+     "failing_case": "frame-sibling-pending-failure",
+     "last_passing_case": "frame-parent-loop-pending-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/ctl/logs/full-sibling-multi-processes-3.log",
+     "log_sha256": "289d42cd20891adb5ee3b3014589d6ac390e587721e98729aa2ec455892fafe2",
+     "cases_passed_before_failure": 41,
+     "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (160,2), parent: Some((0,84)), pipeline: (160,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(159)\") }, frames=[ChildFrame { context: (160,2), parent: S",
+     "failing_case": "frame-sibling-pending-process-exit",
+     "last_passing_case": "frame-parent-loop-pending-process-exit"
+    }
+   ],
+   "full_part_result": "frame-paths failed in all six runs (three single-process, three multiprocess) at frame-sibling-pending-failure, and processes in all three runs at frame-sibling-pending-process-exit, all with exit status 1 and 'The failure changed the sibling frame': the sibling's pending pipeline had closed (pending: true expected, pending: false observed). The earlier parent-loop case and its exit variant passed first. frames passed in all six runs (11 cases, exit status 0), because it has no healthy-sibling case. The full parts never reach frame-sibling-failed-loop-failure, frame-sibling-third-loop-failure, or any kill variant: frame-paths stops at the pending case, which runs before them, and processes stops at its exit loop before the kill loop.",
+   "isolated_runs": {
+    "sibling-pending": {
+     "script-thread": [
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-single-frame-paths-1.log",
+       "log_sha256": "8654c3bf0da4fdd4d91ec6f390f1ffffbbe0115460c026e793161f96abf7ede9",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-multi-frame-paths-1.log",
+       "log_sha256": "73b04dfcf893e71ec56666ff50b399d555af4d4ffe637f1a31914253e90200bf",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-failure"
+      },
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-single-frame-paths-2.log",
+       "log_sha256": "e757204ad127ea165a34a2de92756e5e3e7866546ea886872d09363439851c9d",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-multi-frame-paths-2.log",
+       "log_sha256": "16ef698b4bc2c5c80293cc91086f2f1ac957fda19802c7a4651337d9d5d5f3ba",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-failure"
+      },
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-single-frame-paths-3.log",
+       "log_sha256": "6a4dd023e71c5e98d6e46ee5f18bd5a5ceb1f3a861c900684d184846db0b03fc",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-multi-frame-paths-3.log",
+       "log_sha256": "54a1121ea22ed4cb5324677873c7c5966d989c83e9e33e736172738c1022b17b",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-failure"
+      }
+     ],
+     "exit": [
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-exit-multi-processes-1.log",
+       "log_sha256": "7033f46eb7a7e9d6e498cb43d7686d06753e7c3b1d898fe9d9aec67d9e7d4ccd",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-process-exit"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-exit-multi-processes-2.log",
+       "log_sha256": "1cb24f4c0fd552f0f5b86cf34fb669a0a90800bd2271e64703915de9b427735c",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-process-exit"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-exit-multi-processes-3.log",
+       "log_sha256": "d8c881c38c6120a2ef945ec89d6347efd134add6d3e17c02e0f3bc605b9e646e",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-process-exit"
+      }
+     ],
+     "kill": [
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-kill-multi-processes-1.log",
+       "log_sha256": "6256e065858657cb3549d8968497fce701adaa4f0ab08057c4a3b067b25fa483",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-process-kill"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-kill-multi-processes-2.log",
+       "log_sha256": "36bdded6425e1ba4c091a18d4fc4f47ffad5abd0e7135d4199716251232329ee",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-process-kill"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-pending-kill-multi-processes-3.log",
+       "log_sha256": "d8c881c38c6120a2ef945ec89d6347efd134add6d3e17c02e0f3bc605b9e646e",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-pending-process-kill"
+      }
+     ]
+    },
+    "sibling-third-loop": {
+     "script-thread": [
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-single-frame-paths-1.log",
+       "log_sha256": "5e86eb265d738e56b2d9c84bb3dd62b56a1cbb3403cabaf3b14de251ea08b564",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-multi-frame-paths-1.log",
+       "log_sha256": "85ae71254e0ad761a08fffcb767a0f1844ffc613e74e3f6f007b7db2807dfb3e",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-failure"
+      },
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-single-frame-paths-2.log",
+       "log_sha256": "1bfa605dd0d5333560cb360e4e78fc4fe9288cae8e024ab775878b5c50a47670",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-multi-frame-paths-2.log",
+       "log_sha256": "eee5258a1e0dfd2c334705b83e809223f5bf0fd3da04f1fb5d55e1f3d572ab04",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-failure"
+      },
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-single-frame-paths-3.log",
+       "log_sha256": "d7aa73bba61548af9c5a5c5d27457d2b3ede744e579d01b3548649d546ab2483",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-multi-frame-paths-3.log",
+       "log_sha256": "1a705e82869979478d670518986bcc3d05c845becfeee68ec908445adeab2f59",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-failure"
+      }
+     ],
+     "exit": [
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-exit-multi-processes-1.log",
+       "log_sha256": "41d53a0c7bb6837b7f3363cfaa3b7575f0752a33fc0aa8b711e7bbf543cd86a6",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-process-exit"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-exit-multi-processes-2.log",
+       "log_sha256": "61eaf66c7fb487d0318884d24a662c4d49a09da7ee92e36130684fc7937dc867",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-process-exit"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-exit-multi-processes-3.log",
+       "log_sha256": "6e741757e76f2cc2dafb507551157049789184f997bc9f4a5edd325b33558bd3",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-process-exit"
+      }
+     ],
+     "kill": [
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-kill-multi-processes-1.log",
+       "log_sha256": "8047c6eb2399c1d567f38d76ef9dbfc36da72880a0e4ba566dff2f4d99e46462",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-process-kill"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-kill-multi-processes-2.log",
+       "log_sha256": "bf5bb833285ecbb9f9a33555851b0041e080b9e86d4d16d11ca4ca9cfa38975e",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-process-kill"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-sibling-sibling-third-loop-kill-multi-processes-3.log",
+       "log_sha256": "8ddfc3f940dcfb626714afe64e2f1ffbee6de4e2414cdc520db1692f1a982caf",
+       "cases_passed_before_failure": 0,
+       "error": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5), parent: Some((0,2)",
+       "failing_case": "frame-sibling-third-loop-process-kill"
+      }
+     ]
+    }
+   },
+   "interpretation": "Under the edit both cases fail on their own check, including the kill variants, which this record reaches for the first time. The edit is the audit's one-line over-broad close in contained_failed_frames. The full parts show that frame-sibling-pending-failure and its exit variant are the first failures of their parts, so those two cases are caught in the unmodified parts. The third-loop case and the kill variant of the pending case are caught only in the isolated copy, because the parts stop first. The control fails the two cases for the same reason: the sibling's pending pipeline is closed with the failed frame's."
+  },
+  {
+   "name": "failed pending pipeline is sent to the history list",
+   "target_cases": [
+    "sibling-failed-loop"
+   ],
+   "edit": "In a separate preparation of the unchanged patch, servo-constellation/constellation.rs contained_failed_frames: the test that sends a non-current pipeline to the history list drops its 'not pending' clause. A failed pending pipeline is then treated as an inactive history entry and names no frame. The edit is the one that the 2026-11-30 audit found, rebuilt here in a new preparation.",
+   "edit_diff": "--- ctl/constellation.orig.rs\t2026-12-01 20:51:43\n+++ phase3-nc-failedloop/sources/servo-constellation/constellation.rs\t2026-12-01 20:51:43\n@@ -3660,7 +3660,7 @@\n             let Some(context) = self.browsing_contexts.get(&pipeline.browsing_context_id) else {\n                 continue;\n             };\n-            if context.pipeline_id != *pipeline_id && !webview.pipeline_is_pending(*pipeline_id) {\n+            if context.pipeline_id != *pipeline_id {\n                 if let Some(load_data) = self.refresh_load_data(*pipeline_id) {\n                     history.push((pipeline.webview_id, context.id, *pipeline_id, load_data));\n                 }\n",
+   "edit_diff_sha256": "961e59412381d6e405afc0ce1034aac1f3f4ddc2865e3c4be0f8e872057f8560",
+   "edited_source_sha256": "8bf0e8d66aa4942f303b08e7ab9ad6aabdfde1d7469c0368aaf57c42acfddec1",
+   "unedited_source_sha256": "994e29c533e3a8a0604999f0373de540ae418df80d158ea1793e74a1f6baa847",
+   "preparation": "target/phase3-nc-failedloop",
+   "binary": "target/e4-nc-failedloop",
+   "binary_sha256": "22e926a6c93e0a90df29452ccf034079fec0a47b15d038e7289f75ab374776d7",
+   "build_log": "target/nc-failedloop-build.log",
+   "build_log_sha256": "8f6d1ca2336ac7eeb1b8564335874cd257917ac7b5d13caaaef5a2d0fe1ff9d7",
+   "isolated_binary": "target/e4-nc-failedloop-iso",
+   "isolated_binary_sha256": "3cb374539c5d2b2fc3be37b9527af642ca9259ee5c6114574d7850deff078fa0",
+   "isolated_build_log": "target/nc-failedloop-iso-build.log",
+   "isolated_build_log_sha256": "271b347dcf3e0502ffaef2330b403b63da5578297cabf26b2ee94ec87059cff7",
+   "full_part_runs": [
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 1,
+     "status": 139,
+     "log": "target/ctl/logs/full-failedloop-single-frames-1.log",
+     "log_sha256": "c6ecd7788d4a00d33d70033893f96dc3e3a9a276449ba8a5dde6bc2d2fd119c8",
+     "cases_passed_before_failure": 3,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (16,2), pipeline_id: (16,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,21), incarnation: 35 }), active: true, frames: ",
+     "failing_case": "cross-site-frame-pending-navigation-failure",
+     "last_passing_case": "same-site-frame-pending-navigation-failure"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 139,
+     "log": "target/ctl/logs/full-failedloop-single-frame-paths-1.log",
+     "log_sha256": "f0ebcdd48d7caeebcb4203a26c6487a0fa0f6ee643999d4301ea6bec9259a6ae",
+     "cases_passed_before_failure": 7,
+     "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,46), incarnation: 103 }), frames: [FailedFrame { browsing_context_id: (39,2), pipeline_id: (39,4), pending_pipeline_id: None, path: FramePath { document:",
+     "failing_case": "frame-child-same-site-navigation-failure",
+     "last_passing_case": "frame-child-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-frames-1.log",
+     "log_sha256": "cae8bfa53aad3ba3b8578a486559dc482b282abd02a6ff1066dbb58b94ef1c7b",
+     "cases_passed_before_failure": 3,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (16,2), pipeline_id: (16,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,21), incarnation: 1 }), active: true, frames: [",
+     "failing_case": "cross-site-frame-pending-navigation-failure",
+     "last_passing_case": "same-site-frame-pending-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-frame-paths-1.log",
+     "log_sha256": "12f00983837757478159a6bfd92cd4ea2a12c9519297d2db42f5109444fdec81",
+     "cases_passed_before_failure": 7,
+     "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,46), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (39,2), pipeline_id: (39,4), pending_pipeline_id: None, path: FramePath { document: S",
+     "failing_case": "frame-child-same-site-navigation-failure",
+     "last_passing_case": "frame-child-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-processes-1.log",
+     "log_sha256": "0121ede52953f98ddf6122f6606b67d312c24786c09d4ca0a85a2808c48c625c",
+     "cases_passed_before_failure": 16,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (47,2), pipeline_id: (47,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,69), incarnation: 1 }), active: true, frames: [",
+     "failing_case": "cross-site-frame-pending-process-exit",
+     "last_passing_case": "same-site-frame-pending-process-exit"
+    },
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 2,
+     "status": 139,
+     "log": "target/ctl/logs/full-failedloop-single-frames-2.log",
+     "log_sha256": "7482f697e4e8bcee7aeb5443cd2c3c37849f19783bfdb1afe3976b2345d1689e",
+     "cases_passed_before_failure": 3,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (16,2), pipeline_id: (16,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,21), incarnation: 35 }), active: true, frames: ",
+     "failing_case": "cross-site-frame-pending-navigation-failure",
+     "last_passing_case": "same-site-frame-pending-navigation-failure"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-single-frame-paths-2.log",
+     "log_sha256": "83f256fca297234aacf38a0d7ca451d1fd1eb730c007b30d1b86c957795fd34f",
+     "cases_passed_before_failure": 7,
+     "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,46), incarnation: 104 }), frames: [FailedFrame { browsing_context_id: (39,2), pipeline_id: (39,4), pending_pipeline_id: None, path: FramePath { document:",
+     "failing_case": "frame-child-same-site-navigation-failure",
+     "last_passing_case": "frame-child-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-frames-2.log",
+     "log_sha256": "9a3efbc71307d6805cc1c216fd6d4422ae84ca221d5a8f0f863c300d4be3237f",
+     "cases_passed_before_failure": 3,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (16,2), pipeline_id: (16,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,21), incarnation: 1 }), active: true, frames: [",
+     "failing_case": "cross-site-frame-pending-navigation-failure",
+     "last_passing_case": "same-site-frame-pending-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-frame-paths-2.log",
+     "log_sha256": "e1b43bba4af4ce751a52090d0402a8f7a8c32576ebe7663b29fb45202ab3c6e9",
+     "cases_passed_before_failure": 7,
+     "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,46), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (39,2), pipeline_id: (39,4), pending_pipeline_id: None, path: FramePath { document: S",
+     "failing_case": "frame-child-same-site-navigation-failure",
+     "last_passing_case": "frame-child-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 2,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-processes-2.log",
+     "log_sha256": "d12e56e8fa6884e7f096f800c31947805f7516931b9d4da2709f4730447bdb28",
+     "cases_passed_before_failure": 16,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (47,2), pipeline_id: (47,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,69), incarnation: 1 }), active: true, frames: [",
+     "failing_case": "cross-site-frame-pending-process-exit",
+     "last_passing_case": "same-site-frame-pending-process-exit"
+    },
+    {
+     "mode": "single",
+     "part": "frames",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-single-frames-3.log",
+     "log_sha256": "b0e2aaff2ce4c25a70694c30fe7aab51814255609e49dd8e2d1fc3a08273c6a2",
+     "cases_passed_before_failure": 3,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (16,2), pipeline_id: (16,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,21), incarnation: 35 }), active: true, frames: ",
+     "failing_case": "cross-site-frame-pending-navigation-failure",
+     "last_passing_case": "same-site-frame-pending-navigation-failure"
+    },
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-single-frame-paths-3.log",
+     "log_sha256": "8ecfa73ba12b5b20f1a134ced0c27b77efbecb2a1a55a28269aefe8504c28627",
+     "cases_passed_before_failure": 7,
+     "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,46), incarnation: 104 }), frames: [FailedFrame { browsing_context_id: (39,2), pipeline_id: (39,4), pending_pipeline_id: None, path: FramePath { document:",
+     "failing_case": "frame-child-same-site-navigation-failure",
+     "last_passing_case": "frame-child-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frames",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-frames-3.log",
+     "log_sha256": "283e2073b3b164b9e48d69047d253a59b542c70c293b69b9c24784317c3ea0ba",
+     "cases_passed_before_failure": 3,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (16,2), pipeline_id: (16,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,21), incarnation: 1 }), active: true, frames: [",
+     "failing_case": "cross-site-frame-pending-navigation-failure",
+     "last_passing_case": "same-site-frame-pending-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-frame-paths-3.log",
+     "log_sha256": "0713a89a4fbc608419d4b6fe087d222ff04d47df1369ce48120ad5b3481a0a41",
+     "cases_passed_before_failure": 7,
+     "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,46), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (39,2), pipeline_id: (39,4), pending_pipeline_id: None, path: FramePath { document: S",
+     "failing_case": "frame-child-same-site-navigation-failure",
+     "last_passing_case": "frame-child-navigation-failure"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 3,
+     "status": 1,
+     "log": "target/ctl/logs/full-failedloop-multi-processes-3.log",
+     "log_sha256": "d7ddce8c66c81add5aad1cf0616e7a3951844993d37545419f489e4b355d50e8",
+     "cases_passed_before_failure": 16,
+     "error": "Error: Unexpected frame failure notices: []; expected FailedFrame { browsing_context_id: (47,2), pipeline_id: (47,6), pending_pipeline_id: None, path: FramePath { document: Some(DocumentIdentity { pipeline_id: (1,69), incarnation: 1 }), active: true, frames: [",
+     "failing_case": "cross-site-frame-pending-process-exit",
+     "last_passing_case": "same-site-frame-pending-process-exit"
+    }
+   ],
+   "full_part_result": "The edit fails earlier cases than its own, so no full part reaches frame-sibling-failed-loop-failure or a kill variant. frames failed in all six runs at cross-site-frame-pending-navigation-failure (the case after same-site-frame-pending-navigation-failure, which passed), frame-paths in all six runs at frame-child-same-site-navigation-failure (after frame-child-navigation-failure), and processes in all three runs at cross-site-frame-pending-process-exit (after same-site-frame-pending-process-exit), all with 'Unexpected frame failure notices' and an empty or Frame-A-only notice list. Exit status was 1 except the first two single-process frames runs and the first single-process frame-paths run, which exited with status 139 (signal 11) after printing the same error, as earlier controls did during teardown. The same-site, cross-site pending-frame cases are therefore a second, broader detector of this edit, which the audit did not run.",
+   "isolated_runs": {
+    "sibling-failed-loop": {
+     "script-thread": [
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-single-frame-paths-1.log",
+       "log_sha256": "7a2eeb13df1deca845f8fc6cb90cdf92d260ca251548f21a1cce13fb007aba65",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 2 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-multi-frame-paths-1.log",
+       "log_sha256": "3d5f53baee9d1f44101351a6412f41b2a1badd714960c6c9c6c96c45b9ac19a2",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-failure"
+      },
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-single-frame-paths-2.log",
+       "log_sha256": "4a04b4e31fc127da5377c4322eedc1bd6e378132c043607f711bea20a4b91938",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 2 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-multi-frame-paths-2.log",
+       "log_sha256": "a4d07c7e51cfa1dae6f0db089895e80ce0378263ac3cddbdc8d45796ce3702ae",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-failure"
+      },
+      {
+       "mode": "single",
+       "part": "frame-paths",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-single-frame-paths-3.log",
+       "log_sha256": "c6c92db220f8c5f6b2efe1eb9003047f581744541248edd42ec4e02b1aa5a0b0",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 2 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-failure"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "frame-paths",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-multi-frame-paths-3.log",
+       "log_sha256": "ae1c28f90a84588235256dcc39b92f72ea39226e52d7a62e8c8c99a85abf200e",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-failure"
+      }
+     ],
+     "exit": [
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-exit-multi-processes-1.log",
+       "log_sha256": "7a6f3860b6d60c215365427dd88ab421f0b2491b5e5ab68a157f2895d2374a53",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-process-exit"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-exit-multi-processes-2.log",
+       "log_sha256": "be579a756682a9284906b9cd166573bdad6b449b7cfe33819ef24e0f327c35aa",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-process-exit"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-exit-multi-processes-3.log",
+       "log_sha256": "6dd252a943373df03c4582d1a4a482b6d8e48107e397d07e3227c04fbc9ad31d",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-process-exit"
+      }
+     ],
+     "kill": [
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 1,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-kill-multi-processes-1.log",
+       "log_sha256": "877dd330bbc8c55d6117846e0fb41859146134eac396e2b87d758d051efab8ba",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-process-kill"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 2,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-kill-multi-processes-2.log",
+       "log_sha256": "3e38a86dd87ccbe34827fc970ca016cad8a663ccc5048d92c3c40fcdee52d877",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-process-kill"
+      },
+      {
+       "mode": "multiprocess",
+       "part": "processes",
+       "repeat": 3,
+       "status": 1,
+       "log": "target/ctl/logs/iso-failedloop-sibling-failed-loop-kill-multi-processes-3.log",
+       "log_sha256": "ceb326b7640d5024a4f9ea5b259d58b938911b4c92e3107558f26b774c6fad74",
+       "cases_passed_before_failure": 0,
+       "error": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FramePath { document: Some",
+       "failing_case": "frame-sibling-failed-loop-process-kill"
+      }
+     ]
+    }
+   },
+   "interpretation": "Under the edit the case fails in every isolated run, with the exit and kill variants, because the notice names only Frame A and Frame B's failed pending pipeline is sent to the history list instead of getting a path. The full parts do not reach the case, because the edit also fails the earlier lone same-site pending cases of each part. The control shows that the case depends on the 'not pending' clause. It is a broader edit than the case alone detects."
+  }
+ ],
+ "isolated_baseline": {
+  "why": "The same fixture copy built in a preparation of the unmodified patch, to show that each case and variant passes in the copy.",
+  "preparation": "target/phase3-document-backend",
+  "binary": "target/e4-document-backend-iso",
+  "binary_sha256": "6e8b74c5d60bfb90cbae93982a529fcb908c542f5951016711e3d6dfabaec564",
+  "build_log": "target/document-backend-iso-build.log",
+  "build_log_sha256": "a4e7414d44c3d399772e62508830b703a79fdececc05dd9c81c8bb29398b1478",
+  "result": "One run of each case in each mode and variant passed with exit status 0: three cases, single-process and multiprocess frame-paths, and both process variants (12 runs).",
+  "runs": {
+   "sibling-pending": [
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-pending-single-frame-paths-1.log",
+     "log_sha256": "f405b470a2ee270fd0b30ad31cf338afa33085a4b9b078cce4a003b34af25815",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-pending-multi-frame-paths-1.log",
+     "log_sha256": "74af236938ac0a38b3c43f26f8ac5fb57db66176b2cc01339fbbbdf3a3a7086d",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-pending-exit-multi-processes-1.log",
+     "log_sha256": "656b6cdac597c9cd48f0f46b2cfadc9cd5057e11f52ed8d9d697a786591f0284",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope processes: PASS (63 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-pending-kill-multi-processes-1.log",
+     "log_sha256": "4fda59c9da84830486c73d7c86aea0bbfe4b80ab3c9823e8e546f5526a477ef3",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope processes: PASS (63 cases; experimental lifecycle and host gate)"
+    }
+   ],
+   "sibling-third-loop": [
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-third-loop-single-frame-paths-1.log",
+     "log_sha256": "e6ceeb33c6c9cb71032d379263714227de91df0ce8421feaeb553e1f688df0b4",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-third-loop-multi-frame-paths-1.log",
+     "log_sha256": "bc93cfd1000afd7ca807f68d3da45f689878d7c3adc7eed8ce551df79353fcaf",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-third-loop-exit-multi-processes-1.log",
+     "log_sha256": "97dc27efecf4443548a98be9cd24d42f6a5a56b619fbca0f29cd7ed986908b42",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope processes: PASS (63 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-third-loop-kill-multi-processes-1.log",
+     "log_sha256": "2094a7c18e815bd77c774a079e40a31029063d26d4089a402e50d09b44158e8f",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope processes: PASS (63 cases; experimental lifecycle and host gate)"
+    }
+   ],
+   "sibling-failed-loop": [
+    {
+     "mode": "single",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-failed-loop-single-frame-paths-1.log",
+     "log_sha256": "609311a82fa7ba087ab0c69c643e3d6c0a30c62171524353795db7c96874e87f",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "frame-paths",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-failed-loop-multi-frame-paths-1.log",
+     "log_sha256": "0c2bf4278d21e29d7888c21860b42bcdcd6229868fe41efb4091d845f6fed7f5",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-failed-loop-exit-multi-processes-1.log",
+     "log_sha256": "f88ee6bf6760bbb3f095bf56845123a730fd1f7a5c34f938480808422dd4e724",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope processes: PASS (63 cases; experimental lifecycle and host gate)"
+    },
+    {
+     "mode": "multiprocess",
+     "part": "processes",
+     "repeat": 1,
+     "status": 0,
+     "log": "target/ctl/logs/base-iso-sibling-failed-loop-kill-multi-processes-1.log",
+     "log_sha256": "0ccec22440c64ba94988fd1fee9f867e1777fcfdc4d2069559f8a8e56b816286",
+     "cases_passed_before_failure": 1,
+     "summary": "S1 document-scope processes: PASS (63 cases; experimental lifecycle and host gate)"
+    }
+   ]
+  }
+ },
+ "unmodified_native_runs": {
+  "preparation": "/Users/csm/src/bulwark/target/phase3-document-backend",
+  "build_log": "target/rebuild-main-path.log",
+  "build_log_sha256": "fd75afd0539a00b024751004fa2005948bd928586449ebe6184acb67429b776b",
+  "binary": "target/e4-base-main",
+  "binary_sha256": "b10239d0824ded787bf65f71e68797a4b75a7abd685a6aa99eb0a0e7e7bb0839",
+  "build_command": "CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_TARGET_DIR=/Users/csm/src/bulwark/target cargo build --offline --locked --manifest-path /Users/csm/src/bulwark/target/phase3-document-backend/candidate/Cargo.toml -p bulwark-experiment-e4 --features document-scope-multiprocess",
+  "single_process": {
+   "command": "python3 experiments/run_document_scope.py --binary target/e4-base-main --preparation /Users/csm/src/bulwark/target/phase3-document-backend --output target/ctl/base-single-evidence",
+   "repeats": 3,
+   "cases_per_repeat": 88,
+   "result": "Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0 with complete assertions.",
+   "results_json_sha256": "fba90ed1d89cecf0321665198f56d79d4f077623019d88bde14f28f5be925562"
+  },
+  "multiprocess": {
+   "command": "python3 experiments/run_document_scope.py --binary target/e4-base-main --preparation /Users/csm/src/bulwark/target/phase3-document-backend --output target/ctl/base-multi-evidence --multiprocess",
+   "repeats": 3,
+   "cases_per_repeat": 151,
+   "result": "Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0 with complete assertions.",
+   "results_json_sha256": "45e80c610aa228e6f98bf6c0a246860580eace2063f452fd36f5dc8d9be743b8"
+  },
+  "binary_hash_note": "The binary hash is not ac79a7ec... of the previous native runs. This build in the checkout-path preparation gave b10239d0..., and the first build in a preparation under the worktree gave a31ba4b0.... The hash of the patch and of the checked-in fixture, runner, and prepare sources is unchanged, and the cause of the difference is not established. The shared cached binary of the earlier runs was overwritten by these builds, because every build wrote to the main checkout target directory."
+ },
+ "local_validation": {
+  "runner_tests": {
+   "status": 0,
+   "passed_tests": 12,
+   "command": "python3 -m unittest discover -s experiments -p test_document_scope_runner.py",
+   "note": "Run without -v after the native runs. They do not exercise the controls."
+  },
+  "python_syntax": {
+   "status": 0,
+   "command": "python3 -m py_compile experiments/*.py",
+   "note": "No Python file changed."
+  },
+  "git_diff_check": {
+   "status": 0,
+   "command": "git diff --check",
+   "note": "Run after the documentation edits."
+  },
+  "portable_tests": "not run in this checkpoint",
+  "portable_clippy": "not run in this checkpoint",
+  "rust_formatting": "not run: no checked-in Rust changed"
+ },
+ "limitations": [
+  "Each control run is a direct invocation of one part from a private binary copy, not a runner run, so the runner patch hash check did not apply.",
+  "The isolated copy reorders cases in its own preparation through two environment variables. A case that runs first and alone starts from a fresh engine, so it does not show that a full part, run in its normal order, fails at that case.",
+  "The documents part was not run under the controls. It has no frame case.",
+  "Failed runs leave orphaned content processes that keep writing to the log after the host exits, so each log hash is of the log after those processes were ended, not of the log at exit. The exit statuses are from the host process.",
+  "Where a full part fails at an earlier case, the failing case is the case after the last passing marker in the log. The error text does not name the case.",
+  "The three-in-each-mode convention applies to every control run. The baseline fixture copy ran once per case, mode, and variant.",
+  "Multiprocess runs use unsandboxed children on macOS arm64 with software rendering."
+ ],
+ "source_hashes_current": {
+  "experiments/phase3/patches/servo-0.7-document-scope.patch": "ec2ebebff02ea8bfe63a88100092be14bd7800953838c1467080abecc2af9c81",
+  "experiments/e4-dom-channel/src/document_scope.rs": "e7b3cd166154563b879dc520c2769ce3bb3afe11107badb21a1ab1ac74d0f1f7",
+  "experiments/run_document_scope.py": "eb126ee747436f6f11e6c2ca7f43923ef9db24831e9a1650142e7a1ffaef028f",
+  "experiments/test_document_scope_runner.py": "3c8eb3b494fd1a8bb406c05b7207a94f7a707399f5717374e07bdac5d4827a18",
+  "experiments/prepare_document_scope.py": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e"
+ }
+}

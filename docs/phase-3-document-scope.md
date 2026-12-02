@@ -1405,7 +1405,35 @@ All runs are direct runs of private binary copies from separate preparations of 
   A frame's crash load takes the fetch path whether or not its load data holds the result, so the retained result is never rendered. No probe reads the error page's load data, and the embedding API cannot reload one frame.
   The case therefore cannot detect the edit. A control would need a fixture assertion that reads the error page's load data, such as a probe that reports whether the error page pipeline's load data holds a `javascript:` URL result or a `Content-Type` header, or an embedding API that reloads one frame. No such change was made.
 
-The owner has not yet decided whether to keep the three sibling edits as recorded controls. They are evidence from an audit, not a checkpoint requirement.
+The owner decided on 2026-12-01 to keep the sibling edits as recorded controls. See [Recorded controls for the healthy-sibling cases](#recorded-controls-for-the-healthy-sibling-cases).
+
+### Recorded controls for the healthy-sibling cases
+
+The owner decided on 2026-12-01 that the sibling edits of the audit become the negative controls of the healthy-sibling cases. Each control must run against the full parts and must reach the kill variants.
+Two edits cover three cases and their exit and kill variants. Each edit is one line of the patch's `contained_failed_frames`, in its own preparation of the unchanged patch.
+The patch, the fixture, and the runner are unchanged. The [evidence](../experiments/phase3/document-sibling-controls-evidence-2026-12-01.json) lists the diffs, hashes, and logs.
+
+- The first edit makes the close loop select every pending change of the contained view, not only the failed frame's. It targets `frame-sibling-pending-failure` and `frame-sibling-third-loop-failure`, with their variants.
+- The second edit drops the "not pending" clause of the history test. It targets `frame-sibling-failed-loop-failure`, with its variants.
+
+The full parts do not reach every case. A part stops at its first failure, and the kill loop of `processes` runs after the exit loop. So each control has two kinds of run.
+Full parts run the checked-in fixture from a private binary copy, three runs of each part in each mode. Isolated runs use a fixture copy in the control's own preparation.
+The copy reads two environment variables, `E4_CONTROL_CASE` and `E4_CONTROL_MODE`. With them set, the part runs one case or one variant first and alone, and returns. With them unset it is the checked-in fixture.
+One copy serves every case and variant, so the kill variant runs first and alone in its own process, and nothing before it can fail. Each control ran three single-process and three multiprocess `frame-paths` runs and three exit and three kill `processes` runs for each target case.
+The copy is in the control's preparation only. The checked-in fixture is unchanged.
+
+Results, all with exit status 1:
+
+- The first edit failed `frame-paths` at `frame-sibling-pending-failure` in all six full runs, and `processes` at `frame-sibling-pending-process-exit` in all three, with `The failure changed the sibling frame`. The sibling's pending pipeline had closed. `frames` passed in all six runs, because it has no sibling case.
+  The isolated runs failed the same way for `frame-sibling-pending-failure`, `frame-sibling-third-loop-failure`, and the exit and kill variants of both. All 24 runs failed, including the six kill runs.
+- The second edit failed earlier cases in every full part, so the full parts never reach its target. `frames` failed at `cross-site-frame-pending-navigation-failure`, `frame-paths` at `frame-child-same-site-navigation-failure`, and `processes` at `cross-site-frame-pending-process-exit`, with `Unexpected frame failure notices`. Three runs exited with status 139 (signal 11) after the same error.
+  The isolated runs failed `frame-sibling-failed-loop-failure` and its exit and kill variants in all 12 runs, with the same error. The notice named only Frame A.
+
+With the unmodified patch, the fixture copy passed every case and variant (one single-process and one multiprocess `frame-paths` run, and one exit and one kill `processes` run for each of the three cases).
+The second edit is broader than its target. It also fails the lone same-site and cross-site pending cases, so it is a control of the history test. In each full part it failed the first frame case that it reached, and in the isolated runs it failed its target case.
+The first edit's two cases fail for one reason. The loop closes the sibling's pending pipeline with the failed frame's.
+The audit also had a third edit, for the frame `javascript:` URL case, which no case detects. This checkpoint reads the owner's "three one-line edits" as two sibling edits that cover the three sibling cases. The third edit becomes the control of the `javascript:` URL cases under Next step 2.
+The frame `javascript:` URL cases still have no recorded control. The owner decided that a test-only probe that reads the error page's load data is needed first. That probe is not written.
 
 ## Sibling frame with a pending navigation in the parent's event loop
 
@@ -1466,8 +1494,8 @@ What the fixture cannot probe without an engine change:
 - Single-process mode has no probe for the pending pipeline's event loop.
 
 A sibling whose pending navigation runs in the failed event loop has [its own section](#sibling-frame-with-a-pending-navigation-in-the-failed-event-loop).
-A sibling whose pending navigation runs in a third event loop has [its own section](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop). The case has no recorded negative control. See [the audit of the cases that follow the parent-loop case](#controls-for-the-cases-that-follow-the-parent-loop-case).
-A control that closes the sibling's pending pipeline would be an engine change, so the fixture does not carry one.
+A sibling whose pending navigation runs in a third event loop has [its own section](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop). The case has a recorded negative control. See [Recorded controls for the healthy-sibling cases](#recorded-controls-for-the-healthy-sibling-cases).
+The control that closes the sibling's pending pipeline is an engine edit in a separate preparation, so the fixture does not carry one.
 
 ### Exit and kill variants of the sibling case
 
@@ -1546,7 +1574,7 @@ What the fixture cannot probe without an engine change:
 - Frame A's process. The process probes read the newest frame, which is Frame B.
 - The pending pipeline's event loop in single-process mode. Frame A's closed pipeline is the evidence.
 
-A sibling whose pending navigation runs in a third event loop has [its own section](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop). The case has no recorded negative control. See [the audit of the cases that follow the parent-loop case](#controls-for-the-cases-that-follow-the-parent-loop-case).
+A sibling whose pending navigation runs in a third event loop has [its own section](#sibling-frame-with-a-pending-navigation-in-a-third-event-loop). The case has a recorded negative control. See [Recorded controls for the healthy-sibling cases](#recorded-controls-for-the-healthy-sibling-cases).
 
 ### Exit and kill variants of the failed-loop sibling case
 
@@ -1616,7 +1644,7 @@ What the fixture cannot probe without an engine change:
   The event loop identifier is the evidence that the new document runs outside the parent's, the failed, and the crash page's event loops.
 - The pending pipeline's event loop in single-process mode before the navigation completes. The site rule and the completed document's event loop identifier are the evidence.
 
-The case has no recorded negative control. One edit of the close loop closes Frame B's pending pipeline and fails it. See [the audit of the cases that follow the parent-loop case](#controls-for-the-cases-that-follow-the-parent-loop-case).
+The case has a recorded negative control. The edit of the close loop's selection fails it, in isolated runs of a fixture copy. See [Recorded controls for the healthy-sibling cases](#recorded-controls-for-the-healthy-sibling-cases).
 
 ### Exit and kill variants of the third-loop sibling case
 
@@ -2317,6 +2345,11 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [sibling controls evidence](../experiments/phase3/document-sibling-controls-evidence-2026-12-01.json) records this checkpoint, from `ab6e37d`. It changes no engine patch, fixture, runner, or test, so the case counts stay at 88 and 151.
+It records the owner's 2026-12-01 decision: the sibling edits of the audit are now negative controls of the healthy-sibling cases. See [Recorded controls for the healthy-sibling cases](#recorded-controls-for-the-healthy-sibling-cases).
+Each control ran against the frame parts in both modes and in isolated runs that reach the kill variants. The native runs of a fresh unmodified build passed on the host in three repeats of each mode, with 88 and 151 cases.
+That build's binary hash is `b10239d0…`, not `ac79a7ec…`. The hash differs, the patch and the checked-in sources hash the same as before, and the cause is not established. All 12 runner tests passed.
 
 The [parent-loop control evidence](../experiments/phase3/document-parent-loop-control-evidence-2026-11-30.json) records this checkpoint, from `9cad031`. It changes no engine patch, fixture, runner, or test, so the case counts stay at 88 and 151, and no native runner run was repeated.
 It records a negative control for `frame-parent-loop-pending-failure`, with an isolated run of the case and its exit variant. See [Negative control for the parent-loop case](#negative-control-for-the-parent-loop-case).
