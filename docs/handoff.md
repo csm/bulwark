@@ -362,7 +362,9 @@ Page-controlled agent data is not authenticated host metadata. A custom protocol
 The [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-24) in the Phase 3 plan are authoritative.
 They cover crash-page replacement for a failed pending navigation, recoverable error pages with a native error state, frame failure containment,
 the `javascript:` URL crash rule, failed views at `about:blank`, the `servo-net` patch approval, the frame failure notice, the send-error rule, and the history drop.
-The 2026-11-30 decisions cover the sibling recovery rule, two failed pipelines of one frame, unresolved path roots, popup sandboxing after an embedder load, sandboxed entry rebuilds, the aborted-parser baseline, interrupted-script work, and negative controls.
+The 2026-11-30 decisions cover the sibling recovery rule, two failed pipelines of one frame, unresolved path roots, popup sandboxing after an embedder load, sandboxed entry rebuilds, the aborted-parser baseline, interrupted-script work, and negative controls. The development rounds through `8f24688` implemented them.
+The 2026-12-01 decisions adopt the healthy-sibling controls, require a load-data probe for the frame `javascript:` URL cases, and add two inherited sandboxing sources.
+They accept the newest-pending notice rule, the source evidence for unresolved path marks, and Servo's CSP-including target snapshot flags. They put the interruption fixtures next.
 The next development rounds implement them before other P3.1 work.
 The 2026-11-28 decisions require a structured frame path in the frame failure notice, rooted at the document that contains the frame tree, including an inactive back or forward entry.
 They also accept the current drop of frame history after whole-view crash recovery, with a recursive history left as future work.
@@ -504,12 +506,25 @@ After the [documented builds](phase-3-mechanisms.md#reproduction-and-checks), ru
 
 ## Next steps
 
-The owner's [2026-11-30 decisions](phase-3-plan.md#recorded-decisions-2026-11-30) set the order. All of them that need engine, fixture, or control work are now done:
+The owner's [2026-12-01 decisions](phase-3-plan.md#recorded-decisions-2026-12-01) set the order. Implement them first, in this order:
+
+1. Record the three healthy-sibling edits from the parent-loop control audit as negative controls. Run each one against the full parts, and reach the kill variants.
+2. Add a test-only probe that reads the load data of a frame's error page. Assert in the frame `javascript:` URL shared, exit, and kill cases that it holds neither the result nor its `Content-Type` header. Record the control that keeps the result in that load data.
+3. Add inherited sandboxing fixtures for a popup from a `target=_blank` link in a sandboxed frame, and for a popup from a document with a Content-Security-Policy `sandbox` directive.
+4. Add fixtures for the [2026-11-30 interruption decision](phase-3-plan.md#recorded-decisions-2026-11-30): interruption revokes the evaluation's host callbacks and replies, page-owned timers and promise jobs may still run, and the document keeps its scope.
+
+The 2026-12-01 decisions also accept three current behaviors. They need no new work:
+
+- When several pending pipelines of one frame fail without its current pipeline, the notice names only the newest. This is the contract.
+- Compilation and the source reading are enough evidence for the two unresolved path marks.
+- Script navigations keep Servo's CSP-including target snapshot flags, as a known difference from the specification.
+
+The [2026-11-30 decisions](phase-3-plan.md#recorded-decisions-2026-11-30) that need engine, fixture, or control work are done:
+
 
 - Done at `3674898`: the notice names both pipelines when a frame's current and pending pipelines fail together, and it marks a path whose root is unresolved. See the [frame notice pipelines evidence](../experiments/phase3/document-frame-notice-pipelines-evidence-2026-11-30.json).
 - Done at `9cad031`: a popup keeps its inherited sandboxing flags after an embedder load, and a shared case covers a rebuilt sandboxed entry outside recovery. See the [inherited embedder load evidence](../experiments/phase3/document-inherited-embedder-load-evidence-2026-11-30.json).
-- Done at this checkpoint: a negative control for the parent-loop pending case, and an audit of the reasons for the cases without controls. See the [parent-loop control evidence](../experiments/phase3/document-parent-loop-control-evidence-2026-11-30.json).
-  The owner decides whether to keep the three sibling edits as recorded controls, and whether the frame `javascript:` URL case needs an assertion that reads the error page's load data.
+- Done at `8f24688`: a negative control for the parent-loop pending case, and an audit of the reasons for the cases without controls. See the [parent-loop control evidence](../experiments/phase3/document-parent-loop-control-evidence-2026-11-30.json).
 
 Then continue with the items below.
 

@@ -344,5 +344,17 @@ The review needs these decisions:
   Cases whose control needs a contrived or multi-part engine change, such as the healthy-sibling and frame `javascript:` URL cases, record why they have none.
 - The next development rounds implement these decisions before other P3.1 work.
 
+### Recorded decisions, 2026-12-01
+
+- The three one-line edits that the [parent-loop control audit](phase-3-document-scope.md#controls-for-the-cases-that-follow-the-parent-loop-case) found become the recorded negative controls of the healthy-sibling cases.
+  Each control must run against the full parts and reach the kill variants, which no run has reached yet.
+- The frame `javascript:` URL cases need a test-only probe that reads the load data of the frame's error page.
+  The shared, exit, and kill cases must assert that the load data holds neither the `javascript:` result nor its `Content-Type` header. A negative control that keeps the result in that load data must then fail them.
+- When several pending pipelines of one frame fail and its current pipeline does not, the notice names only the newest pending pipeline. This is the contract. The notice names no more than two pipelines for one frame, and the layout needs no fixture.
+- Compilation and the source reading are enough evidence for the two unresolved path marks. No test-only injection is required.
+- Servo's script navigations keep taking their target snapshot sandboxing flags from the active document's flags, which include CSP-derived flags. The patch does not change this upstream approximation. It is recorded as a known difference from the specification.
+- Inherited sandboxing needs fixtures for two more sources: a popup from a `target=_blank` link in a sandboxed frame, and a popup from a document whose flags come from a Content-Security-Policy `sandbox` directive.
+- After that work, the next development rounds add fixtures for the [2026-11-30 interruption decision](#recorded-decisions-2026-11-30) before other P3.1 work.
+
 The contract review produces concrete ADRs and bounded schemas in P3.1.
 No new extension trust claim, engine pin, display scope, or failed acceptance criterion changes without a recorded decision.
