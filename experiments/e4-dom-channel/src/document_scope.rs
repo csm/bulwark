@@ -2229,6 +2229,14 @@ fn frame_state(view: &WebView) -> Result<(PipelineId, bool, Option<String>, bool
         .ok_or_else(|| anyhow::anyhow!("The parent has no child frame"))
 }
 
+// The constellation's record of the load data of the same frame's current pipeline: the
+// pipeline, the load data's URL, its `javascript:` URL result, and its `Content-Type` request
+// header. Page JavaScript cannot supply these values.
+fn frame_load_data(view: &WebView) -> Result<(PipelineId, String, Option<String>, Option<String>)> {
+    view.frame_load_data_for_document_scope_probe()
+        .ok_or_else(|| anyhow::anyhow!("The parent has no child frame"))
+}
+
 // The same frame's browsing context and its newest pending pipeline, if any.
 fn frame_ids(view: &WebView) -> Result<(BrowsingContextId, Option<PipelineId>)> {
     view.frame_ids_for_document_scope_probe()
@@ -3913,6 +3921,18 @@ fn frame_path_failure(
                 "Unexpected frame site requests before the failure: {:?}",
                 delegate.frame_requests.borrow()
             );
+            // The probe sees a result when the load data holds one: the live result's load data
+            // has the result and the `Content-Type` header that the evaluation stored.
+            let live = frame_load_data(&view)?;
+            ensure!(
+                live.0 == frames[0].pipeline
+                    && live
+                        .2
+                        .as_deref()
+                        .is_some_and(|result| result.contains("JS frame result"))
+                    && live.3.is_some(),
+                "The probe did not read the result's load data before the failure: {live:?}"
+            );
         }
         FramePath::History => {
             wait_text(
@@ -4449,6 +4469,16 @@ fn frame_path_failure(
             "The error page requested from the frame's site: {:?}",
             delegate.frame_requests.borrow()
         );
+        // The error page's load data names the frame's own URL. It holds neither the result
+        // nor the `Content-Type` header that the evaluation stored for it.
+        let load_data = frame_load_data(&view)?;
+        ensure!(
+            load_data.0 == crashed_frame.0
+                && load_data.1 == path.frame_src()
+                && load_data.2.is_none()
+                && load_data.3.is_none(),
+            "The frame's error page kept the javascript: URL result or its header: {load_data:?}"
+        );
     }
     let late_errors = engine_errors.0.borrow()[errors_before_release..].to_vec();
     ensure!(
@@ -4625,9 +4655,9 @@ fn frame_path_failure(
                 "/after-frame-javascript-url-failure",
             )?;
             if processes.is_some() {
-                "loaded child navigated itself to a javascript: URL, the result replaced the child's document in a new pipeline in the child's event loop and process and ran once, the result failed with that event loop, error page in a new event loop and process replaced the result without rendering it again or running its script, frame load event fired, history unchanged, reload of the view loaded the child's original source without the result, new URL recovers"
+                "loaded child navigated itself to a javascript: URL, the result replaced the child's document in a new pipeline in the child's event loop and process and ran once, the result failed with that event loop, error page in a new event loop and process replaced the result without rendering it again or running its script and its load data held neither the result nor its Content-Type header, frame load event fired, history unchanged, reload of the view loaded the child's original source without the result, new URL recovers"
             } else {
-                "loaded child navigated itself to a javascript: URL, the result replaced the child's document in a new pipeline in the child's event loop and ran once, the result failed with that event loop, error page in a new event loop replaced the result without rendering it again or running its script, frame load event fired, history unchanged, reload of the view loaded the child's original source without the result, new URL recovers"
+                "loaded child navigated itself to a javascript: URL, the result replaced the child's document in a new pipeline in the child's event loop and ran once, the result failed with that event loop, error page in a new event loop replaced the result without rendering it again or running its script and its load data held neither the result nor its Content-Type header, frame load event fired, history unchanged, reload of the view loaded the child's original source without the result, new URL recovers"
             }
         }
         FramePath::ChildNavigation | FramePath::ChildSameSite => {

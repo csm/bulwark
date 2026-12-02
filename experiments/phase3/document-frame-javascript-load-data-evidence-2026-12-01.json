@@ -1,0 +1,573 @@
+{
+  "recorded_utc": "2026-12-02T06:12:49.282607+00:00",
+  "scope": "Next step 2 of the handoff: a test-only probe that reads the load data of a frame's error page, fixture assertions in frame-javascript-url-failure and its exit and kill variants, and the recorded negative control that keeps the javascript: URL result in a contained frame's crash load data. The engine patch and the fixture changed. The runner, its tests, and the case counts (88 single-process, 151 multiprocess) are unchanged. The runner's expected-marker sets do not hold detail strings, so no runner change was needed. The control runs are direct invocations of private binary copies, not runner runs. The native runner runs are of the unmodified changed build.",
+  "task": "docs/handoff.md next step 2: add a test-only probe that reads the load data of a frame's error page; assert in the frame javascript: URL shared, exit, and kill cases that it holds neither the result nor its Content-Type header; record the control that keeps the result in that load data.",
+  "baseline": {
+    "head": "ccf322c",
+    "previous_engine_patch_sha256": "ec2ebebff02ea8bfe63a88100092be14bd7800953838c1467080abecc2af9c81",
+    "previous_binary_sha256": "b10239d0 (the previous checkpoint's fresh unmodified build; see document-sibling-controls-evidence-2026-12-01.json)"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": true,
+    "change": "One new test-only probe, WebView::frame_load_data_for_document_scope_probe, with the embedder message FrameLoadDataForDocumentScopeProbe, its constellation handler, and its tracing target arm. It reads the load data of the current pipeline of the active top-level document's newest child frame and returns the pipeline, the load data's URL, its js_eval_result, and its Content-Type request header. It changes no state. Hunk headers of the four edited patch files were recomputed. The preparation applied the changed patch with patch -F 0.",
+    "patch_lines_added": 55
+  },
+  "probe": {
+    "api": "WebView::frame_load_data_for_document_scope_probe() -> Option<(PipelineId, String, Option<String>, Option<String>)>",
+    "reports": [
+      "the frame's current pipeline",
+      "the load data URL as a string",
+      "the load data's js_eval_result (the javascript: URL result), if any",
+      "the Content-Type request header of the load data, if any and valid text"
+    ],
+    "location": "servo/webview.rs (method), servo-constellation-traits/lib.rs (EmbedderToConstellationMessage::FrameLoadDataForDocumentScopeProbe), servo-constellation/constellation.rs (handler beside FrameIdsForDocumentScopeProbe), servo-constellation/tracing.rs (target arm). The reply timeout is 5 seconds, as for the other frame probes.",
+    "pattern": "Same as frame_state_for_document_scope_probe: a generic channel, a constellation handler that reads the newest child frame of the active top-level document, and a panic if the constellation does not answer.",
+    "fixture": "experiments/e4-dom-channel/src/document_scope.rs: frame_load_data(view), used in the FramePath::JavaScriptUrl layout only."
+  },
+  "fixture_assertions": {
+    "positive_check_before_failure": "With the result as the frame's live current document, the probe's pipeline is the child frames probe's pipeline, its js_eval_result contains 'JS frame result', and its Content-Type header is present. This shows that the probe sees the result and the header when the load data holds them.",
+    "error_page_check_after_failure": "After the frame's error page replaces the result, the probe's pipeline is the error page's pipeline (the same as frame_state reported), its load data URL equals the frame's own URL (https://frame-site.invalid/frame-javascript-url-child), and it holds no js_eval_result and no Content-Type header.",
+    "cases": [
+      "frame-javascript-url-failure",
+      "frame-javascript-url-process-exit",
+      "frame-javascript-url-process-kill"
+    ],
+    "detail_string_change": "The PASS detail of the three cases now ends the error page clause with 'and its load data held neither the result nor its Content-Type header'. No marker or case name changed.",
+    "observed_values_with_control": "With the control edit, the probe reported pipeline (44,7), the URL https://frame-site.invalid/frame-javascript-url-child, the result markup '<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\"js-frame-result\";parent.postMessage(\"js-frame-result\",\"*\")</script>', and the header 'text/html; charset=utf-8' (pipeline ids vary by run)."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "/Users/csm/src/bulwark/target (the main checkout's cached target directory)"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "62115a60b4ab3f4a7b40b29e5018cdb31a5b713b458d48e56b69685739579445",
+    "runner_sha256": "eb126ee747436f6f11e6c2ca7f43923ef9db24831e9a1650142e7a1ffaef028f",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "3c8eb3b494fd1a8bb406c05b7207a94f7a707399f5717374e07bdac5d4827a18"
+  },
+  "native_runs": {
+    "binary": "target/e4-frame-load-data",
+    "binary_sha256": "f0e7a89779ea2b33adedaab08f4ec4c4b726b195a7ca6f1b3310245cdd115820",
+    "preparation": "target/phase3-frame-load-data",
+    "build_log": "target/frame-load-data-build.log",
+    "build_log_sha256": "fa5b5336cdad4211ec0e9cea477cbc3764379c8c1ddb7f6a783e1a4dfb1e9b71",
+    "note": "A first build of the same patch had a fixture that rustfmt would have reformatted. It was formatted, re-prepared, rebuilt, and run again, so these runs are of the final fixture. A multiprocess runner run of the first build was stopped before it finished and is not recorded.",
+    "single_process": {
+      "command": "python3 experiments/run_document_scope.py --binary target/e4-frame-load-data --preparation target/phase3-frame-load-data --output target/phase3-frame-load-data-single-evidence",
+      "exit_status": 0,
+      "wall_time": "1:41",
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 88,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 88,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 88,
+          "assertions_complete": true
+        }
+      ],
+      "part_seconds": {
+        "documents": [
+          10.7,
+          8.3,
+          8.4
+        ],
+        "frames": [
+          9.0,
+          9.0,
+          9.0
+        ],
+        "frame-paths": [
+          13.1,
+          13.0,
+          13.2
+        ]
+      },
+      "all_case_statuses_zero": true,
+      "results_json": "target/phase3-frame-load-data-single-evidence/results.json",
+      "results_sha256": "7fcfadbe32927c29c852afbbe9f18855f0327149ba4a44d35eb7b54e92e2cd62"
+    },
+    "multiprocess": {
+      "command": "python3 experiments/run_document_scope.py --binary target/e4-frame-load-data --preparation target/phase3-frame-load-data --output target/phase3-frame-load-data-multiprocess-evidence --multiprocess",
+      "exit_status": 0,
+      "wall_time": "8:31",
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 151,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 151,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 151,
+          "assertions_complete": true
+        }
+      ],
+      "part_seconds": {
+        "documents": [
+          47.1,
+          47.2,
+          47.3
+        ],
+        "frames": [
+          28.5,
+          28.5,
+          28.6
+        ],
+        "frame-paths": [
+          45.9,
+          45.7,
+          45.6
+        ],
+        "processes": [
+          46.5,
+          46.5,
+          46.5
+        ]
+      },
+      "all_case_statuses_zero": true,
+      "results_json": "target/phase3-frame-load-data-multiprocess-evidence/results.json",
+      "results_sha256": "9e902d3e8fe8e9cbd1356288a678ccbd4b5932c70edc5efe385f2d4defd94955"
+    }
+  },
+  "negative_control": {
+    "name": "a contained frame's crash load keeps the failed document's load data",
+    "target_cases": [
+      "frame-javascript-url-failure",
+      "frame-javascript-url-process-exit",
+      "frame-javascript-url-process-kill"
+    ],
+    "edit": "In its own preparation of the changed patch, servo-constellation/constellation.rs contained_failed_frames: a contained frame's crash load keeps the failed document's load data as it is, with the javascript: URL result and its Content-Type header, instead of dropping them with without_javascript_result. This is the audit's edit (parent-loop control evidence, additional_probe_controls.frame_javascript_url), rebuilt in a new preparation.",
+    "edit_diff": "--- target/constellation.orig.rs\t2026-12-01 21:59:42\n+++ target/phase3-nc-load-data/sources/servo-constellation/constellation.rs\t2026-12-01 21:59:42\n@@ -3724,7 +3724,7 @@\n                     crash_reload_sandboxing_flag_set: Some(\n                         old_load_data.creation_sandboxing_flag_set,\n                     ),\n-                    ..Self::without_javascript_result(old_load_data)\n+                    ..old_load_data\n                 },\n             };\n             // The crashed pipelines come in hash-map order, so a frame's pipelines merge by a\n",
+    "edit_diff_sha256": "7049ac454729350b41f042779584672775fb73277ac73f6d8f038af6350a4c58",
+    "unedited_source_sha256": "fd4f627c3a247384fe6f3fb63e1d7253b2323ae09283b4361623717a5370730c",
+    "edited_source_sha256": "b5a5d38b59ca1694cb580899e788ad2faf376daf90180d3fdcc22a0d2d0a5463",
+    "preparation": "target/phase3-nc-load-data",
+    "binary": "target/e4-nc-load-data",
+    "binary_sha256": "2cb559dd5dc60da0a9f5bbdcad192668092407d387a07151c121b69ad8a19475",
+    "build_log": "target/nc-load-data-build.log",
+    "build_log_sha256": "19a8a472bd122b3620309f436d0004ae235f8fda343e468b1f6dd65f91470aaf",
+    "method": {
+      "full_parts": "Direct runs of the checked-in fixture's frames, frame-paths, and processes parts from a private binary copy, three runs in each mode (processes only in multiprocess mode). The documents part has no contained-frame javascript: URL case and was not run under the control.",
+      "isolated_copy": "The control's own preparation also holds a fixture copy that honors E4_CONTROL_MODE (exit or kill). With it set, the processes part runs frame-javascript-url-process-exit or -kill first and alone, and returns, so the kill variant is reached. With it unset the copy behaves as the checked-in fixture. The repository's fixture is unchanged. The copy's 'script' runs below are runs of the copy with the variable unset, so they repeat the frames part of the checked-in fixture.",
+      "fixture_copy_diff": "--- target/document_scope.orig.rs\t2026-12-01 22:00:30\n+++ target/phase3-nc-load-data/candidate/experiments/e4-dom-channel/src/document_scope.rs\t2026-12-01 22:00:30\n@@ -11732,6 +11732,23 @@\n     (failure, failure_delegate, recovered): (&WebView, &Delegate, DocumentIdentity),\n ) -> Result<()> {\n     let multiprocess = true;\n+    // Control copy: E4_CONTROL_MODE (exit or kill) runs the frame javascript: URL variant first\n+    // and alone.\n+    if let Ok(kind) = std::env::var(\"E4_CONTROL_MODE\") {\n+        let mode = if kind == \"kill\" { ParseFailure::ProcessKill } else { ParseFailure::ProcessExit };\n+        let detail = frame_path_failure(\n+            servo,\n+            context.clone(),\n+            deadline,\n+            engine_errors,\n+            multiprocess,\n+            (failure, recovered),\n+            FramePath::JavaScriptUrl,\n+            mode,\n+        )?;\n+        println!(\"S1 frame-javascript-url-process-{kind}: PASS ({detail})\");\n+        return Ok(());\n+    }\n     for (kill, name, path, how) in [\n         (\n             false,\n",
+      "fixture_copy_diff_sha256": "8feb6e6f7b1b155e7bbf689e5d35d2c55acfdcd9da827ea0e2e8d01035929827",
+      "fixture_copy_sha256": "43dfa6e7d20eca35d73ef9f125a62562fc56238b37c679a18e1e8564669febd7",
+      "checked_in_fixture_sha256": "62115a60b4ab3f4a7b40b29e5018cdb31a5b713b458d48e56b69685739579445",
+      "isolated_binary": "target/e4-nc-load-data-iso",
+      "isolated_binary_sha256": "6afea7f8004061613464c6ad828f9298a8ecdd161af1dea8d81a60a926d05326",
+      "isolated_build_log": "target/nc-load-data-iso-build.log",
+      "isolated_build_log_sha256": "c868059454b768f63d474e907c65dbb4c42dae15c40b15f04b0959993a943122"
+    },
+    "full_part_result": "frames failed in all six runs (three single-process, three multiprocess) and processes in all three, with exit status 1 and the error 'The frame's error page kept the javascript: URL result or its header', at frame-javascript-url-failure (10 cases passed first in frames) and frame-javascript-url-process-exit (44 cases passed first in processes). frame-paths passed all 16 cases in all six runs, because it has no javascript: URL case. The full processes part stops at the exit variant, so it never reaches the kill variant.",
+    "full_part_runs": [
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-single-frames-1.log",
+        "log_sha256": "6c0edb41c3b0a098a52f0171caeb076fc58c4a208c1632354df78f1c1895cb84",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "mode": "single",
+        "part": "frames",
+        "repeat": 1,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-single-frames-2.log",
+        "log_sha256": "483562b817c39633361b1e7378599cfbcf98741ed58a0a48f0f77634888d7fe7",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "mode": "single",
+        "part": "frames",
+        "repeat": 2,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-single-frames-3.log",
+        "log_sha256": "a8a1daf45c6753b295d0700ef70a96b40ab50ec474302f202785b3cba426e6e5",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "mode": "single",
+        "part": "frames",
+        "repeat": 3,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-multi-frames-1.log",
+        "log_sha256": "1a8a71e89d3d4773bfbb39c16a0714fa259045ab87b88318c65fc1cd0afff336",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "mode": "multiprocess",
+        "part": "frames",
+        "repeat": 1,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-multi-frames-2.log",
+        "log_sha256": "971f27ae6ff941f554fb4bc3ef320a8acdf6bcdc3b4d6ba29d4e27cf9ced7645",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "mode": "multiprocess",
+        "part": "frames",
+        "repeat": 2,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-multi-frames-3.log",
+        "log_sha256": "deb721d8844f2ad21e6be94c48582e425963f28f99073d71c2698d4f90e6bc97",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "mode": "multiprocess",
+        "part": "frames",
+        "repeat": 3,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 0,
+        "log": "target/ctl-load-data/logs/full-single-frame-paths-1.log",
+        "log_sha256": "23a932d25e09a6456fb9b43ac83b769fc5fd334c7a217099fe1a339c34dcb43b",
+        "cases_passed_before_failure": 16,
+        "last_passing_case": "document-scope frame-paths",
+        "error": null,
+        "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)",
+        "mode": "single",
+        "part": "frame-paths",
+        "repeat": 1
+      },
+      {
+        "status": 0,
+        "log": "target/ctl-load-data/logs/full-single-frame-paths-2.log",
+        "log_sha256": "9fa8f3ec07f91f0c437a94a1b8d29122fa04ced843f84805837361b01cc8f214",
+        "cases_passed_before_failure": 16,
+        "last_passing_case": "document-scope frame-paths",
+        "error": null,
+        "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)",
+        "mode": "single",
+        "part": "frame-paths",
+        "repeat": 2
+      },
+      {
+        "status": 0,
+        "log": "target/ctl-load-data/logs/full-single-frame-paths-3.log",
+        "log_sha256": "a7999e9f35cd441e2b76c8dd9ac6d99407e0f560c1f6a159c15fbe880ef79d3e",
+        "cases_passed_before_failure": 16,
+        "last_passing_case": "document-scope frame-paths",
+        "error": null,
+        "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)",
+        "mode": "single",
+        "part": "frame-paths",
+        "repeat": 3
+      },
+      {
+        "status": 0,
+        "log": "target/ctl-load-data/logs/full-multi-frame-paths-1.log",
+        "log_sha256": "6cd0d0f78d8197b6947f98a408fde94317d8ab3bd7ed7dfac56da5242c8e71fe",
+        "cases_passed_before_failure": 16,
+        "last_passing_case": "document-scope frame-paths",
+        "error": null,
+        "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)",
+        "mode": "multiprocess",
+        "part": "frame-paths",
+        "repeat": 1
+      },
+      {
+        "status": 0,
+        "log": "target/ctl-load-data/logs/full-multi-frame-paths-2.log",
+        "log_sha256": "f259030ad193706f2d778400821cae2d8b6145f9cfbedd190180dcb0c0f86170",
+        "cases_passed_before_failure": 16,
+        "last_passing_case": "document-scope frame-paths",
+        "error": null,
+        "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)",
+        "mode": "multiprocess",
+        "part": "frame-paths",
+        "repeat": 2
+      },
+      {
+        "status": 0,
+        "log": "target/ctl-load-data/logs/full-multi-frame-paths-3.log",
+        "log_sha256": "2edc4057e224ce07ad7f819cdf44c8eb312fd5a2d03bcf70e54f5cb5e66dd4ae",
+        "cases_passed_before_failure": 16,
+        "last_passing_case": "document-scope frame-paths",
+        "error": null,
+        "summary": "S1 document-scope frame-paths: PASS (15 cases; experimental lifecycle and host gate)",
+        "mode": "multiprocess",
+        "part": "frame-paths",
+        "repeat": 3
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-multi-processes-1.log",
+        "log_sha256": "6a3a9891c3ef05043649de6a46ccb10d75ad6fded611a919b5a99510e5917ea5",
+        "cases_passed_before_failure": 44,
+        "last_passing_case": "frame-sibling-third-loop-process-exit",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((174,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 1,
+        "failing_case": "frame-javascript-url-process-exit"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-multi-processes-2.log",
+        "log_sha256": "b5f035dc18aed53c889d526f3640d779ecda137ec0b506bfa92a168326172366",
+        "cases_passed_before_failure": 44,
+        "last_passing_case": "frame-sibling-third-loop-process-exit",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((174,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 2,
+        "failing_case": "frame-javascript-url-process-exit"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/full-multi-processes-3.log",
+        "log_sha256": "2a8e4c76a74242c306fb9b333b0bd241670ceb1142ac007e3188156581b2283a",
+        "cases_passed_before_failure": 44,
+        "last_passing_case": "frame-sibling-third-loop-process-exit",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((174,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 3,
+        "failing_case": "frame-javascript-url-process-exit"
+      }
+    ],
+    "isolated_result": "frame-javascript-url-process-exit failed in all three isolated runs and frame-javascript-url-process-kill in all three, with exit status 1 and the same error. The kill variant is reached and fails. The probe reported the result and the header 'text/html; charset=utf-8' in the error page's load data.",
+    "isolated_runs": [
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-script-single-frames-1.log",
+        "log_sha256": "e61ab8f2fe8fd3d542eeae50ee743287cbe402971b211ab69bbdc37a3b08e4e7",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "kind": "script",
+        "mode": "single",
+        "part": "frames",
+        "repeat": 1,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-script-single-frames-2.log",
+        "log_sha256": "0a7362b32f44e9c011c06f1fc0bc6f0466b586a5bf5ba61192727bbdbf04b3d7",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "kind": "script",
+        "mode": "single",
+        "part": "frames",
+        "repeat": 2,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-script-single-frames-3.log",
+        "log_sha256": "16e2ee4886b1c86378a56d17456cea5d648224e8f9c1223155a16e2431bc1f68",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "kind": "script",
+        "mode": "single",
+        "part": "frames",
+        "repeat": 3,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-script-multi-frames-1.log",
+        "log_sha256": "62a6ce254676da3aca9f1401be6e94fe18b93793dcc9806544d53bb957575edd",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "kind": "script",
+        "mode": "multiprocess",
+        "part": "frames",
+        "repeat": 1,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-script-multi-frames-2.log",
+        "log_sha256": "6e426b94ad32671a954edf0621f4c7904a89fd7e8cbaee1602c61f28520dbc49",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "kind": "script",
+        "mode": "multiprocess",
+        "part": "frames",
+        "repeat": 2,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-script-multi-frames-3.log",
+        "log_sha256": "07eb4e5eaab40567340499ae989ee474b40d356a311adee8dcb94d3d527ae420",
+        "cases_passed_before_failure": 10,
+        "last_passing_case": "frame-send-dead-thread",
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((44,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=",
+        "kind": "script",
+        "mode": "multiprocess",
+        "part": "frames",
+        "repeat": 3,
+        "failing_case": "frame-javascript-url-failure"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-exit-multi-processes-1.log",
+        "log_sha256": "d697ac5c36d8674473c7beaab514948333171832da2bb3ac5f88028b1ee511ab",
+        "cases_passed_before_failure": 0,
+        "last_passing_case": null,
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=u",
+        "kind": "exit",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 1,
+        "failing_case": "frame-javascript-url-process-exit"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-exit-multi-processes-2.log",
+        "log_sha256": "cac4c00a6f89679313e5f5d34fa707e9acc3deade072603137864cc10963e151",
+        "cases_passed_before_failure": 0,
+        "last_passing_case": null,
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=u",
+        "kind": "exit",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 2,
+        "failing_case": "frame-javascript-url-process-exit"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-exit-multi-processes-3.log",
+        "log_sha256": "0eaf60a301a1110ff71e44be68f407d9cbe53533e4738b904600f7d3986e5966",
+        "cases_passed_before_failure": 0,
+        "last_passing_case": null,
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=u",
+        "kind": "exit",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 3,
+        "failing_case": "frame-javascript-url-process-exit"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-kill-multi-processes-1.log",
+        "log_sha256": "0eaf60a301a1110ff71e44be68f407d9cbe53533e4738b904600f7d3986e5966",
+        "cases_passed_before_failure": 0,
+        "last_passing_case": null,
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=u",
+        "kind": "kill",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 1,
+        "failing_case": "frame-javascript-url-process-kill"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-kill-multi-processes-2.log",
+        "log_sha256": "499359ef57d9696cf5cb154fa17f94ee06df1b5d1b6090cbd98dde47998d16b9",
+        "cases_passed_before_failure": 0,
+        "last_passing_case": null,
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=u",
+        "kind": "kill",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 2,
+        "failing_case": "frame-javascript-url-process-kill"
+      },
+      {
+        "status": 1,
+        "log": "target/ctl-load-data/logs/iso-kill-multi-processes-3.log",
+        "log_sha256": "6aa0ce87871fa277efc8597fa06c1e99e610258db78b21b16a314efdd7a5a330",
+        "cases_passed_before_failure": 0,
+        "last_passing_case": null,
+        "error": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-result\\\";parent.postMessage(\\\"js-frame-result\\\",\\\"*\\\")</script>\"), Some(\"text/html; charset=u",
+        "kind": "kill",
+        "mode": "multiprocess",
+        "part": "processes",
+        "repeat": 3,
+        "failing_case": "frame-javascript-url-process-kill"
+      }
+    ],
+    "unmodified_copy": {
+      "note": "The copy with the edit reverted in the same preparation, rebuilt. Exit and kill variants ran alone, and the frames part ran in each mode, each once.",
+      "binary": "target/e4-nc-load-data-unmodified",
+      "binary_sha256": "6aeaa1dc8903ebdcd9bb12b9590a52709b354d3e22be65a0956f38d567093aea",
+      "build_log_sha256": "f1622c633a62b6b50b048cd44bb4bc198c57013348d417bf1374bc531b8a4ce8",
+      "runs": [
+        {
+          "run": "unmod-exit",
+          "status": 0,
+          "log": "target/ctl-load-data/logs/unmod-exit.log",
+          "log_sha256": "4d9850e9b7c7276aa0f7d1967e894449d402034d9823ba1e532397b3a9153135"
+        },
+        {
+          "run": "unmod-kill",
+          "status": 0,
+          "log": "target/ctl-load-data/logs/unmod-kill.log",
+          "log_sha256": "10a7f9ef49be1c31e2ddf890dfe8a469dabb921e304982c1ebda15c4efc8914c"
+        },
+        {
+          "run": "unmod-single-frames",
+          "status": 0,
+          "log": "target/ctl-load-data/logs/unmod-single-frames.log",
+          "log_sha256": "c36154db429ef962a8f41438cce0385ff1ecf9091a92430c3fcc905f3d9d2846"
+        },
+        {
+          "run": "unmod-multi-frames",
+          "status": 0,
+          "log": "target/ctl-load-data/logs/unmod-multi-frames.log",
+          "log_sha256": "61cc717f08c9f91a6fed3d1adbdba468a61568ec4d3d571d999b4db287d35c53"
+        }
+      ],
+      "result": "All four runs passed with exit status 0."
+    }
+  },
+  "checks": {
+    "rustfmt_check": "passed (rustfmt --edition 2024 --check on the fixture)",
+    "python_syntax": "passed (py_compile of the three runner files)",
+    "clippy": "passed: cargo clippy --offline --locked --no-deps with -D warnings on the isolated candidate with the document-scope-multiprocess feature. The E4 crate had no warning. Servo dependencies printed their existing compiler warnings.",
+    "clippy_log": "target/frame-load-data-clippy.log",
+    "clippy_log_sha256": "483bb2b935bda5b8217355732b445b5b736c18bec320e0483520db8f4f1ad6fb",
+    "runner_tests": "12 tests passed (92 seconds)",
+    "git_diff_check": "passed"
+  }
+}

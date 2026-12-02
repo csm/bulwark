@@ -1403,7 +1403,8 @@ All runs are direct runs of private binary copies from separate preparations of 
 - `frame-javascript-url-failure` has no detectable plausible edit. The patch drops the result from a contained frame's crash load data through `without_javascript_result`. The control keeps the result there.
   Frames and processes passed in all nine runs with exit status 0, including the exit and kill variants.
   A frame's crash load takes the fetch path whether or not its load data holds the result, so the retained result is never rendered. No probe reads the error page's load data, and the embedding API cannot reload one frame.
-  The case therefore cannot detect the edit. A control would need a fixture assertion that reads the error page's load data, such as a probe that reports whether the error page pipeline's load data holds a `javascript:` URL result or a `Content-Type` header, or an embedding API that reloads one frame. No such change was made.
+  The case therefore could not detect the edit. A control would need a fixture assertion that reads the error page's load data, such as a probe that reports whether the error page pipeline's load data holds a `javascript:` URL result or a `Content-Type` header, or an embedding API that reloads one frame. No such change was made at that checkpoint.
+  The owner decided on 2026-12-01 to add the probe. The checkpoint after `ccf322c` added it, and the same edit now fails all three cases. See [Control for the frame JavaScript URL cases](#control-for-the-frame-javascript-url-cases).
 
 The owner decided on 2026-12-01 to keep the sibling edits as recorded controls. See [Recorded controls for the healthy-sibling cases](#recorded-controls-for-the-healthy-sibling-cases).
 
@@ -1432,8 +1433,8 @@ Results, all with exit status 1:
 With the unmodified patch, the fixture copy passed every case and variant (one single-process and one multiprocess `frame-paths` run, and one exit and one kill `processes` run for each of the three cases).
 The second edit is broader than its target. It also fails the lone same-site and cross-site pending cases, so it is a control of the history test. In each full part it failed the first frame case that it reached, and in the isolated runs it failed its target case.
 The first edit's two cases fail for one reason. The loop closes the sibling's pending pipeline with the failed frame's.
-The audit also had a third edit, for the frame `javascript:` URL case, which no case detects. This checkpoint reads the owner's "three one-line edits" as two sibling edits that cover the three sibling cases. The third edit becomes the control of the `javascript:` URL cases under Next step 2.
-The frame `javascript:` URL cases still have no recorded control. The owner decided that a test-only probe that reads the error page's load data is needed first. That probe is not written.
+The audit also had a third edit, for the frame `javascript:` URL case, which no case detects. This checkpoint reads the owner's "three one-line edits" as two sibling edits that cover the three sibling cases. The third edit became the control of the `javascript:` URL cases at the next checkpoint.
+The frame `javascript:` URL cases had no recorded control at that checkpoint. The owner decided that a test-only probe that reads the error page's load data is needed first. The next checkpoint wrote the probe and recorded the control. See [Control for the frame JavaScript URL cases](#control-for-the-frame-javascript-url-cases).
 
 ## Sibling frame with a pending navigation in the parent's event loop
 
@@ -1761,12 +1762,37 @@ What the fixture cannot probe without an engine change:
 
 - The error page's origin, sandboxing flags, and scripts. The host has no evaluation path into a frame, and the parent reads `SecurityError` for the child's site and for an opaque origin alike.
   The crash details, the new event loop, and the absent image request and message are the evidence. The source shows that the crash load carries every sandboxing flag, as in the other frame cases.
-- The URL of the error page. The crash load does not reach the host's request hook.
-- Whether the error page's load data keeps the result or the `Content-Type` header. A reload of the frame alone would show it, but the embedding API has no such reload.
+- The URL that the error page was fetched from. The crash load does not reach the host's request hook. The [load data probe](#the-load-data-probe) reads the load data's URL, which is not the fetched URL.
+- What a reload of the frame alone would request. The embedding API has no such reload. The load data probe shows what the load data holds, not what a reload would do with it.
 
-The case has no negative control. It does not detect the one plausible edit, which keeps the result in the frame's crash load data. See [the audit of the cases that follow the parent-loop case](#controls-for-the-cases-that-follow-the-parent-loop-case).
-A control would need a fixture assertion that reads the error page's load data.
-A frame's crash load takes the fetch path whether or not its load data keeps the result, so the retained result changes nothing that the fixture can see. A control run confirmed this, and passed all cases.
+After the failure, the case also reads the error page's load data with the [load data probe](#the-load-data-probe). Its pipeline is the error page's pipeline, its URL is the frame's own URL (`https://frame-site.invalid/frame-javascript-url-child`), and it holds no `javascript:` URL result and no `Content-Type` header.
+The same probe reads the live result's load data before the failure. It must hold the result and a `Content-Type` header, so a passing check afterward is not an artifact of a probe that cannot see them.
+The PASS detail of the three cases gained a clause: the error page's load data held neither the result nor its `Content-Type` header. No marker or case name changed.
+
+The cases have a recorded negative control. See [Control for the frame JavaScript URL cases](#control-for-the-frame-javascript-url-cases).
+Before the probe, no case could detect the control's edit. A frame's crash load takes the fetch path whether or not its load data keeps the result, so the retained result changed nothing that the fixture could see.
+
+### The load data probe
+
+`WebView::frame_load_data_for_document_scope_probe` is a test-only probe of the experimental patch. It follows the other frame probes: an embedder message to the constellation, a handler beside `FrameIdsForDocumentScopeProbe`, and a five-second reply timeout that panics.
+It reads the current pipeline of the active top-level document's newest child frame. It returns `None` without such a frame. Otherwise it returns the pipeline, the load data's URL as a string, the load data's `javascript:` URL result, and its `Content-Type` request header.
+It reads the load data that the constellation keeps for the pipeline and changes no state. Page JavaScript cannot supply the values. The probe is in `servo/webview.rs`, `servo-constellation-traits/lib.rs`, `servo-constellation/constellation.rs`, and `servo-constellation/tracing.rs` of the patch. The patch gained 55 lines, and its hash changed to `8e266d89…`.
+Only the frame `javascript:` URL layout uses it. Other cases do not read a frame error page's load data.
+
+### Control for the frame JavaScript URL cases
+
+The control is the edit that the [audit](#controls-for-the-cases-that-follow-the-parent-loop-case) found. In `contained_failed_frames`, the contained frame's crash load keeps the failed document's load data as it is, with the result and its `Content-Type` header, instead of dropping them with `without_javascript_result`. It is one line, in its own preparation of the changed patch.
+The [evidence](../experiments/phase3/document-frame-javascript-load-data-evidence-2026-12-01.json) has the diff, the hashes, and the logs. The runs are direct runs of private binary copies.
+Full parts ran three times in each mode, `processes` only in multiprocess mode. All nine full runs of `frames` and `processes` failed with exit status 1 and `The frame's error page kept the javascript: URL result or its header`. The error shows the probe's values: the result's markup and the header `text/html; charset=utf-8`.
+
+- `frames` failed in all six runs at `frame-javascript-url-failure`, after 10 passing cases.
+- `processes` failed in all three runs at `frame-javascript-url-process-exit`, after 44 passing cases. The part stops at its first failure, so it never reached the kill variant.
+- `frame-paths` passed 16 cases in all six runs, because it has no such case.
+
+The isolated runs use a fixture copy in the control's preparation. With `E4_CONTROL_MODE` set to `exit` or `kill`, the `processes` part runs that variant first and alone. The exit variant and the kill variant each failed in all three runs, with the same error.
+The copy is one file in the control's candidate. The repository's fixture is unchanged. With the edit reverted in the same preparation, the copy passed the exit variant, the kill variant, and the `frames` part in each mode.
+The `documents` part has no frame `javascript:` URL case and was not run under the control.
+The control edits only the result and the header together. A run with only one of them kept was not made.
 
 ### Exit and kill variants of the frame JavaScript URL case
 
@@ -2345,6 +2371,12 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [frame load data evidence](../experiments/phase3/document-frame-javascript-load-data-evidence-2026-12-01.json) records this checkpoint, from `ccf322c`. The engine patch changed. Its hash became `8e266d89…`. The fixture changed. The runner, its tests, and the case counts (88 and 151) did not.
+It adds the [load data probe](#the-load-data-probe) and its assertions in the three frame `javascript:` URL cases, and records [the control](#control-for-the-frame-javascript-url-cases) that keeps the result in the frame's crash load data. The control fails the three cases. The full `processes` part stops at the exit variant, and isolated runs of a fixture copy reached the kill variant.
+The native runs passed on the host in three repeats of each mode, with 88 and 151 cases. The binary hash is `f0e7a897…`. The build used the main checkout's cached target directory.
+Part times in seconds: single-process `documents` 8.3 to 10.7, `frames` 9.0, `frame-paths` 13.0 to 13.2. Multiprocess `documents` 47.1 to 47.3, `frames` 28.5 to 28.6, `frame-paths` 45.6 to 45.9, `processes` 46.5, each against an 80-second fixture deadline. The runner took 1:41 and 8:31 of wall time.
+All 12 runner tests passed.
 
 The [sibling controls evidence](../experiments/phase3/document-sibling-controls-evidence-2026-12-01.json) records this checkpoint, from `ab6e37d`. It changes no engine patch, fixture, runner, or test, so the case counts stay at 88 and 151.
 It records the owner's 2026-12-01 decision: the sibling edits of the audit are now negative controls of the healthy-sibling cases. See [Recorded controls for the healthy-sibling cases](#recorded-controls-for-the-healthy-sibling-cases).
