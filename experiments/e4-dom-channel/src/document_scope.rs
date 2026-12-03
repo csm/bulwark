@@ -10165,6 +10165,168 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         "S1 interrupted-scheduled-work: PASS (prior microtask and timer survived interruption)"
     );
 
+    // The 2026-11-30 interruption decision: interruption revokes the host callback and the
+    // reply of the interrupted evaluation. Page-owned work that the script scheduled may
+    // still run, and the document keeps its identity and scope.
+    let allocations_before = cancel_delegate.allocations.get();
+    let events_before = cancel_delegate.events.borrow().len();
+    let calls_before = cancellation_calls.get();
+    let calls = cancellation_calls.clone();
+    let (sender, revoked_reply) = mpsc::channel();
+    let revoked = cancel_view
+        .evaluate_cancellable_javascript_in_document(
+            cancel_document,
+            "Promise.resolve().then(()=>{window.s1HostMicrotask='ran'});\
+             setTimeout(()=>{window.s1HostTimer='ran';console.log('s1-host-timer-ran')},0);\
+             console.log('s1-host-entered');\
+             {const end=Date.now()+4000;while(Date.now()<end){}}'must-not-finish'",
+            move |result| {
+                calls.set(calls.get() + 1);
+                let _ = sender.send(result);
+            },
+        )
+        .unwrap();
+    wait_console(&servo, &cancel_delegate, deadline, "s1-host-entered")?;
+    ensure!(
+        cancel_view.cancel_javascript_evaluation(revoked),
+        "Host work revocation missed running work"
+    );
+    let revoked_result = revoked_reply.try_recv()?;
+    ensure!(
+        matches!(revoked_result, Err(JavaScriptEvaluationError::Cancelled)),
+        "Interruption did not deliver Cancelled: {revoked_result:?}"
+    );
+    cancel_delegate.reject(cancel_ticket, revoked_result)?;
+    // The script's own timer is page-owned work. Wait for it, so that the engine's late reply
+    // for the interrupted evaluation has long reached the host before the checks below.
+    wait_console(&servo, &cancel_delegate, deadline, "s1-host-timer-ran")?;
+    let later = scoped(
+        &servo,
+        &cancel_view,
+        deadline,
+        cancel_document,
+        "String(window.s1HostMicrotask)+':'+String(window.s1HostTimer)",
+    )?;
+    text(later.clone(), cancel_document, "ran:ran")?;
+    ensure!(
+        cancel_delegate.deliver(cancel_ticket, later)
+            && cancel_delegate.allocations.get() == allocations_before + 1,
+        "Only the later evaluation may pass the allocation check"
+    );
+    ensure!(
+        matches!(
+            revoked_reply.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ) && cancellation_calls.get() == calls_before + 1
+            && cancel_view.pending_evaluations_for_document_scope_probe() == 0,
+        "The interrupted evaluation's callback ran again or stayed pending"
+    );
+    ensure!(
+        cancel_delegate.active.get() == Some(cancel_document)
+            && cancel_delegate.generation.get() == cancel_ticket.generation
+            && cancel_delegate.events.borrow().len() == events_before
+            && !cancel_delegate.crashed.get(),
+        "Interruption changed the document's scope"
+    );
+    println!(
+        "S1 interruption-revokes-host-work: PASS (one Cancelled callback, no allocation, page microtask and timer ran, scope unchanged)"
+    );
+
+    // Revocation is per evaluation. An evaluation queued behind the interrupted one, and one
+    // that the interrupted evaluation's own callback submits, keep their callbacks and replies.
+    let allocations_before = cancel_delegate.allocations.get();
+    let calls_before = cancellation_calls.get();
+    let calls = cancellation_calls.clone();
+    let reentrant_view = cancel_view.clone();
+    let (sender, interrupted_reply) = mpsc::channel();
+    let (sender_reentrant, reentrant_reply) = mpsc::channel();
+    let interrupted = cancel_view
+        .evaluate_cancellable_javascript_in_document(
+            cancel_document,
+            "console.log('s1-sibling-entered');\
+             {const end=Date.now()+4000;while(Date.now()<end){}}'must-not-finish'",
+            move |result| {
+                calls.set(calls.get() + 1);
+                let _ = sender.send(result);
+                reentrant_view
+                    .evaluate_cancellable_javascript_in_document(
+                        cancel_document,
+                        "window.s1Sibling+='c';'c-done'",
+                        move |result| {
+                            let _ = sender_reentrant.send(result);
+                        },
+                    )
+                    .unwrap();
+            },
+        )
+        .unwrap();
+    wait_console(&servo, &cancel_delegate, deadline, "s1-sibling-entered")?;
+    let (sender, queued_reply) = mpsc::channel();
+    cancel_view
+        .evaluate_cancellable_javascript_in_document(
+            cancel_document,
+            "window.s1Sibling='b';'b-done'",
+            move |result| {
+                let _ = sender.send(result);
+            },
+        )
+        .unwrap();
+    let sibling_started = Instant::now();
+    ensure!(
+        cancel_view.cancel_javascript_evaluation(interrupted),
+        "Sibling interruption missed running work"
+    );
+    let interrupted_result = interrupted_reply.try_recv()?;
+    ensure!(
+        matches!(
+            interrupted_result,
+            Err(JavaScriptEvaluationError::Cancelled)
+        ),
+        "Interruption did not deliver Cancelled: {interrupted_result:?}"
+    );
+    cancel_delegate.reject(cancel_ticket, interrupted_result)?;
+    let queued = receive(&servo, deadline, queued_reply)?;
+    text(queued.clone(), cancel_document, "b-done")?;
+    ensure!(
+        cancel_delegate.deliver(cancel_ticket, queued),
+        "The queued evaluation's reply did not pass the allocation check"
+    );
+    let reentrant = receive(&servo, deadline, reentrant_reply)?;
+    text(reentrant.clone(), cancel_document, "c-done")?;
+    ensure!(
+        cancel_delegate.deliver(cancel_ticket, reentrant),
+        "The reentrant evaluation's reply did not pass the allocation check"
+    );
+    let sibling_elapsed = sibling_started.elapsed();
+    ensure!(
+        sibling_elapsed < Duration::from_secs(2),
+        "Siblings waited for the loop: {sibling_elapsed:?}"
+    );
+    text(
+        scoped(
+            &servo,
+            &cancel_view,
+            deadline,
+            cancel_document,
+            "String(window.s1Sibling)",
+        )?,
+        cancel_document,
+        "bc",
+    )?;
+    ensure!(
+        cancel_delegate.allocations.get() == allocations_before + 2
+            && cancellation_calls.get() == calls_before + 1
+            && cancel_view.pending_evaluations_for_document_scope_probe() == 0
+            && cancel_delegate.active.get() == Some(cancel_document)
+            && cancel_delegate.generation.get() == cancel_ticket.generation
+            && !cancel_delegate.crashed.get(),
+        "Interruption revoked a sibling evaluation or changed scope"
+    );
+    println!(
+        "S1 interruption-spares-sibling-evaluations: PASS (queued and reentrant evaluations kept callbacks and replies, {} us)",
+        sibling_elapsed.as_micros()
+    );
+
     // The watcher must not interrupt work whose permit remains open.
     let (sender, long_reply) = mpsc::channel();
     let long_started = Instant::now();
@@ -12598,7 +12760,7 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 68;
+const DOCUMENT_CASES: usize = 70;
 const FRAME_CASES: usize = 11;
 const FRAME_PATH_CASES: usize = 15;
 const PROCESS_CASES: usize = 67;

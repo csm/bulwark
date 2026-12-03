@@ -39,7 +39,9 @@ DOCUMENT_CASES = {
     "result-callback-panic", "lifecycle-callback-panics", "release-callback-panics",
     "queued-engine-cancellation", "completed-engine-cancellation",
     "engine-cancellation-callback-panic", "active-engine-interruption",
-    "serialization-interruption", "interrupted-scheduled-work", "uninterrupted-long-evaluation",
+    "serialization-interruption", "interrupted-scheduled-work",
+    "interruption-revokes-host-work", "interruption-spares-sibling-evaluations",
+    "uninterrupted-long-evaluation",
     "release-during-host-unwind", "shutdown-callback-panics", "lifecycle-delegate-panic",
     "release-delegate-panic", "delegate-panic-during-host-unwind", "shutdown-delegate-panics",
 }

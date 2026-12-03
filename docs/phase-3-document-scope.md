@@ -247,7 +247,7 @@ The interrupt covers JavaScript execution and result serialization, including ge
 It does not undo effects that happened before the interrupt check.
 It does not revoke work that the script scheduled before termination.
 A promise reaction runs at the microtask checkpoint after termination, and a timer runs later.
-A product contract must revoke or tolerate that scheduled work.
+The owner's 2026-11-30 decision tolerates it. See [Interruption of host-bound work](#interruption-of-host-bound-work).
 
 The interrupt request is asynchronous. Straight-line code can finish before SpiderMonkey checks for an interrupt.
 The execution check therefore remains necessary for queued work.
@@ -282,6 +282,64 @@ Host cancellation still delivers `Cancelled`, but the loop, `finally` block, and
 The second negative control disables only the execution check, with the watcher still active.
 The cancelled queued mutation runs, so asynchronous interruption does not replace that check.
 Both existing Servo controls pass with each negative control.
+
+## Interruption of host-bound work
+
+The owner decided on 2026-11-30 what interruption must revoke.
+When the host interrupts running JavaScript, the product revokes host-bound work tied to the interrupted evaluation: its host callback and its evaluation reply.
+Page-owned work that the script scheduled, such as timers and promise jobs, may still run.
+The document stays live and keeps its scope.
+
+The audit started from the existing fixtures.
+`active-engine-interruption` checks that the loop and `finally` block stop, that one callback receives `Cancelled`, that the host rejects that reply, and that scope is unchanged.
+`serialization-interruption` checks the same for a getter, except the callback count and the host rejection.
+`interrupted-scheduled-work` checks that the promise reaction and the timer ran.
+`completed-engine-cancellation` checks that cancellation suppresses a reply that would have succeeded.
+None of them checked three things.
+First, no case ran after the page timer to look for a second delivery, a pending entry, or an allocation from the interrupted evaluation.
+Second, no case cancelled one evaluation while another of the same view was pending, so no case showed that revocation covers one evaluation only.
+Third, no case showed that a callback that the interruption delivers can submit new work that survives.
+
+The source reading found the following about the engine patch.
+The evaluation's callback exists only in the host's evaluator, keyed by an evaluation id.
+Cancellation removes that entry and drops its permit before it calls the callback, so the callback runs once.
+The script thread's later reply for the id finds no entry and is dropped.
+The reply that the interrupted evaluation would have delivered never exists: the script thread reports `Cancelled`, and the host has already delivered that.
+The interrupt callback ends only the running evaluation, through a flag that the evaluation clears when it finishes.
+The microtask checkpoint and the timers run after that, so they are not terminated.
+The patch therefore already enforces the contract, and the fixture runs agree.
+The engine patch is unchanged.
+
+Two shared cases in `documents` cover the gaps.
+Both use the `cancel_view` of the cancellation fixtures. They use page console messages only to order the test, as the other interruption cases do.
+
+- `interruption-revokes-host-work` interrupts a running script that has scheduled a promise reaction and a timer.
+  It requires one `Cancelled` callback, and a host rejection of that reply that leaves the allocation counter unchanged.
+  It waits for the script's timer, so the engine's late reply has long reached the host.
+  It then requires that the callback was not called again and its sender dropped, that no evaluation is pending, and that the host's lifecycle events and activation generation did not change.
+  A later evaluation must see that both page jobs ran, and its reply must pass the allocation check, once.
+- `interruption-spares-sibling-evaluations` interrupts a running script while a second evaluation of the same view is queued behind it.
+  The interrupted evaluation's callback submits a third evaluation. The callback runs in the middle of the cancellation, with no evaluator borrow.
+  The queued and the reentrant evaluation must each succeed, in order, with the right document identity, and each reply must pass the allocation check.
+  The interrupted evaluation's callback must run once, and the allocation counter must rise by exactly two.
+
+The two cases add markers, and the `documents` part's summary count changed. The part now has 70 cases, single-process mode 96, and multiprocess mode 163.
+Both cases passed on the first run with the unchanged patch. They also run in multiprocess mode, through the multiprocess transport, because they are shared cases.
+
+One part of the contract has no fixture.
+A timer or promise job of the interrupted script cannot call a host-bound callback tied to that evaluation, because the page has no way to reach one.
+The callback and the evaluation id live only in the host and in one engine reply message. No page API names either.
+Producing the refusal would need a contrived engine change, such as a test-only page function that sends a second reply for a chosen id.
+The fixture records the nearest evidence instead: the page's timer and promise reaction run, and the host still sees exactly one delivery and no allocation for the interrupted evaluation.
+Interruption by lifecycle revocation of a running evaluation, which delivers `StaleDocument` instead of `Cancelled`, has no fixture either. The embedder's cancellation is the only host action that the fixture uses to interrupt.
+The page's own console messages are page-owned work that reaches a host delegate. They are not tied to the evaluation, and the contract does not revoke them.
+
+The negative control makes cancellation of one evaluation drop every pending evaluation of its view.
+It adds one statement to `take_cancelled` in the copied evaluator, after it takes the interrupted callback: `self.pending_evaluations.retain(|_, pending| pending.webview_id != webview_id)`.
+The queued evaluation then loses its callback and its permit, so the fixture reports `Document callback dropped` at the queued evaluation of `interruption-spares-sibling-evaluations`.
+In its own preparation of the unchanged patch, `documents` failed there in all six runs, three in each mode, with exit status 1, after 16 markers had passed, `interruption-revokes-host-work` among them.
+`frames`, `frame-paths`, and `processes` passed in all six runs.
+`interruption-revokes-host-work` has no control. The edits that would fail it are changes of the engine's interrupt flag or of the single-delivery removal, and existing cases detect those first.
 
 ## Content-process failure audit
 
@@ -320,7 +378,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 94 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 96 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -344,6 +402,7 @@ The [sibling frame with a pending navigation in a third event loop](#sibling-fra
 The [`javascript:` URL document in a frame](#javascript-url-document-in-a-frame) adds one shared case and two multiprocess cases, for a total of 149.
 The [embedder load and evicted entry cases](#embedder-load-and-evicted-entry) add two shared cases. Multiprocess mode now runs 151 cases.
 The [link and CSP sources](#link-and-content-security-policy-sources) add six shared cases and four multiprocess cases. Multiprocess mode now runs 161 cases.
+The [interruption cases](#interruption-of-host-bound-work) add two shared cases. Multiprocess mode now runs 163 cases.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -2242,6 +2301,8 @@ Fixture markers establish test order, without authentication claims.
 | Active interruption | Cancellation terminates a running loop and skips its `finally` block. One callback receives `Cancelled`, and scope is unchanged. |
 | Serialization interruption | Cancellation terminates a result getter during serialization. Later evaluation succeeds. |
 | Interrupted scheduled work | A promise reaction and a timer from the interrupted script still run. |
+| Interruption revokes host work | One `Cancelled` callback and no allocation for the interrupted evaluation. The page's microtask and timer ran, no second delivery followed, and scope is unchanged. A later reply allocates once. |
+| Interruption spares siblings | An evaluation queued behind the interrupted one, and one that its callback submits, keep their callbacks and replies. Each reply passes the allocation check. |
 | Uninterrupted long evaluation | A 300-millisecond loop with an open permit completes successfully. |
 | Reload | Reload replaces the identity and rejects the previous scope. |
 | History | Reactivation assigns a fresh incarnation. An old request cannot mutate the restored document. The host rejects the old successful reply. |
@@ -2325,11 +2386,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (68 cases), `frames` (11 cases), and `frame-paths` (15 cases), in that order.
+Both modes run `documents` (70 cases), `frames` (11 cases), and `frame-paths` (15 cases), in that order.
 Multiprocess mode then runs `processes` (67 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 94 cases. Multiprocess mode runs 161 cases.
+Each repeat must cover each case once. Single-process mode runs 96 cases. Multiprocess mode runs 163 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2416,6 +2477,12 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [interruption host work evidence](../experiments/phase3/document-interruption-host-work-evidence-2026-12-02.json) records this checkpoint, from `da4b55a`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
+It adds two shared cases for the owner's 2026-11-30 interruption decision and records one negative control. See [Interruption of host-bound work](#interruption-of-host-bound-work). The runner expects 70 cases in `documents`, 96 in single-process mode, and 163 in multiprocess mode. `processes` stays at 67.
+The native runs passed on the host in three repeats of each mode, with 96 and 163 cases. The binary hash is `049be2fb…`. The build used the main checkout's cached target directory.
+Part times in seconds: single-process `documents` 9.1 to 11.6, `frames` 8.9 to 10.7, `frame-paths` 13.0. Multiprocess `documents` 60.0 to 60.5, `frames` 27.8 to 28.3, `frame-paths` 44.4 to 44.7, `processes` 49.1 to 49.6, each against an 80-second fixture deadline. The two cases added no measurable time to `documents`. The runner took 1:45 and 9:14 of wall time.
+All 12 runner tests passed.
 
 The [inherited sources evidence](../experiments/phase3/document-inherited-sources-evidence-2026-12-01.json) records this checkpoint, from `2b0288a`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
 It adds fixtures for a popup from a `target=_blank` link in a sandboxed frame and for a popup from a document with a CSP `sandbox` directive, and records one negative control for each. See [link and CSP sources](#link-and-content-security-policy-sources). The runner expects 68 cases in `documents`, 67 in `processes`, 94 in single-process mode, and 161 in multiprocess mode.
@@ -2864,7 +2931,7 @@ A `javascript:` URL document at `about:blank` has no fixture.
 Crash recovery now removes an inactive top-level `javascript:` URL history entry. No fixture covers such an entry in a frame's history.
 Failed `about:blank` views rely on the product's native error state.
 Shared-process views now have exit, kill, close, and one ordered close-kill race. Other teardown orders remain untested.
-A product contract must decide how to revoke or tolerate work that an interrupted script already scheduled.
+The owner decided on 2026-11-30 that work which an interrupted script scheduled may still run. Two fixtures cover the decision. A page timer's call to a host callback of the evaluation has no fixture. See [Interruption of host-bound work](#interruption-of-host-bound-work).
 Constellation loss now has single-process and multiprocess evidence from the local fixture configuration. Its local shutdown contract needs upstream review.
 A view that fails before its first document cannot recover. The owner decided that the product shows a native error state until the user recovers or kills the buffer.
 The owner accepted the upstream recovery that replaces a healthy active document when its pending navigation fails.

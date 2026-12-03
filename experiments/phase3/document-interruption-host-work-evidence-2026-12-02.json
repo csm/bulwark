@@ -1,0 +1,182 @@
+{
+  "recorded_utc": "2026-12-03T03:40:12.856993+00:00",
+  "scope": "Next step 4 of the handoff: fixtures for the owner's 2026-11-30 interruption decision. The engine patch is unchanged.",
+  "decision": "When the host interrupts running JavaScript, the product revokes host-bound work tied to the interrupted evaluation: its host callbacks and evaluation replies. Page-owned work that the script scheduled, such as timers and promise jobs, may still run. The document stays live and keeps its scope.",
+  "baseline": {
+    "head": "da4b55a"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "note": "Source reading found the contract already enforced, and both new cases passed on the first run with the unchanged patch."
+  },
+  "existing_fixtures_prove": [
+    "active-engine-interruption: loop and finally stop, one callback with Cancelled, host rejection of that reply, scope unchanged",
+    "serialization-interruption: a getter is terminated, a later evaluation succeeds",
+    "interrupted-scheduled-work: the promise reaction and timer of the interrupted script ran",
+    "completed-engine-cancellation: cancellation suppresses a reply that would have succeeded"
+  ],
+  "existing_fixtures_did_not_prove": [
+    "no second delivery, pending entry, or allocation from the interrupted evaluation after its page timer ran",
+    "revocation covers one evaluation: another pending evaluation of the same view survives",
+    "a callback that the interruption delivers can submit new work that survives"
+  ],
+  "new_cases": {
+    "documents": [
+      "interruption-revokes-host-work",
+      "interruption-spares-sibling-evaluations"
+    ],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 11,
+        "frame-paths": 15,
+        "total": 96
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 11,
+        "frame-paths": 15,
+        "processes": 67,
+        "total": 163
+      }
+    }
+  },
+  "not_producible": [
+    "A timer or promise job of the interrupted script calling a host-bound callback tied to that evaluation: the page has no API that reaches the callback or the evaluation id. A fixture would need a contrived test-only page function that sends a second engine reply.",
+    "Interruption by lifecycle revocation of a running evaluation (StaleDocument): the fixture interrupts only through the embedder's cancellation."
+  ],
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "/Users/csm/src/bulwark/target (the main checkout's cached target directory)"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "73e1d771acf6b30bdd98f706b2e119e9a78ccdd5f9576c16b0510909d5be7685",
+    "runner_sha256": "fd5453dde0c7a83de208adf7195fdb7810de633759ffb45f3923587e0825df18",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "8dce3a6a2fdf97e06bf7b3989e90d98c32c47fc3c0cf9dbfb26d0f7ba8ba0521"
+  },
+  "native_runs": {
+    "binary": "target/bin/e4-new",
+    "binary_sha256": "049be2fbb7dd1ac024c1026472c76b33ad45b9e155aa66493587e7be13ed8482",
+    "preparation": "target/phase3-document-backend",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 96,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 96,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 96,
+          "assertions_complete": true
+        }
+      ],
+      "part_seconds": {
+        "documents": [
+          11.6,
+          9.2,
+          9.1
+        ],
+        "frames": [
+          10.7,
+          8.9,
+          9.0
+        ],
+        "frame-paths": [
+          13.0,
+          13.0,
+          13.0
+        ]
+      },
+      "wall_time": "1:45"
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 163,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 163,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 163,
+          "assertions_complete": true
+        }
+      ],
+      "part_seconds": {
+        "documents": [
+          60.5,
+          60.0,
+          60.3
+        ],
+        "frames": [
+          27.8,
+          27.8,
+          28.3
+        ],
+        "frame-paths": [
+          44.4,
+          44.5,
+          44.7
+        ],
+        "processes": [
+          49.1,
+          49.6,
+          49.1
+        ]
+      },
+      "wall_time": "9:14"
+    },
+    "note": "Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0. The first single-process documents repeat was slow again (11.6 s against 9.1). The cause is not established. Multiprocess documents stays at about 60 s of its 80 s deadline, so no deadline or part split was needed."
+  },
+  "negative_controls": {
+    "interruption-spares-sibling-evaluations": {
+      "edit": "take_cancelled in the copied servo/javascript_evaluator.rs also drops every pending evaluation of the view, after it takes the interrupted callback",
+      "diff": "124c124,126\n<         self.take_finished(evaluation_id)\n---\n>         let callback = self.take_finished(evaluation_id);\n>         self.pending_evaluations.retain(|_, pending| pending.webview_id != webview_id);\n>         callback\n",
+      "edited_file_sha256_before": "734c8a58a6e2d8cb22b3944747ead9e68cb199a691f3f34cbc976287fde0af0f",
+      "edited_file_sha256_after": "8f2f3c772ad65898068c7df3b034658bb30374a7909e20cd955c222618167127",
+      "preparation": "target/ctl-prep (own preparation of the unchanged patch)",
+      "binary": "target/bin/e4-ctl",
+      "binary_sha256": "e0d2b8718d5102a6736f4e38096bffed00cb8bcaea3e3e46a53ee8d8875db231",
+      "method": "Direct runs of the private binary, three runs of each part in each mode (processes only in multiprocess mode).",
+      "result": "documents failed in all six runs (three in each mode) with exit status 1 and the error 'Document callback dropped', after 16 markers passed, interruption-revokes-host-work among them. frames, frame-paths and processes passed in all six runs of their parts.",
+      "logs": "target/ctl-logs"
+    },
+    "interruption-revokes-host-work": "No control. The edits that would fail it change the engine's interrupt flag or the single-delivery removal, and existing cases detect those first."
+  },
+  "checks": {
+    "rustfmt_check": "passed (rustfmt --edition 2024 --check on the fixture)",
+    "python_syntax": "passed (py_compile of the three runner files)",
+    "clippy": "passed: cargo clippy --offline --locked --no-deps with -D warnings on the isolated candidate target/phase3-document-backend with the document-scope-multiprocess feature. The E4 crate had no warning. Servo dependencies printed their existing compiler warnings.",
+    "clippy_log_sha256": "7e057d481808c8c3a0b03e3666396d4b4c3404ba52011cee26fae6cde5ca9f4b",
+    "runner_tests": "12 tests passed (95 seconds)",
+    "git_diff_check": "passed"
+  }
+}
