@@ -51,6 +51,7 @@ FRAME_CASES = {
     "cross-site-lone-frame-pending-navigation-failure", "frame-initial-navigation-failure",
     "frame-healthy-pending-navigation-failure", "frame-history-failure", "frame-send-failure",
     "frame-send-dead-thread", "frame-javascript-url-failure",
+    "frame-javascript-url-entry-failure", "frame-javascript-url-first-failure",
 }
 FRAME_PATH_CASES = {
     "frame-siblings-failure", "frame-nested-failure",
@@ -91,6 +92,8 @@ PROCESS_CASES = {
     "frame-sibling-failed-loop-process-exit", "frame-sibling-failed-loop-process-kill",
     "frame-sibling-third-loop-process-exit", "frame-sibling-third-loop-process-kill",
     "frame-javascript-url-process-exit", "frame-javascript-url-process-kill",
+    "frame-javascript-url-entry-process-exit", "frame-javascript-url-entry-process-kill",
+    "frame-javascript-url-first-process-exit", "frame-javascript-url-first-process-kill",
     "frame-traversal-process-exit", "frame-traversal-process-kill",
     "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
     "inherited-sandbox-process-exit", "inherited-sandbox-process-kill",

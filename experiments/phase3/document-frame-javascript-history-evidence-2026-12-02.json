@@ -1,0 +1,630 @@
+{
+  "recorded_utc": "2026-12-03T04:54:52.797300+00:00",
+  "scope": "Next step 5 of the handoff: fixtures for the inactive `javascript:` URL entry in a frame's history, which crash recovery removes. The patch removes it only in a contained frame failure. Two shared cases and four process cases cover the entry that a history diff enters and the first entry that no diff enters. The engine patch is unchanged.",
+  "baseline": {
+    "head": "82dd7a9"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "note": "Source reading found the removal in contained_failed_frames (history list, drop_javascript_url_entry, remove_document_entries) and the reload-data fallback for an entry that no diff enters. All six new cases passed on the first run with the unchanged patch."
+  },
+  "new_cases": {
+    "frames": [
+      "frame-javascript-url-entry-failure",
+      "frame-javascript-url-first-failure"
+    ],
+    "processes": [
+      "frame-javascript-url-entry-process-exit",
+      "frame-javascript-url-entry-process-kill",
+      "frame-javascript-url-first-process-exit",
+      "frame-javascript-url-first-process-kill"
+    ],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 13,
+        "frame-paths": 15,
+        "total": 98,
+        "was": 96
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 13,
+        "frame-paths": 15,
+        "processes": 71,
+        "total": 169,
+        "was": 163
+      }
+    }
+  },
+  "layouts": {
+    "entry": "first document /frame-javascript-url-entry-first pushes /frame-javascript-url-entry-second (parent posts 'next'); the second navigates itself to the javascript: URL (parent posts 'navigate'); the result replaces the second entry, so a diff enters it; the host sets the frame src to /frame-javascript-url-entry-last. Before failure: history length 3, four frame loads, one result message, four requests to the frame site (first, second, image, last). After recovery: five loads, history length 2 (entry removed). Back rebuilds the first document (one more request, no image request, jsResults still 1). Forward restores the error page.",
+    "first": "child /frame-javascript-url-child; the result replaces the first entry (no diff enters it); the host sets the frame src to the last document. Before failure: history length 2, three loads, three requests. After recovery: four loads, history length 2 (entry kept, reload data without the result). Back fetches /frame-javascript-url-child again with no Content-Type header and no image request. Forward restores the error page."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "/Users/csm/src/bulwark/target (the main checkout's cached target directory)"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "773acb221e90d3337cbf4b160aef2b2af6a35bdccdbdb898c2056107f9464b3e",
+    "runner_sha256": "68b80cd5aa77a4cac227c9e6f78930de8c465f9164eda2c633d7b91a2f53c790",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "98583badf6b940bcce829b5dfbb7d7dd0799bde115c28f663764fcac62116044"
+  },
+  "native_runs": {
+    "binary": "target/bin/e4-new",
+    "binary_sha256": "06ef4fe9c58cd589f6bb63cb59332218bbf00f424b0875f90c8748af5b8e055e",
+    "preparation": "target/phase3-document-backend",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 98,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 98,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 98,
+          "assertions_complete": true
+        }
+      ],
+      "part_seconds": {
+        "documents": [
+          9.4,
+          9.1,
+          9.1
+        ],
+        "frames": [
+          10.3,
+          10.3,
+          10.2
+        ],
+        "frame-paths": [
+          13.1,
+          13.1,
+          13.0
+        ]
+      },
+      "wall_time": "1:45"
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 169,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 169,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 169,
+          "assertions_complete": true
+        }
+      ],
+      "part_seconds": {
+        "documents": [
+          60.2,
+          60.3,
+          60.1
+        ],
+        "frames": [
+          33.4,
+          33.4,
+          33.3
+        ],
+        "frame-paths": [
+          44.5,
+          44.5,
+          44.5
+        ],
+        "processes": [
+          52.7,
+          52.7,
+          52.8
+        ]
+      },
+      "wall_time": "9:40"
+    },
+    "note": "Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0. Multiprocess frames rose from 27.8-28.3 s to 33.3-33.4 s and processes from 49.1-49.6 s to 52.7-52.8 s. Multiprocess documents is unchanged at 60.1-60.3 s because no case was added to it."
+  },
+  "negative_controls": {
+    "frame-history-drop-omitted": {
+      "edit": "In contained_failed_frames of the copied servo-constellation/constellation.rs, 'if javascript_url {' becomes 'if javascript_url && !frame {', so recovery never touches a frame's javascript: URL history entry.",
+      "diff": "3795c3795\n<                 if javascript_url {\n---\n>                 if javascript_url && !frame {",
+      "edited_file_sha256_before": "fd4f627c3a247384fe6f3fb63e1d7253b2323ae09283b4361623717a5370730c",
+      "edited_file_sha256_after": "d732d0dd605a32c5e7914fa9781be5a52b68c1a6758eedd8dc5c12237d2a94e3",
+      "preparation": "target/ctl-a (own preparation of the unchanged patch; its candidate fixture also has an env-gated S1_ISOLATED hook at the start of process_cases)",
+      "binary": "target/bin/e4-ctl-a",
+      "binary_sha256": "800c709630abc5b345f7161c47f94db74177489ea5208154a36794ba0a02147b",
+      "method": "Direct runs of the private binary. Repeat 1 ran every part in each mode (processes only in multiprocess mode). Repeats 2 and 3 ran frames in each mode and processes in multiprocess mode. Isolated runs set S1_ISOLATED to run one process case first and alone.",
+      "result": "frames failed in all six runs (three single-process, three multiprocess) after 11 passing cases, at frame-javascript-url-entry-failure, with 'E4 process deadline exceeded' (the log names no assertion. The likely cause is the wait for the expected parent view, which needs history length 2. This was not read from the log). processes failed in all three runs after 45 passing cases at frame-javascript-url-entry-process-exit with the same error. documents and frame-paths passed in repeat 1 in both modes. All 12 isolated runs (entry and first, exit and kill, three each) failed with the same error. A diagnostic run later showed the failing wait (see diagnosis).",
+      "logs": "target/ctl-logs2",
+      "runs": {
+        "single-a-documents-1": {
+          "status": 0,
+          "seconds": 9.19,
+          "passes": 71,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "single-a-frames-1": {
+          "status": 1,
+          "seconds": 30.1,
+          "passes": 11,
+          "last_passing_marker": "frame-javascript-url-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "single-a-frame-paths-1": {
+          "status": 0,
+          "seconds": 13.11,
+          "passes": 16,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "multi-a-documents-1": {
+          "status": 0,
+          "seconds": 62.29,
+          "passes": 71,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "multi-a-frames-1": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 11,
+          "last_passing_marker": "frame-javascript-url-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-a-frame-paths-1": {
+          "status": 0,
+          "seconds": 45.46,
+          "passes": 16,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "multi-a-processes-1": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 45,
+          "last_passing_marker": "frame-javascript-url-process-exit",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "single-a-frames-2": {
+          "status": 1,
+          "seconds": 30.11,
+          "passes": 11,
+          "last_passing_marker": "frame-javascript-url-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-a-frames-2": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 11,
+          "last_passing_marker": "frame-javascript-url-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-a-processes-2": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 45,
+          "last_passing_marker": "frame-javascript-url-process-exit",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "single-a-frames-3": {
+          "status": 1,
+          "seconds": 30.11,
+          "passes": 11,
+          "last_passing_marker": "frame-javascript-url-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-a-frames-3": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 11,
+          "last_passing_marker": "frame-javascript-url-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-a-processes-3": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 45,
+          "last_passing_marker": "frame-javascript-url-process-exit",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-entry-exit-1": {
+          "status": 1,
+          "seconds": 80.12,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-entry-exit-2": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-entry-exit-3": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-entry-kill-1": {
+          "status": 1,
+          "seconds": 80.11,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-entry-kill-2": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-entry-kill-3": {
+          "status": 1,
+          "seconds": 80.11,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-first-exit-1": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-first-exit-2": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-first-exit-3": {
+          "status": 1,
+          "seconds": 80.11,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-first-kill-1": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-first-kill-2": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-a-first-kill-3": {
+          "status": 1,
+          "seconds": 80.08,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        }
+      },
+      "diagnosis": {
+        "method": "A diagnostic copy of the fixture in target/ctl-a (not checked in) prints each new value that wait_text sees and each request to the frame's site. One isolated run, S1_ISOLATED=entry-exit, binary target/bin/e4-diag-a.",
+        "binary_sha256": "ad8f97fd1a77a698ffa396acc2775ae21de86a60ded87dee9185f723aba18eee",
+        "log": "target/diag/a-entry-exit.err",
+        "log_sha256": "ed7677b22801e0b8fd945764a9c18fe111bb170635c1fcd45629e8a70c45c7ba",
+        "observed": "Every wait before the failure passed. After recovery the wait for '/frame-javascript-url-entry-last|5|2|SecurityError|1' (history length 2) saw '/frame-javascript-url-entry-last|4|3|...' and then '/frame-javascript-url-entry-last|5|3|SecurityError|1' until the deadline. The error page loaded (five frame loads) but the history length stayed 3, so the entry was not removed. This is the intended failure.",
+        "unintended_failure": false
+      }
+    },
+    "frame-first-entry-fallback-omitted": {
+      "edit": "In drop_javascript_url_entry of the copied servo-constellation/constellation.rs, 'if let Some(load_data) = load_data {' becomes 'if let Some(load_data) = load_data.filter(|_| false) {', so an entry that no diff enters keeps the result in its reload data.",
+      "diff": "3904c3904\n<         if let Some(load_data) = load_data {\n---\n>         if let Some(load_data) = load_data.filter(|_| false) {",
+      "edited_file_sha256_before": "fd4f627c3a247384fe6f3fb63e1d7253b2323ae09283b4361623717a5370730c",
+      "edited_file_sha256_after": "54cc24909eddb462aa338928c7e696b447295786b698b461d3663e14c1750a2b",
+      "preparation": "target/ctl-b (own preparation of the unchanged patch, with the same S1_ISOLATED hook)",
+      "binary": "target/bin/e4-ctl-b",
+      "binary_sha256": "e89f3043901dbb31468cabbd54e78f41b45417f3570c38339b4a6f9a7eb7caeb",
+      "method": "Same as the first control.",
+      "result": "frames failed in all six runs after 12 passing cases, at frame-javascript-url-first-failure (the entry case passes). processes failed in all three runs after 46 passing cases at frame-javascript-url-first-process-exit (the entry exit variant passes). In isolated runs the entry exit and kill variants passed in all six runs and the first exit and kill variants failed in all six, with 'E4 process deadline exceeded'. documents and frame-paths passed in repeat 1 in both modes. A diagnostic run later showed the failing wait (see diagnosis).",
+      "logs": "target/ctl-logs2",
+      "runs": {
+        "single-b-documents-1": {
+          "status": 0,
+          "seconds": 12.04,
+          "passes": 71,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "single-b-frames-1": {
+          "status": 1,
+          "seconds": 30.09,
+          "passes": 12,
+          "last_passing_marker": "frame-javascript-url-entry-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "single-b-frame-paths-1": {
+          "status": 0,
+          "seconds": 13.07,
+          "passes": 16,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "multi-b-documents-1": {
+          "status": 0,
+          "seconds": 60.25,
+          "passes": 71,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "multi-b-frames-1": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 12,
+          "last_passing_marker": "frame-javascript-url-entry-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-b-frame-paths-1": {
+          "status": 0,
+          "seconds": 44.56,
+          "passes": 16,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "multi-b-processes-1": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 46,
+          "last_passing_marker": "frame-javascript-url-entry-process-exit",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "single-b-frames-2": {
+          "status": 1,
+          "seconds": 30.1,
+          "passes": 12,
+          "last_passing_marker": "frame-javascript-url-entry-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-b-frames-2": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 12,
+          "last_passing_marker": "frame-javascript-url-entry-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-b-processes-2": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 46,
+          "last_passing_marker": "frame-javascript-url-entry-process-exit",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "single-b-frames-3": {
+          "status": 1,
+          "seconds": 30.11,
+          "passes": 12,
+          "last_passing_marker": "frame-javascript-url-entry-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-b-frames-3": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 12,
+          "last_passing_marker": "frame-javascript-url-entry-failure",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "multi-b-processes-3": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 46,
+          "last_passing_marker": "frame-javascript-url-entry-process-exit",
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-b-entry-exit-1": {
+          "status": 0,
+          "seconds": 0.98,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-b-entry-exit-2": {
+          "status": 0,
+          "seconds": 0.98,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-b-entry-exit-3": {
+          "status": 0,
+          "seconds": 0.96,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-b-entry-kill-1": {
+          "status": 0,
+          "seconds": 0.97,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-b-entry-kill-2": {
+          "status": 0,
+          "seconds": 0.97,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-b-entry-kill-3": {
+          "status": 0,
+          "seconds": 0.96,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-b-first-exit-1": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-b-first-exit-2": {
+          "status": 1,
+          "seconds": 80.07,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-b-first-exit-3": {
+          "status": 1,
+          "seconds": 80.07,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-b-first-kill-1": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-b-first-kill-2": {
+          "status": 1,
+          "seconds": 80.1,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        },
+        "iso-b-first-kill-3": {
+          "status": 1,
+          "seconds": 80.09,
+          "passes": 0,
+          "last_passing_marker": null,
+          "error": "Error: E4 process deadline exceeded"
+        }
+      },
+      "diagnosis": {
+        "method": "Same diagnostic copy in target/ctl-b. One isolated run, S1_ISOLATED=first-exit, binary target/bin/e4-diag-b.",
+        "binary_sha256": "978589d45ce02cc8897891d0e02399d8fa04589d80f3d76224a57a8cbcb90ebb",
+        "log": "target/diag/b-first-exit.err",
+        "log_sha256": "fb1b12a83f8a4f5d91c0adedf23fdf33f228bc5972adf59435f84bde070ab56b",
+        "observed": "Every wait before the failure and the post-recovery wait ('/frame-javascript-url-entry-last|4|2|SecurityError|1') passed. Back then expected '/frame-javascript-url-child|4|2|SecurityError|1', the frame's own source, but a request for '/js-frame-result-image' followed and the view showed 'js-frame-result|4|2|SecurityError|2': the rebuilt entry rendered the result again and its script posted a second result message. No request for '/frame-javascript-url-child' occurred. This is the intended failure.",
+        "unintended_failure": false
+      }
+    },
+    "unmodified_with_hook": {
+      "preparation": "target/ctl-c",
+      "binary": "target/bin/e4-ctl-c",
+      "binary_sha256": "7a95f1e03b54279076d36607fc4a7700373ca15673e97736efb54f31c5d575ee",
+      "result": "All eight isolated runs passed (entry and first, exit and kill, two each), each in about 1 second.",
+      "runs": {
+        "iso-c-entry-exit-1": {
+          "status": 0,
+          "seconds": 3.72,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-c-entry-exit-2": {
+          "status": 0,
+          "seconds": 0.96,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-c-entry-kill-1": {
+          "status": 0,
+          "seconds": 0.97,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-c-entry-kill-2": {
+          "status": 0,
+          "seconds": 0.98,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-c-first-exit-1": {
+          "status": 0,
+          "seconds": 0.96,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-c-first-exit-2": {
+          "status": 0,
+          "seconds": 0.96,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-c-first-kill-1": {
+          "status": 0,
+          "seconds": 0.96,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        },
+        "iso-c-first-kill-2": {
+          "status": 0,
+          "seconds": 0.96,
+          "passes": 2,
+          "last_passing_marker": "document-scope",
+          "error": null
+        }
+      }
+    },
+    "limits": "A failing run waits for the fixture deadline, not for a named assertion. A diagnostic copy of the fixture (not checked in) printed the values of the wait that blocks, in one isolated run of each control, and showed the intended failure. The other runs were not diagnosed. The control binaries contain an env-gated isolation hook that the checked-in fixture does not have."
+  },
+  "checks": {
+    "rustfmt_check": "passed (rustfmt --edition 2024 --check on the fixture)",
+    "python_syntax": "passed (py_compile of the runner and its tests)",
+    "clippy": "passed: cargo clippy --offline --locked --no-deps with -D warnings on the isolated candidate target/phase3-document-backend/candidate, feature document-scope-multiprocess; the E4 crate had no warning",
+    "clippy_log_sha256": "e3d089a075af8763b76ed5eb3d7635217c837ca00c0567b7c08380f69f278bb7",
+    "runner_tests": "12 tests passed (97 seconds)",
+    "git_diff_check": "passed"
+  },
+  "not_covered": [
+    "A javascript: URL entry that history eviction discarded earlier has no fixture.",
+    "A javascript: URL entry in a frame of a whole-view crash is dropped with the frame history by the accepted rule, and is not checked.",
+    "Back and forward inside a frame beyond the one step are not probed.",
+    "The first-entry layout reads the fallback only through the rebuilt entry's request and load data."
+  ]
+}

@@ -378,7 +378,7 @@ It rejects the retained reply before host allocation and requires an empty pendi
 It evaluates the crash document, navigates to a new document, and rejects the failed document's identity.
 An independent view keeps its scope and accepts evaluation.
 
-All 96 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
+All 98 shared cases also run in multiprocess mode. They include queued cancellation, active interruption, construction failures, and history recovery.
 The exit and kill fixtures add two cases in that mode. The [shared-process audit](#shared-process-audit) adds four more.
 The [recovery audit](#pending-process-and-recovery-audit) adds four pending-process cases.
 The [cross-site parsing audit](#cross-site-parsing-audit) adds four parsing-process cases.
@@ -403,6 +403,7 @@ The [`javascript:` URL document in a frame](#javascript-url-document-in-a-frame)
 The [embedder load and evicted entry cases](#embedder-load-and-evicted-entry) add two shared cases. Multiprocess mode now runs 151 cases.
 The [link and CSP sources](#link-and-content-security-policy-sources) add six shared cases and four multiprocess cases. Multiprocess mode now runs 161 cases.
 The [interruption cases](#interruption-of-host-bound-work) add two shared cases. Multiprocess mode now runs 163 cases.
+The [frame history cases](#frame-history-with-a-javascript-url-entry) add two shared cases and four multiprocess cases. Multiprocess mode now runs 169 cases.
 The exit checkpoint's negative control disables only lifeline recovery after process reaping.
 It reaches the process fixture deadline with eight callbacks and obsolete host scope still live.
 The kill negative control keeps the barrier, process id report, and acknowledgment, but sends no signal.
@@ -1862,6 +1863,72 @@ Both cases use the same fixture function and the same checks as the script-threa
 The probe ends the result's fixture-owned process, which is also the child's process. The parent's process stays alive.
 Both cases passed natively in three repeats. See [Local evidence](#local-evidence).
 
+### Frame history with a JavaScript URL entry
+
+The [JavaScript URL history entry](#javascript-url-history-entry) section says that recovery removes an inactive `javascript:` URL entry of a frame's history, and that no fixture covered it.
+The patch has one path for this. Only a contained frame failure reaches it. A whole-view crash drops a frame's history entries with the failed document, as the owner accepted on 2026-11-28, and its top-level loop keeps only the top-level entries.
+In `contained_failed_frames`, every pipeline of the failed event loop that is neither the frame's current pipeline nor a healthy pending one goes into a history list.
+Each such entry is marked for reload with its load data. If that load data holds a `javascript:` URL result, `drop_javascript_url_entry` runs for it.
+`remove_document_entries` removes the entries that show the document. In a frame it removes only the diffs that enter the document and those of frames inside it, so a sibling frame keeps its diffs.
+If no diff enters the document, nothing can be removed. The reload data then drops the result and the `Content-Type` header, so a traversal fetches the document's URL.
+
+Two shared cases and four process cases cover the two outcomes. They use the frame path function and checks of the case above, with two new frame paths.
+Both cases run in `frames` after `frame-javascript-url-failure`. Their process variants run in `processes` after that case's own variants, and the fixture runs both paths for exit and then for kill.
+A cross-site child loads in an event loop of its own. The parent reports its view of the frame as before: the last message, the frame's load events, the joint history length, `SecurityError` for the frame, and the count of result messages.
+
+`frame-javascript-url-entry-failure` checks the entry that a diff enters.
+The child's first document pushes a second document when its parent posts `next`, and the second document navigates itself to the `javascript:` URL when the parent posts `navigate`.
+The result replaces the second entry, so the history stays two entries long, and a diff enters the result's entry.
+The host then sets the frame's `src` to a last document of the same site. The history has three entries, and the result is an inactive middle entry in the child's event loop.
+Before the failure, the fixture requires:
+
+- The parent's view of the result: the last message `js-frame-result`, three frame load events, history length two, and one result message.
+- The result's pipeline differs from the second document's, and its event loop identifier equals it. The load data probe reads the result and a `Content-Type` header from the result's load data.
+- After the last document loads: three entries, four frame load events, and one result message. The probe reads a load data with the last URL, no result, and no header.
+- Four requests to the frame's site: the first document, the second, the image, and the last document. None has a `Content-Type` header.
+
+The result and the last document fail together with the frame's event loop (script-thread unwind, content-process exit, or host SIGKILL). The shared checks of the frame path cases apply: one notice with one step, the parent keeps its document, scope, and retained reply, and the error page runs in a new event loop.
+After release, the parent's view shows five frame load events and history length two. Recovery removed the result's entry, so the history is one entry shorter than before the failure.
+The host still has the same four requests, and the error page's load data names the last document's URL with no result and no header.
+Back within the frame then rebuilds the first document, not the result. The parent's view shows the first document's path, history length two, and still one result message.
+The host has one more request, for the first document, and no new image request. The rebuilt pipeline's load data holds no result. In multiprocess mode it does not run in the failed process.
+Forward restores the same error page. The parent keeps its scope, and no further request follows. A new URL recovers.
+
+`frame-javascript-url-first-failure` checks the first entry, which no diff enters.
+The child is the child of the case above. The result replaces the frame's first entry, and the history stays one entry long. The host sets the frame's `src` to the same last document. The history has two entries, and no diff enters the result's entry.
+The parent's views are `js-frame-result|2|1|SecurityError|1` before the navigation and the last document's path with three load events and history length two after it. The host has three requests: the child, the image, and the last document.
+After the failure, the parent's view shows four load events and history length two. The entry stays.
+Back rebuilds the entry from reload data that dropped the result. The frame's own source loads, so the parent's view shows the child's path, four load events, history length two, and one result message. The host has a new request for the child, without a `Content-Type` header, and no new image request.
+Forward restores the error page.
+
+The `processes` part runs the four variants as `frame-javascript-url-entry-process-exit`, `-process-kill`, and `frame-javascript-url-first-process-exit` and `-process-kill`.
+They use the same function and checks. The reason of the one notice is `Content process disconnected`. In multiprocess mode, the result's process equals the child's and the last document's, and the rebuilt document runs in none of the failed process.
+
+The patch needed no change. Both cases passed on the first run.
+The parent's `history.length` is the evidence that the entry was removed in the entry case. The back step is the evidence that no traversal reaches the result. The first case shows that the fallback applies: a rebuilt entry fetches the frame's source.
+See [Controls for the frame history cases](#controls-for-the-frame-history-cases).
+
+### Controls for the frame history cases
+
+Each outcome has a one-line control. Each edits one copied `servo-constellation/constellation.rs` in its own preparation of the unchanged patch. The [evidence](../experiments/phase3/document-frame-javascript-history-evidence-2026-12-02.json) has the diffs, the hashes, and the logs.
+The runs are direct runs of private binary copies. Repeat 1 ran every part in each mode. Repeats 2 and 3 ran `frames` in each mode and `processes` in multiprocess mode, because the new cases are in no other part.
+The full parts stop at the first failure, so isolated runs reached the later variants. The control binaries carry a hook that the checked-in fixture lacks. With `S1_ISOLATED` set to `entry-exit`, `entry-kill`, `first-exit`, or `first-kill`, `process_cases` runs that variant first and alone.
+An unmodified preparation with the same hook passed all eight isolated runs it was given.
+
+- The drop control changes `if javascript_url {` in `contained_failed_frames` to `if javascript_url && !frame {`, so recovery never touches a frame's `javascript:` URL entry.
+  `frames` failed in all six runs at `frame-javascript-url-entry-failure`, after 11 passing cases. `processes` failed in all three runs at `frame-javascript-url-entry-process-exit`, after 45. All 12 isolated runs failed, entry and first, exit and kill. `documents` and `frame-paths` passed in the first repeat of each mode.
+- The fallback control changes `if let Some(load_data) = load_data {` in `drop_javascript_url_entry` to `if let Some(load_data) = load_data.filter(|_| false) {`, so an entry that no diff enters keeps the result in its reload data.
+  `frames` failed in all six runs at `frame-javascript-url-first-failure`, after 12 passing cases. The entry case passed. `processes` failed in all three runs at `frame-javascript-url-first-process-exit`, after 46. In isolated runs the entry exit and kill variants passed in all six runs, and the first exit and kill variants failed in all six.
+
+Every failing run ended with `E4 process deadline exceeded`, because a wait for the parent's expected view could not finish. The last passing marker names the failing case.
+A diagnostic copy of the fixture in each control's preparation, not checked in, printed each new value that the waits saw and each request to the frame's site. One isolated run of each control showed the intended failure:
+
+- The drop control blocked at the post-recovery wait. The error page loaded, five frame loads, but the view showed history length 3 (`...entry-last|5|3|SecurityError|1`), not 2. The entry was not removed.
+- The fallback control passed the post-recovery wait. Back then expected the frame's own source, but a request for the result's image followed, and the view showed `js-frame-result|4|2|SecurityError|2`. The rebuilt entry rendered the result again and posted a second result message. No request for the frame's source occurred.
+
+Neither control failed at an unintended place in those runs. The other runs were not diagnosed.
+The controls show that the removal and the reload-data fallback are each detected by their own cases. The diagnostic runs show which wait blocks in each control.
+
 ## Parser-time open
 
 The `parser-open-guard` case holds an ordinary parser-blocking script in an intercepted document.
@@ -2019,7 +2086,8 @@ The crash page shows the failure reason, and its history has two entries.
 Back reaches the start page with a fresh identity, the real origin, and no result text.
 Forward restores the crash page with the failure reason, and back reaches the start page again.
 Every earlier identity is stale. A new URL recovers, and an independent view stays usable.
-No fixture covers a `javascript:` URL entry in a frame's history, an entry that no diff enters, or an entry that history eviction discarded earlier.
+The [frame history cases](#frame-history-with-a-javascript-url-entry) cover a `javascript:` URL entry in a frame's history, both an entry that a diff enters and a first entry that none enters.
+No fixture covers an entry that history eviction discarded earlier.
 The third negative control in the [local evidence](#local-evidence) removes the top-level drop. Back then renders the result again.
 
 ## Pending process and recovery audit
@@ -2360,6 +2428,9 @@ Fixture markers establish test order, without authentication claims.
 | Third-loop sibling process exit and kill (multiprocess only) | The failed frame's process exits or is killed. The parent's process and the sibling's pending process stay alive, and the same checks pass. |
 | `javascript:` URL document in a frame | A loaded cross-site child navigates itself to a `javascript:` URL, and the result's event loop fails. The parent keeps its document and scope, and eight held callbacks succeed. One notice names the result's pipeline. The frame's error page runs in a new event loop. No new request for the result's image and no new result message arrive. Reload of the view loads the child's original source without the result. A new URL recovers. |
 | Frame `javascript:` URL process exit and kill (multiprocess only) | The result's process, which is the child's, exits or is killed. The parent's process stays alive, and the same checks pass. |
+| Frame history with a `javascript:` URL entry | A frame's `javascript:` URL result replaces its second history entry, so a diff enters it, and the host navigates the frame on. The frame's event loop fails with the result as an inactive entry. The parent keeps its document and scope, and one notice names the last document's pipeline. The error page replaces the last entry, and recovery removes the result's entry, so the history is one entry shorter. Back rebuilds the first document with no result image request and no new result message. Forward restores the error page. |
+| Frame history with a first `javascript:` URL entry | The result replaces the frame's first entry, so no diff enters it, and the host navigates the frame on. After the same failure the entry stays, with its reload data free of the result. Back fetches the frame's own source, with no result image request and no new result message. Forward restores the error page. |
+| Frame history `javascript:` URL entry process exit and kill (multiprocess only) | The same two cases end the frame's process. The parent's process stays alive, and the same checks pass. |
 | Child-started frame navigation process exit and kill (multiprocess only) | The same two cases end the child's process. In the same-site case, the probe shows the pending pipeline in the failed process. |
 | Pending traversal inside a frame | Back inside a frame starts a traversal whose new pipeline waits alone in a new event loop, after an earlier failure. That event loop fails. The parent keeps its document and receives a second notice, the host receives the traversal's completion, and a second error page replaces the first. |
 | Pending traversal process exit and kill (multiprocess only) | Both failures end the frame's process and then the pending pipeline's process. The same checks pass. |
@@ -2386,11 +2457,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (70 cases), `frames` (11 cases), and `frame-paths` (15 cases), in that order.
-Multiprocess mode then runs `processes` (67 cases).
+Both modes run `documents` (70 cases), `frames` (13 cases), and `frame-paths` (15 cases), in that order.
+Multiprocess mode then runs `processes` (71 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 96 cases. Multiprocess mode runs 163 cases.
+Each repeat must cover each case once. Single-process mode runs 98 cases. Multiprocess mode runs 169 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2477,6 +2548,13 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [frame history evidence](../experiments/phase3/document-frame-javascript-history-evidence-2026-12-02.json) records this checkpoint, from `82dd7a9`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
+It adds two shared cases in `frames` and four process cases in `processes` for a `javascript:` URL entry in a frame's history, and records two negative controls. See [Frame history with a JavaScript URL entry](#frame-history-with-a-javascript-url-entry). The runner expects 13 cases in `frames` (was 11), 71 in `processes` (was 67), 98 in single-process mode (was 96), and 169 in multiprocess mode (was 163).
+The native runs passed on the host in three repeats of each mode, with 98 and 169 cases. The binary hash is `06ef4fe9…`. The build used the main checkout's cached target directory.
+Part times in seconds: single-process `documents` 9.1 to 9.4, `frames` 10.2 to 10.3, `frame-paths` 13.0 to 13.1. Multiprocess `documents` 60.1 to 60.3, `frames` 33.3 to 33.4 (was 27.8 to 28.3), `frame-paths` 44.5, `processes` 52.7 to 52.8 (was 49.1 to 49.6), each against an 80-second fixture deadline. The runner took 1:45 and 9:40 of wall time.
+`documents` gained no case and no time. The new cases added about 5 seconds to multiprocess `frames` and about 3 seconds to `processes`.
+All 12 runner tests passed.
 
 The [interruption host work evidence](../experiments/phase3/document-interruption-host-work-evidence-2026-12-02.json) records this checkpoint, from `da4b55a`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
 It adds two shared cases for the owner's 2026-11-30 interruption decision and records one negative control. See [Interruption of host-bound work](#interruption-of-host-bound-work). The runner expects 70 cases in `documents`, 96 in single-process mode, and 163 in multiprocess mode. `processes` stays at 67.
