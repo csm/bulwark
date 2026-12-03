@@ -56,6 +56,9 @@ struct Delegate {
     // The path of each intercepted request to the cross-site frame origin, and whether it carried
     // a `Content-Type` request header. A crash fetch skips interception, so it is not listed.
     frame_requests: RefCell<Vec<(String, bool)>>,
+    // The path of each intercepted request of the evicted `javascript:` URL entry fixture, and
+    // whether it carried a `Content-Type` request header.
+    evict_requests: RefCell<Vec<(String, bool)>>,
 }
 
 // Servo's request interceptor buffers a body until the load finishes, so it cannot stream.
@@ -333,6 +336,12 @@ impl WebViewDelegate for Delegate {
         if url.origin().ascii_serialization() != ORIGIN {
             load.intercept(WebResourceResponse::new(url)).cancel();
             return;
+        }
+        if url.path().starts_with("/js-evict-") {
+            self.evict_requests.borrow_mut().push((
+                url.path().to_owned(),
+                load.request().headers.contains_key("content-type"),
+            ));
         }
         if url.path() == JS_SOURCE {
             self.javascript_source_requests
@@ -1586,6 +1595,197 @@ fn javascript_url_history_failure(
         "javascript-url-history-survivor",
     )?;
     Ok("result replaced the source entry, a later page failed, recovery dropped the result's entry, history kept two entries, back reached the start page, forward restored the crash page, the result never rendered again, new URL recovers, survivor usable".into())
+}
+
+// A `javascript:` URL result that history eviction closes, outside crash recovery. The result
+// replaces the first entry. A session history limit of one closes the oldest entry's pipeline
+// when a third page loads, and back rebuilds it from the load data that eviction stored. That
+// load data keeps the result, as the crash load data did before the experimental patch dropped
+// it. The result's markup has a marker, an image of the fixture's site, and a console message.
+// A new image request, marker, or message shows that the result rendered again.
+const JS_EVICT_SOURCE: &str = "/js-evict-source";
+const JS_EVICT_SECOND: &str = "/js-evict-second";
+const JS_EVICT_THIRD: &str = "/js-evict-third";
+const JS_EVICT_IMAGE: &str = "/js-evict-result-image";
+const JS_EVICT_RESULT: &str = "js-evict-result";
+const JS_EVICT_MESSAGE: &str = "js-evict-result-ran";
+const JS_EVICT_TEXT: &str = "JS evict result";
+// The recorded behavior of the unchanged engine patch: eviction stores the result in the entry's
+// load data, so back renders the result again. The owner's 2026-11-24 decision drops the result
+// only in crash recovery. A patch that also drops it on eviction flips this value.
+const EVICTED_RESULT_RENDERS_AGAIN: bool = true;
+const JS_EVICT_URL: &str = r#"javascript:'<h1>JS evict result</h1><img src=/js-evict-result-image><script>window.marker="js-evict-result";console.log("js-evict-result-ran")<\/script>'"#;
+
+fn javascript_url_evicted_entry(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    survivor: (&WebView, DocumentIdentity),
+) -> Result<String> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(&format!("{ORIGIN}{JS_EVICT_SOURCE}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    wait_marker(servo, &view, deadline, JS_EVICT_SOURCE)?;
+    let source = identity(servo, &view, deadline)?;
+    evaluate(
+        servo,
+        &view,
+        deadline,
+        &format!("location.href = {JS_EVICT_URL:?}; 'scheduled'"),
+    )?;
+    wait_marker(servo, &view, deadline, JS_EVICT_RESULT)?;
+    let result = identity(servo, &view, deadline)?;
+    ensure!(
+        result != source && result.pipeline_id() != source.pipeline_id(),
+        "The JavaScript URL result did not replace the document in a new pipeline"
+    );
+    // The result renders once: its image is requested once, and its script logs once.
+    drive_until(servo, deadline, || {
+        delegate
+            .evict_requests
+            .borrow()
+            .iter()
+            .any(|(path, _)| path == JS_EVICT_IMAGE)
+    })?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, result).contains(&"load-complete")
+    })?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            result,
+            "String(history.length) + '|' + String(location.href) + '|' + document.querySelector('h1').textContent",
+        )?,
+        result,
+        &format!("1|{ORIGIN}{JS_EVICT_SOURCE}|{JS_EVICT_TEXT}"),
+    )?;
+    ensure!(
+        *delegate.evict_requests.borrow()
+            == [
+                (JS_EVICT_SOURCE.to_owned(), false),
+                (JS_EVICT_IMAGE.to_owned(), false)
+            ]
+            && delegate.console.borrow().as_slice() == [JS_EVICT_MESSAGE],
+        "The result did not render once: {:?} {:?}",
+        delegate.evict_requests.borrow(),
+        delegate.console.borrow()
+    );
+
+    // Keep one entry in the past. The third page's activation then evicts the result's entry.
+    servo.set_preference("session_history_max_length", servo::PrefValue::Int(1));
+    let observed = (|| -> Result<(String, String)> {
+        let mut pages = vec![result];
+        for path in [JS_EVICT_SECOND, JS_EVICT_THIRD] {
+            load(servo, &view, deadline, path)?;
+            pages.push(identity(servo, &view, deadline)?);
+        }
+        let (second, third) = (pages[1], pages[2]);
+        ensure!(
+            second != third && result != second && result != third,
+            "A navigation kept the old scope"
+        );
+        let step_back = |document: DocumentIdentity| -> Result<DocumentIdentity> {
+            let traversal = view.go_back(1);
+            drive_until(servo, deadline, || {
+                delegate.traversals.borrow().contains(&traversal)
+            })?;
+            drive_until(servo, deadline, || {
+                delegate.active.get().is_some_and(|id| id != document)
+            })?;
+            identity(servo, &view, deadline)
+        };
+        // The second entry is live, so back to it fetches nothing.
+        let back_second = step_back(third)?;
+        wait_marker(servo, &view, deadline, JS_EVICT_SECOND)?;
+        // The result's pipeline closed. Back rebuilds it from its stored load data.
+        let rebuilt = step_back(back_second)?;
+        ensure!(
+            rebuilt != result && rebuilt != back_second,
+            "Back kept an old scope"
+        );
+        let marker = wait_any_marker(servo, &view, deadline, &[JS_EVICT_SOURCE, JS_EVICT_RESULT])?;
+        drive_until(servo, deadline, || {
+            readiness(&delegate, rebuilt).contains(&"load-complete")
+        })?;
+        let state = scoped(
+            servo,
+            &view,
+            deadline,
+            rebuilt,
+            &format!(
+                "String(history.length) + '|' + String(location.href) + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_EVICT_TEXT:?})"
+            ),
+        )?;
+        let JSValue::String(state) = state
+            .map_err(|error| anyhow::anyhow!("Scoped evaluation: {error:?}"))?
+            .value
+        else {
+            anyhow::bail!("The rebuilt entry's state was not a string");
+        };
+        for old in [source, result, second, third, back_second] {
+            stale(scoped(servo, &view, deadline, old, "'obsolete'")?)?;
+        }
+        Ok((marker, state))
+    })();
+    servo.set_preference("session_history_max_length", servo::PrefValue::Int(20));
+    let (marker, state) = observed?;
+    let again = EVICTED_RESULT_RENDERS_AGAIN;
+    let mut requests = vec![
+        (JS_EVICT_SOURCE.to_owned(), false),
+        (JS_EVICT_IMAGE.to_owned(), false),
+        (JS_EVICT_SECOND.to_owned(), false),
+        (JS_EVICT_THIRD.to_owned(), false),
+    ];
+    // A rebuild that renders the result fetches nothing for the entry but the result's image.
+    // A rebuild that does not render it fetches the entry's own URL, without the result's header.
+    requests.push(if again {
+        (JS_EVICT_IMAGE.to_owned(), false)
+    } else {
+        (JS_EVICT_SOURCE.to_owned(), false)
+    });
+    ensure!(
+        marker
+            == if again {
+                JS_EVICT_RESULT
+            } else {
+                JS_EVICT_SOURCE
+            }
+            && state == format!("3|{ORIGIN}{JS_EVICT_SOURCE}|{marker}|{again}",)
+            && *delegate.evict_requests.borrow() == requests
+            && delegate.console.borrow().len() == 1 + usize::from(again),
+        "Back to the evicted entry did not behave as recorded (renders the result again: {again}): {marker:?} {state:?} {:?} {:?}",
+        delegate.evict_requests.borrow(),
+        delegate.console.borrow()
+    );
+    ensure!(
+        delegate.crash_reasons.borrow().is_empty() && delegate.frame_failures.borrow().is_empty(),
+        "The rebuild raised a failure"
+    );
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'javascript-url-evicted-survivor'",
+        )?,
+        survivor_document,
+        "javascript-url-evicted-survivor",
+    )?;
+    Ok(format!(
+        "recorded baseline of the unchanged patch, not a requirement (see the owner decision on evicted javascript: URL entries): the result replaced the first entry and rendered once, a session history limit of one closed its pipeline when a third page loaded without a failure, back kept the live second entry, back to the evicted entry {}, no crash notification or frame notice, limit restored, survivor usable",
+        if again {
+            "rendered the result again from the stored load data (the result's image requested a second time, its script logged a second time, no fetch of the entry's URL)"
+        } else {
+            "fetched the entry's own URL without the result and without its Content-Type header (no second image request or log)"
+        }
+    ))
 }
 
 // Cross-site parsing fixtures. A loopback HTTP server serves each cross-site document, so the
@@ -12203,6 +12403,11 @@ fn frame_cases(
         )?;
         println!("S1 {name}: PASS ({detail})");
     }
+    // A `javascript:` URL result that history eviction closes, outside crash recovery, in the
+    // part's own fresh view. Back rebuilds the entry from its stored load data.
+    let detail =
+        javascript_url_evicted_entry(servo, context.clone(), deadline, (failure, recovered))?;
+    println!("S1 javascript-url-evicted-entry: PASS ({detail})");
     Ok(())
 }
 
@@ -13104,7 +13309,7 @@ fn process_cases(
 
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 70;
-const FRAME_CASES: usize = 13;
+const FRAME_CASES: usize = 14;
 const FRAME_PATH_CASES: usize = 15;
 const PROCESS_CASES: usize = 71;
 

@@ -52,6 +52,7 @@ FRAME_CASES = {
     "frame-healthy-pending-navigation-failure", "frame-history-failure", "frame-send-failure",
     "frame-send-dead-thread", "frame-javascript-url-failure",
     "frame-javascript-url-entry-failure", "frame-javascript-url-first-failure",
+    "javascript-url-evicted-entry",
 }
 FRAME_PATH_CASES = {
     "frame-siblings-failure", "frame-nested-failure",

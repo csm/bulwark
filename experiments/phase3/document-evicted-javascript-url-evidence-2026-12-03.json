@@ -1,0 +1,220 @@
+{
+  "recorded_utc": "2026-12-03",
+  "scope": "Next step 6 of the handoff: a fixture for a javascript: URL result that history eviction closes, outside crash recovery. Back renders the result again with the unchanged patch. The case is checked in as a recorded baseline, the patch is unchanged, and the owner decision is open.",
+  "baseline": {
+    "head": "3d38169"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "source_reading": "trim_history copies the evicted pipeline's load data through refresh_load_data, including js_eval_result, and marks the entry NeedsToReload::Yes. Back reaches activate_history_entry_in_browsing_context, which passes the stored load data to new_pipeline unchanged. The script thread builds the document from js_eval_result with no fetch. without_javascript_result is used only by the crash load, drop_javascript_url_entry, and the history list of contained_failed_frames. handle_discard_document keeps the load data in the same way and has no fixture."
+  },
+  "new_cases": {
+    "frames": [
+      "javascript-url-evicted-entry"
+    ],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 14,
+        "frame-paths": 15,
+        "total": 99,
+        "was": 98
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 14,
+        "frame-paths": 15,
+        "processes": 71,
+        "total": 170,
+        "was": 169
+      }
+    }
+  },
+  "layout": "fresh view at /js-evict-source. A host evaluation navigates it to a javascript: URL whose result has a marker (js-evict-result), an image /js-evict-result-image, and a script that logs js-evict-result-ran. The result replaces the first entry (history length 1, one image request, one console message). session_history_max_length is set to 1 with Servo::set_preference, /js-evict-second and /js-evict-third load, and the limit is restored to 20 afterwards, also on failure. Back to the second entry (live), then back to the first entry (evicted).",
+  "observation": {
+    "diagnostic_run": "first build of the case, which printed its observation before any assertion; single-process frames part, binary target/bin/e4-obs",
+    "binary_sha256": "7ca2f85e8a30f10c755ad86f6b6892c2537aa3412b1ba1eafbbf06f0a07a2f5a",
+    "observed_line": "OBSERVED marker=\"js-evict-result\" state=\"3|https://bulwark.invalid/js-evict-source|js-evict-result|true\" requests=[(\"/js-evict-source\", false), (\"/js-evict-result-image\", false), (\"/js-evict-second\", false), (\"/js-evict-third\", false), (\"/js-evict-result-image\", false)] console=[\"js-evict-result-ran\", \"js-evict-result-ran\"]",
+    "summary": "Back to the evicted entry renders the result again: marker js-evict-result, text includes the result, history length 3, URL is the source page's URL, a second request for /js-evict-result-image, a second console message, and no second request for /js-evict-source (the rebuild did not fetch the entry's URL). No crash notification or frame notice."
+  },
+  "checked_in_case": "asserts the observed behavior through the constant EVICTED_RESULT_RENDERS_AGAIN = true. The PASS detail labels it a recorded baseline of the unchanged patch, not a requirement. The load data probe reads a frame's load data only, so it does not apply to this top-level case.",
+  "proposed_patch_change": {
+    "edit": "In servo-constellation/constellation.rs, trim_history: NeedsToReload::Yes(evicted_id, load_data) becomes NeedsToReload::Yes(evicted_id, Self::without_javascript_result(load_data)). handle_discard_document: NeedsToReload::Yes(pipeline_id, load_data) becomes NeedsToReload::Yes(pipeline_id, Self::without_javascript_result(load_data)).",
+    "diff": "6687c6687\n<             dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, load_data)));\n---\n>             dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, Self::without_javascript_result(load_data))));\n7103c7103\n<                     NeedsToReload::Yes(pipeline_id, load_data),\n---\n>                     NeedsToReload::Yes(pipeline_id, Self::without_javascript_result(load_data)),",
+    "edited_file_sha256_before": "fd4f627c3a247384fe6f3fb63e1d7253b2323ae09283b4361623717a5370730c",
+    "edited_file_sha256_after": "e0f53b121b845200b4d4c5e0865b6ad8cfb72f1c70383f8c10e454f7f3b77814",
+    "preparation": "target/prep-evict-fix (own preparation of the unchanged patch, scratch, not checked in)",
+    "trial": {
+      "fixture": "copy of the checked-in fixture with EVICTED_RESULT_RENDERS_AGAIN = false",
+      "binary": "target/bin/e4-fix",
+      "binary_sha256": "3b42296e639d27de25f1f610bbf56ab65455820044de3906e9a937b61768a56c",
+      "result": "frames passed in all three runs (two single-process, one multiprocess). Back's marker was /js-evict-source, the page had no result text, the host saw a second request for /js-evict-source without a Content-Type header, and one console message. documents (which holds inherited-sandbox-evicted-entry) passed in one single-process run with 71 passes.",
+      "logs": {
+        "fix-frames-1.log": {
+          "sha256": "951fb858cbf80d0d92ed2bd5db10cee83406ed88454908f9fd752a1f4aa2193d"
+        },
+        "fix-frames-2.log": {
+          "sha256": "f3e31865a4671b949f004b2e6fb92ab34247e8a5ea9ca9812b635a06e556e37a"
+        },
+        "fix-frames-multi.log": {
+          "sha256": "4902a2901067de35bcb520f10d21f278b1e97c5cc825c75fd1e85a38317b6baf"
+        },
+        "fix-documents-single.log": {
+          "sha256": "794a3e951078782b67beca51bdcc2f3091b962d4a42179850a8f8b9cad4662ee"
+        }
+      }
+    },
+    "control": {
+      "fixture": "the checked-in fixture (constant true) against the edited engine",
+      "binary": "target/bin/e4-ctl-fix",
+      "binary_sha256": "a4224c92e7f6baa1719c8d65f5cfb5cfc63d72a73b72463ee549066911e77708",
+      "result": "frames failed in all six runs (three single-process, three multiprocess) with exit status 1, at the new case, after 13 passing cases. Each run named the assertion: 'Back to the evicted entry did not behave as recorded (renders the result again: true)' with the observed marker /js-evict-source, state '3|https://bulwark.invalid/js-evict-source|/js-evict-source|false', five requests ending with a second /js-evict-source, and one console message. Confirmed failure point: the assertion that back rendered the result again. No diagnostic copy was needed.",
+      "logs": {
+        "ctl-single-1.log": {
+          "sha256": "65ca9f1dd05218946ec2b4b93676cc7cb05cfb916d7ebea2bea27ebaefc2dcdc"
+        },
+        "ctl-single-2.log": {
+          "sha256": "e423e972365ccc4cdf03a107b1ffcd4ca055e1ca559c0c0ad44cf32234d2767a"
+        },
+        "ctl-single-3.log": {
+          "sha256": "08ac728061bbd3bf2560f726ef95ae43ddd03dad2ff32253e6c597c236dafa8b"
+        },
+        "ctl-multi-1.log": {
+          "sha256": "8948c471ce958930b723c2dc73967480a7a0324bcc5544744403d2f4c5558490"
+        },
+        "ctl-multi-2.log": {
+          "sha256": "de947dd63715b8e00726759a7efe597f6215c38807bb0417d20fd53ba81b5c2d"
+        },
+        "ctl-multi-3.log": {
+          "sha256": "3a02fbcd89c7bdeae0e48769615b342c8e5c93fcaf1effdc22fb56247d932da8"
+        }
+      }
+    }
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "/Users/csm/src/bulwark/target (the main checkout's cached target directory)"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "0b7570c3c0e61aa3016d936f8eb97cb89d01777f2da6eb2ae132169be33abc2b",
+    "runner_sha256": "18874ac13ffdb5cd67bd2df775410754b37ca7ec4834ef0a3cb7c62ed80a4e48",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "3174b0231e6c9c304fd7e00ececc5a4c78d023044af18f175166bf20057657b5"
+  },
+  "native_runs": {
+    "binary": "target/bin/e4-final",
+    "binary_sha256": "60602da307cb9eb292bdee9921878449df68a46d984d2eac7456036dd9c66934",
+    "preparation": "target/prep-final",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 99,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 99,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 99,
+          "assertions_complete": true
+        }
+      ],
+      "part_seconds": {
+        "documents": [
+          9.5,
+          9.1,
+          9.1
+        ],
+        "frames": [
+          10.6,
+          10.3,
+          10.5
+        ],
+        "frame-paths": [
+          14.8,
+          14.7,
+          14.3
+        ]
+      },
+      "wall_time": "1:51"
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 170,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 170,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 170,
+          "assertions_complete": true
+        }
+      ],
+      "part_seconds": {
+        "documents": [
+          61.4,
+          61.6,
+          61.7
+        ],
+        "frames": [
+          33.9,
+          33.9,
+          34.0
+        ],
+        "frame-paths": [
+          45.4,
+          45.3,
+          45.4
+        ],
+        "processes": [
+          52.8,
+          52.8,
+          52.5
+        ]
+      },
+      "wall_time": "9:49"
+    },
+    "note": "Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0. Multiprocess frames rose from 33.3-33.4 s to 33.9-34.0 s. documents gained no case: its 61.4-61.7 s is 1.3 s above the previous checkpoint's 60.1-60.3 s, which the unchanged part does not explain, and frame-paths (no change) rose by about 0.9 s the same way, so a drift of the host is likely. Multiprocess documents is at about 77 percent of its 80-second deadline. No deadline changed and no part was split."
+  },
+  "checks": {
+    "rustfmt_check": "passed (rustfmt --edition 2024 --check on the fixture)",
+    "python_syntax": "passed (py_compile of the runner and its tests)",
+    "clippy": "passed: cargo clippy --offline --locked --no-deps with -D warnings on the isolated candidate target/prep-final/candidate, feature document-scope-multiprocess; the E4 crate had no warning",
+    "clippy_log_sha256": "3014e27f304e6d2fe6a0e141c8c2b28cac04b36164fa26bd47bda31dbeb41482",
+    "runner_tests": "12 tests passed (103 seconds)",
+    "git_diff_check": "passed",
+    "case_count_constants": "DOCUMENT_CASES 70, FRAME_CASES 14, FRAME_PATH_CASES 15, PROCESS_CASES 71 in the fixture match the runner's sets"
+  },
+  "not_covered": [
+    "Document discard (handle_discard_document) has no fixture. It keeps the load data in the same way.",
+    "A javascript: URL result in a frame's history that eviction closes has no fixture.",
+    "The control and trial runs are direct runs of private binaries, not runner runs.",
+    "The load data probe does not apply to top-level documents."
+  ]
+}
