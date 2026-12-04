@@ -1,0 +1,241 @@
+{
+  "recorded_utc": "2026-12-03",
+  "scope": "Next step 7 of the handoff: a crash fixture for a javascript: URL document at a popup's about:blank. The case passed with the unchanged patch, so it is checked in with exit and kill variants.",
+  "baseline": {
+    "head": "aea1577"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "source_reading": "A javascript: URL result at about:blank keeps the URL about:blank and js_eval_result in its load data. handle_panic_in_webview builds the crash load data through Self::without_javascript_result, which drops the result and the content-type header, and keeps the rest of the load data, including creator_pipeline_id and the LoadOrigin::Script snapshot. In script_thread.rs pre_page_load, a load whose URL is about:blank takes start_synchronous_page_load unless frame_crash (crash and parent_info both set) is true, with source_origin = preserved_origin().or(origin_from_snapshot()). determine_the_origin returns a non-null source origin for about:blank, so a popup's crash document gets the creator's origin. A view's own initial about:blank has no creator and no snapshot, so its origin is the URL's opaque origin (about-blank-failure)."
+  },
+  "new_cases": {
+    "frames": [
+      "javascript-url-blank-failure"
+    ],
+    "processes": [
+      "javascript-url-blank-process-exit",
+      "javascript-url-blank-process-kill"
+    ],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 15,
+        "frame-paths": 15,
+        "total": 100,
+        "was": 99
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 15,
+        "frame-paths": 15,
+        "processes": 73,
+        "total": 173,
+        "was": 170
+      }
+    }
+  },
+  "layout": "opener view at /js-blank-opener. Its document opens a popup with window.open() and no URL. A host evaluation navigates the popup's initial about:blank to a javascript: URL whose result has marker js-blank-result, an image /js-blank-result-image, and a script that logs js-blank-result-ran. The popup shares the opener's event loop, so the failure takes both views. Checks: crash page of the opener, blank crash document of the popup, reload, an embedder load of /blank-next-page, back, forward, opener recovery, survivor.",
+  "observation": {
+    "popup_crash_document": "about:blank|https://bulwark.invalid|undefined|false|false|true (URL, origin, marker, result text present, failure text present, inserted script ran)",
+    "summary": "The popup's crash document is blank, with the popup's inherited origin https://bulwark.invalid (not null) and a running inserted script. No result text, marker, or failure text. Reload and back give ordinary about:blank loads with the opener's origin and no result. The host saw one image request and the page logged one message in total. The opener's crash document is the error page with the failure reason. The patch is unchanged. This differs from the about-blank-failure observation, where the blank crash document has the origin null: here a recovery document is script-capable and same-origin with the opener's site.",
+    "origin_source": "creator_pipeline_id and the LoadOrigin::Script snapshot in the crash load data. The two sources (preserved_origin, origin_from_snapshot) were not told apart."
+  },
+  "fixture_error": "The first build failed at the case's own assertion because the next page's path (/js-blank-next) matched the request-counting prefix. The path was renamed to /blank-next-page before any native run. A review round then added the baseline constant and the PASS clause.",
+  "owner_decision": "Whether a popup's blank crash document must have an opaque origin, and whether it must also run no scripts. The case asserts the observed origin as a baseline. See proposed_patch_change.",
+  "control": {
+    "edit": "servo-constellation/constellation.rs, handle_panic_in_webview crash load: '..Self::without_javascript_result(old_load_data.clone())' becomes '..old_load_data.clone()'",
+    "preparation": "target/prep-blank-control (own preparation of the unchanged patch, scratch)",
+    "edited_file_sha256_before": "fd4f627c3a247384fe6f3fb63e1d7253b2323ae09283b4361623717a5370730c",
+    "edited_file_sha256_after_prefix": "e0e7bf5aba5e12bd",
+    "binary_sha256_prefix": "8aa62b0d4b78abc6",
+    "result": "frames failed in all six runs (three single-process, three multiprocess), exit status 1, at the popup's crash document, which showed about:blank|https://bulwark.invalid|js-blank-result|true|false|true after 14 passing cases. processes failed in all three runs at the exit variant after 47 passing cases, with the same state. The kill variant was not reached, and no isolated copy ran it. The same edit is the control of the earlier top-level javascript: URL crash cases, so this case is not the only detector.",
+    "log_sha256_prefixes": {
+      "single-1": "9d99547c162b2e1b",
+      "single-2": "5195c42e8c4c4b22",
+      "single-3": "da34e6d4abb3d998",
+      "multi-frames-1": "47e921c9399d5d61",
+      "multi-frames-2": "676e573ac429197c",
+      "multi-frames-3": "64a2f449be551d7f",
+      "multi-processes-1": "bc47b7e4f4ea6d62",
+      "multi-processes-2": "792c103023afb235",
+      "multi-processes-3": "0981a4161aef6434"
+    },
+    "fixture": "the final checked-in fixture (rerun after the review round)"
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target (cold build, no cached target directory existed)"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "5f7008674a5fc2696a4eb957ce3adb524fe929e058bfb75ce42d7452f24511ea",
+    "runner_sha256": "33a4b052e74195de2095e8fdc80419981be35a63b533125d31dda889ceee73f9",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "6b550158648134190c5610446bc7471df55bc132dccd4aab1cd152e0ad51a0b9",
+    "note": "All four are the checked-in files, and the native runs, trial, and control used them. The first native runs, before the review round, used an earlier fixture without the constant and are superseded."
+  },
+  "native_runs": {
+    "binary_sha256": "1c2188f238816d0112fb28a838bc35217ca5de08393a8a30c8925d2caf7e563f",
+    "preparation": "target/phase3-document-backend",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 100,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 100,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 100,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "1:46",
+      "part_seconds_log_span": {
+        "documents": [
+          9,
+          9,
+          9
+        ],
+        "frames": [
+          10,
+          10,
+          10
+        ],
+        "frame-paths": [
+          12,
+          12,
+          12
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 173,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 173,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 173,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "9:46",
+      "part_seconds_log_span": {
+        "documents": [
+          60,
+          60,
+          60
+        ],
+        "frames": [
+          35,
+          35,
+          35
+        ],
+        "frame-paths": [
+          43,
+          43,
+          43
+        ],
+        "processes": [
+          52,
+          51,
+          52
+        ]
+      }
+    },
+    "note": "Part seconds are whole-second spans between the first and last timestamped line of each part log, because the runner's results.json has no per-part durations. Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0."
+  },
+  "checks": {
+    "rustfmt_check": "passed (cargo fmt --all -- --check)",
+    "python_syntax": "passed (py_compile of the runner and its tests)",
+    "clippy": "passed: cargo clippy --offline --locked --no-deps with -D warnings on the isolated candidate, feature document-scope-multiprocess; the E4 crate had no warning",
+    "clippy_log_sha256_prefix": "4bbe6993d75a77e9",
+    "runner_tests": "12 tests passed (90 seconds, final files)",
+    "git_diff_check": "passed",
+    "case_count_constants": "DOCUMENT_CASES 70, FRAME_CASES 15, FRAME_PATH_CASES 15, PROCESS_CASES 73 match the runner's sets"
+  },
+  "not_covered": [
+    "A frame's javascript: URL result at its initial about:blank has no fixture.",
+    "The result is the popup's current document at the failure. The inactive top-level entry is covered by javascript-url-history-crash-recovery.",
+    "The kill variant is not reached by the full processes part under the control, and no isolated copy ran it.",
+    "Whether the crash document can reach its opener through window.opener is unchecked.",
+    "The Markdown link check and the portable tests were not run."
+  ],
+  "recorded_baseline": {
+    "constant": "BLANK_CRASH_KEEPS_OPENER_ORIGIN",
+    "value": true,
+    "meaning": "true asserts the observed popup crash document (opener's origin, scripts run). false asserts the origin null. The PASS detail says the origin is a recorded baseline, not a requirement. Reload and back documents keep the opener's origin either way."
+  },
+  "proposed_patch_change": {
+    "edit": "servo-script/event_loop/script_thread.rs, pre_page_load, synchronous branch for about:blank and javascript: URL loads: source_origin is None when incomplete.load_data.crash is set, and preserved_origin().or(origin_from_snapshot()) otherwise.",
+    "not_checked_in": true,
+    "preparation": "target/prep-blank-fix (own preparation of the unchanged patch, scratch)",
+    "edited_file_sha256_before_prefix": "983b4a61e89d6c0d",
+    "edited_file_sha256_after_prefix": "8dee56b08fce3371",
+    "trial": {
+      "fixture": "copy of the checked-in fixture with BLANK_CRASH_KEEPS_OPENER_ORIGIN = false",
+      "binary_sha256_prefix": "9223e402ce912894",
+      "result": "frames passed in three single-process and three multiprocess runs. documents (single-process, 70 cases) and processes (multiprocess, 73 cases) passed once each. The crash document then has the origin null. An inserted script still runs in it, because the synchronous path applies no sandboxing flags. A change that also stops scripts was not tried.",
+      "log_sha256_prefixes": {
+        "single-frames": [
+          "37d5d8035f4814a3",
+          "c11727893cb69518",
+          "036bf7a5150812f2"
+        ],
+        "multi-frames": [
+          "2090dda421bfa9b0",
+          "5280d77a866cbdc1",
+          "50ca9e617eec3c10"
+        ],
+        "single-documents": "c877a2a05e6b8b8c",
+        "multi-processes": "2fb8f6f31bbb6233"
+      }
+    },
+    "baseline_against_edited_engine": {
+      "binary_sha256_prefix": "18a60896f306c5f5",
+      "result": "The checked-in form (constant true) failed in all six runs of frames (three in each mode) at The popup's crash document, which showed about:blank|null|undefined|false|false|true.",
+      "log_sha256_prefixes": [
+        "8cf5f0b387162b29",
+        "a6b077bb5d1f10b5",
+        "10a25de425d7f30e",
+        "61af1e2b4b8485ee",
+        "71dbc66c5fce36e9",
+        "6db09de9bd3db0e7"
+      ]
+    },
+    "broader_trial_rejected": {
+      "edit": "frame_crash = incomplete.load_data.crash.is_some() (every crash load takes the fetch path)",
+      "edited_file_sha256_prefix": "e11f39f1f84b3b68",
+      "result": "One single-process frames run failed in its third case with 'Must have a parser for errors' and 'crash page crashed'. Not proposed."
+    }
+  },
+  "unchecked": "Whether the popup's crash document can reach its opener through window.opener after the opener recovers to a page of the same site."
+}

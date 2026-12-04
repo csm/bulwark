@@ -59,6 +59,8 @@ struct Delegate {
     // The path of each intercepted request of the evicted `javascript:` URL entry fixture, and
     // whether it carried a `Content-Type` request header.
     evict_requests: RefCell<Vec<(String, bool)>>,
+    // The path of each intercepted request of the `javascript:` URL at `about:blank` fixture.
+    blank_requests: RefCell<Vec<String>>,
 }
 
 // Servo's request interceptor buffers a body until the load finishes, so it cannot stream.
@@ -342,6 +344,9 @@ impl WebViewDelegate for Delegate {
                 url.path().to_owned(),
                 load.request().headers.contains_key("content-type"),
             ));
+        }
+        if url.path().starts_with("/js-blank-") {
+            self.blank_requests.borrow_mut().push(url.path().to_owned());
         }
         if url.path() == JS_SOURCE {
             self.javascript_source_requests
@@ -1784,6 +1789,329 @@ fn javascript_url_evicted_entry(
             "rendered the result again from the stored load data (the result's image requested a second time, its script logged a second time, no fetch of the entry's URL)"
         } else {
             "fetched the entry's own URL without the result and without its Content-Type header (no second image request or log)"
+        }
+    ))
+}
+
+// A `javascript:` URL document at `about:blank`. A popup that `window.open()` opens with no URL
+// has a script-created initial `about:blank`. A host evaluation navigates it to a `javascript:`
+// URL, so the result's document keeps the URL `about:blank` and its load data keeps the result.
+// The popup's document shares the opener's event loop, so a failure takes both views. The crash
+// load of the popup takes Servo's synchronous `about:blank` path, which the owner's decision for
+// failed views at `about:blank` covers: the crash document is blank. The result renders once,
+// with an image, a marker, and a console message. A new image request or message, or any
+// result text or marker in a later document, shows that the result rendered again.
+const JS_BLANK_OPENER: &str = "/js-blank-opener";
+const JS_BLANK_NEXT: &str = "/blank-next-page";
+const JS_BLANK_IMAGE: &str = "/js-blank-result-image";
+const JS_BLANK_RESULT: &str = "js-blank-result";
+const JS_BLANK_MESSAGE: &str = "js-blank-result-ran";
+const JS_BLANK_TEXT: &str = "JS blank result";
+// The recorded behavior of the unchanged engine patch: a popup's blank crash document keeps the
+// origin that the popup inherited from its opener, and an inserted script runs. A crash load at
+// `about:blank` takes the script thread's synchronous load, which aliases the creator's origin.
+// This differs from the view's own `about:blank` crash document in `about-blank-failure`, whose
+// origin is `null`. The owner's 2026-11-24 decision relies on the native error state for views at
+// `about:blank` and does not cover this origin. A patch that gives a crash load a null source
+// origin flips this value to `false`, and the crash document then has the origin `null`. The
+// documents that reload and back give are ordinary `about:blank` loads and keep the opener's
+// origin either way.
+const BLANK_CRASH_KEEPS_OPENER_ORIGIN: bool = true;
+
+fn javascript_url_blank_failure(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    failure: ParseFailure,
+    survivor: (&WebView, DocumentIdentity),
+) -> Result<String> {
+    ensure!(!failure.is_send(), "Only frame paths cover a failed send");
+    let reason = failure.reason();
+    let opener_delegate = Rc::new(Delegate::default());
+    let opener = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse(&format!("{ORIGIN}{JS_BLANK_OPENER}"))?)
+        .delegate(opener_delegate.clone())
+        .build();
+    drive_until(servo, deadline, || opener_delegate.loads.get() > 0)?;
+    wait_marker(servo, &opener, deadline, JS_BLANK_OPENER)?;
+    let opener_document = identity(servo, &opener, deadline)?;
+    let (popup, delegate) = open_inherited_popup(
+        servo,
+        context,
+        deadline,
+        (&opener, &*opener_delegate, opener_document),
+        "window.open(); 'opening'",
+    )?;
+    let blank = identity(servo, &popup, deadline)?;
+    let page = format!(
+        "String(location.href) + '|' + String(window.origin) + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_BLANK_TEXT:?}) + '|' + document.documentElement.textContent.includes({reason:?}) + '|' + {INSERTED_SCRIPT}"
+    );
+    text(
+        scoped(servo, &popup, deadline, blank, &page)?,
+        blank,
+        &format!("about:blank|{ORIGIN}|undefined|false|false|true"),
+    )
+    .context("The popup's initial document")?;
+    let javascript_url = format!(
+        r#"javascript:'<h1>JS blank result</h1><img src={ORIGIN}{JS_BLANK_IMAGE}><script>window.marker="js-blank-result";console.log("js-blank-result-ran")<\/script>'"#
+    );
+    evaluate(
+        servo,
+        &popup,
+        deadline,
+        &format!("location.href = {javascript_url:?}; 'scheduled'"),
+    )?;
+    wait_marker(servo, &popup, deadline, JS_BLANK_RESULT)?;
+    let result = identity(servo, &popup, deadline)?;
+    ensure!(
+        result != blank && delegate.active.get() == Some(result),
+        "The JavaScript URL result did not replace the initial document's scope"
+    );
+    drive_until(servo, deadline, || {
+        delegate
+            .blank_requests
+            .borrow()
+            .iter()
+            .any(|path| path == JS_BLANK_IMAGE)
+    })?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, result).contains(&"load-complete")
+    })?;
+    text(
+        scoped(
+            servo,
+            &popup,
+            deadline,
+            result,
+            "String(history.length) + '|' + String(location.href) + '|' + document.querySelector('h1').textContent",
+        )?,
+        result,
+        &format!("1|about:blank|{JS_BLANK_TEXT}"),
+    )?;
+    ensure!(
+        delegate.blank_requests.borrow().as_slice() == [JS_BLANK_IMAGE]
+            && delegate.console.borrow().as_slice() == [JS_BLANK_MESSAGE],
+        "The result did not render once: {:?} {:?}",
+        delegate.blank_requests.borrow(),
+        delegate.console.borrow()
+    );
+    stale(scoped(servo, &popup, deadline, blank, "'obsolete'")?)?;
+
+    // The popup's document shares the opener's event loop, so the failure takes both views.
+    let popup_ticket = delegate.ticket(result)?;
+    let popup_reply = scoped(servo, &popup, deadline, result, "'before-blank-failure'")?;
+    ensure!(popup_reply.is_ok(), "Popup control failed");
+    let opener_ticket = opener_delegate.ticket(opener_document)?;
+    let opener_reply = scoped(
+        servo,
+        &opener,
+        deadline,
+        opener_document,
+        "'before-blank-failure'",
+    )?;
+    ensure!(opener_reply.is_ok(), "Opener control failed");
+    let queue_both = || {
+        (
+            CleanupAudit::queue(&popup, Some(result), &delegate, true),
+            CleanupAudit::queue(&opener, Some(opener_document), &opener_delegate, true),
+        )
+    };
+    let (audit, opener_audit) = match failure {
+        ParseFailure::ScriptThread => {
+            popup.crash_script_thread_for_document_scope_probe();
+            queue_both()
+        }
+        ParseFailure::ProcessExit => {
+            popup.with_terminating_content_process_for_document_scope_probe(queue_both)
+        }
+        ParseFailure::ProcessKill => {
+            popup.with_killed_content_process_for_document_scope_probe(queue_both)
+        }
+        ParseFailure::Send | ParseFailure::DeadThreadSend | ParseFailure::DeadProcessSend => {
+            unreachable!("Only frame paths cover a failed send")
+        }
+    };
+    drive_until(servo, failure.wait(deadline), || {
+        audit.calls.get() == 8 && opener_audit.calls.get() == 8
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "The blank result's {} did not revoke both views: {error}; calls={} {}",
+            failure.how(),
+            audit.calls.get(),
+            opener_audit.calls.get()
+        )
+    })?;
+    audit.check()?;
+    opener_audit.check()?;
+    drive_until(servo, deadline, || {
+        delegate.crashed.get() && opener_delegate.crashed.get()
+    })?;
+    for (name, view, view_delegate) in [
+        ("popup", &popup, &delegate),
+        ("opener", &opener, &opener_delegate),
+    ] {
+        ensure!(
+            view_delegate.crash_reasons.borrow().as_slice() == [reason]
+                && view_delegate.frame_failures.borrow().is_empty()
+                && view.pending_evaluations_for_document_scope_probe() == 0,
+            "Unexpected {name} failure notifications: {:?}",
+            view_delegate.crash_reasons.borrow()
+        );
+    }
+    delegate.reject(popup_ticket, popup_reply)?;
+    opener_delegate.reject(opener_ticket, opener_reply)?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != result)
+            && opener_delegate
+                .active
+                .get()
+                .is_some_and(|id| id != opener_document)
+    })?;
+    let opener_crash = identity(servo, &opener, deadline)?;
+    crash_page(servo, &opener, deadline, opener_crash, reason)?;
+    let crash = identity(servo, &popup, deadline)?;
+    // Servo loads `about:blank` without the crash fetch, so the crash document is blank. The
+    // result's markup, marker, and image must not come back.
+    let kept = BLANK_CRASH_KEEPS_OPENER_ORIGIN;
+    // The crash document is blank and shows no result. Its origin is the opener's, or `null`.
+    let crash_state = if kept {
+        format!("about:blank|{ORIGIN}|undefined|false|false|true")
+    } else {
+        "about:blank|null|undefined|false|false|true".to_owned()
+    };
+    // The documents that reload and back give are ordinary blank loads with the opener's origin.
+    let later_state = format!("about:blank|{ORIGIN}|undefined|false|false|true");
+    text(
+        scoped(servo, &popup, deadline, crash, &page)?,
+        crash,
+        &crash_state,
+    )
+    .context("The popup's crash document")?;
+    stale(scoped(servo, &popup, deadline, result, "'obsolete'")?)?;
+    let rendered_once = |when: &str| -> Result<()> {
+        ensure!(
+            delegate.blank_requests.borrow().as_slice() == [JS_BLANK_IMAGE]
+                && delegate.console.borrow().as_slice() == [JS_BLANK_MESSAGE],
+            "The result rendered again {when}: {:?} {:?}",
+            delegate.blank_requests.borrow(),
+            delegate.console.borrow()
+        );
+        Ok(())
+    };
+    rendered_once("in the crash document")?;
+
+    // Reload of the crash page loads `about:blank` again, with no result.
+    let reloaded = reload_crash_page(servo, (&popup, &delegate), deadline, crash)?;
+    ensure!(
+        reloaded != crash && reloaded != result,
+        "Reload revived an obsolete scope"
+    );
+    text(
+        scoped(servo, &popup, deadline, reloaded, &page)?,
+        reloaded,
+        &later_state,
+    )
+    .context("The popup after reload")?;
+    stale(scoped(servo, &popup, deadline, crash, "'obsolete'")?)?;
+    rendered_once("after reload")?;
+
+    // A page after the reloaded document, then back and forward through the history.
+    popup.load(url::Url::parse(&format!("{ORIGIN}{JS_BLANK_NEXT}"))?);
+    wait_marker(servo, &popup, deadline, JS_BLANK_NEXT)?;
+    let next = identity(servo, &popup, deadline)?;
+    text(
+        scoped(servo, &popup, deadline, next, "String(history.length)")?,
+        next,
+        "2",
+    )?;
+    let traversal = popup.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != next)
+    })?;
+    let back = identity(servo, &popup, deadline)?;
+    ensure!(
+        back != reloaded && back != next,
+        "Back revived an obsolete scope"
+    );
+    text(
+        scoped(servo, &popup, deadline, back, &page)?,
+        back,
+        &later_state,
+    )
+    .context("Back to the blank document")?;
+    rendered_once("after back")?;
+    let traversal = popup.go_forward(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != back)
+    })?;
+    let forward = identity(servo, &popup, deadline)?;
+    ensure!(
+        forward != next && forward != back,
+        "Forward revived an obsolete scope"
+    );
+    text(
+        scoped(
+            servo,
+            &popup,
+            deadline,
+            forward,
+            "String(window.marker) + '|' + String(history.length)",
+        )?,
+        forward,
+        &format!("{JS_BLANK_NEXT}|2"),
+    )?;
+    rendered_once("after forward")?;
+    ensure!(
+        delegate.crash_reasons.borrow().len() == 1
+            && opener_delegate.crash_reasons.borrow().len() == 1
+            && delegate.frame_failures.borrow().is_empty(),
+        "Recovery caused another failure"
+    );
+    // The opener recovers from its own crash page.
+    load(
+        servo,
+        &opener,
+        deadline,
+        "/after-javascript-url-blank-failure",
+    )?;
+    let recovered = identity(servo, &opener, deadline)?;
+    text(
+        scoped(
+            servo,
+            &opener,
+            deadline,
+            recovered,
+            "'javascript-url-blank-recovered'",
+        )?,
+        recovered,
+        "javascript-url-blank-recovered",
+    )?;
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'javascript-url-blank-survivor'",
+        )?,
+        survivor_document,
+        "javascript-url-blank-survivor",
+    )?;
+    Ok(format!(
+        "a popup from window.open() with no URL navigated its initial about:blank to a javascript: URL that rendered once, the popup's {} took its opener too (one shared event loop), the popup's crash document {}, reload, back, and forward never rendered the result again (no second image request or message), the opener's error page showed the reason and recovered, survivor usable. The crash document's origin is a recorded baseline of the unchanged patch, not a requirement (see the owner decision on blank crash documents)",
+        failure.how(),
+        if kept {
+            "was blank at about:blank with the opener's origin and a running inserted script, and had no result, marker, or failure text"
+        } else {
+            "was blank at about:blank with the origin null and a running inserted script, and had no result, marker, or failure text"
         }
     ))
 }
@@ -12408,6 +12736,16 @@ fn frame_cases(
     let detail =
         javascript_url_evicted_entry(servo, context.clone(), deadline, (failure, recovered))?;
     println!("S1 javascript-url-evicted-entry: PASS ({detail})");
+    // A `javascript:` URL result at a popup's script-created `about:blank`, in the part's own
+    // fresh views. The popup's failure takes its opener too.
+    let detail = javascript_url_blank_failure(
+        servo,
+        context.clone(),
+        deadline,
+        ParseFailure::ScriptThread,
+        (failure, recovered),
+    )?;
+    println!("S1 javascript-url-blank-failure: PASS ({detail})");
     Ok(())
 }
 
@@ -13243,6 +13581,14 @@ fn process_cases(
             )?;
             println!("S1 {name}-process-{kind}: PASS ({detail})");
         }
+        let detail = javascript_url_blank_failure(
+            servo,
+            context.clone(),
+            deadline,
+            mode,
+            (failure, recovered),
+        )?;
+        println!("S1 javascript-url-blank-process-{kind}: PASS ({detail})");
         let detail = frame_traversal_failure(
             servo,
             context.clone(),
@@ -13309,9 +13655,9 @@ fn process_cases(
 
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 70;
-const FRAME_CASES: usize = 14;
+const FRAME_CASES: usize = 15;
 const FRAME_PATH_CASES: usize = 15;
-const PROCESS_CASES: usize = 71;
+const PROCESS_CASES: usize = 73;
 
 enum ScopePart {
     Frames,

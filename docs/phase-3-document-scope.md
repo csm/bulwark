@@ -1746,7 +1746,7 @@ Its load data still kept the result, but no path removed the crash details from 
 The constellation's crash reload replacement reads only the top-level pipeline, and history keeps the crash details when it rebuilds a page.
 The patch now drops the result from a frame's crash load too. The [frame case](#javascript-url-document-in-a-frame) covers a `javascript:` URL document in a frame.
 A `javascript:` URL document whose source was at `about:blank` has the URL `about:blank`.
-Its crash load now takes the synchronous blank path, and the owner's decision for failed views at `about:blank` applies. No fixture covers it.
+Its crash load now takes the synchronous blank path, and the owner's decision for failed views at `about:blank` applies. [A fixture](#javascript-url-document-at-aboutblank) now covers it.
 At this checkpoint, recovery marked inactive history entries for reload with their own load data. An inactive `javascript:` URL entry kept its result.
 The [JavaScript URL history entry](#javascript-url-history-entry) section supersedes this behavior.
 
@@ -1973,6 +1973,48 @@ That edit is also the control of the checked-in baseline. The checked-in fixture
 Each run named the assertion: back to the evicted entry did not behave as recorded, and it printed the observed marker `/js-evict-source`, the state `3|https://bulwark.invalid/js-evict-source|/js-evict-source|false`, five requests ending with a second request for the source page, and one console message.
 No diagnostic copy was needed, because the case reports its observations.
 The [evidence](../experiments/phase3/document-evicted-javascript-url-evidence-2026-12-03.json) has the diffs, the hashes, and the runs.
+
+### JavaScript URL document at about:blank
+
+The earlier checkpoints recorded that a `javascript:` URL document whose source was at `about:blank` has the URL `about:blank`, and that its crash load takes the synchronous blank path. No fixture covered it. The fixture was written to observe it first.
+The source reading found the following path:
+
+- A `javascript:` URL result keeps the document's URL. A result at `about:blank` has load data with the URL `about:blank` and a `js_eval_result`.
+- The top-level crash load passes the failed document's load data through `without_javascript_result`, so the result and its `Content-Type` header are gone, and the URL stays `about:blank`.
+- In the script thread, a load whose URL is `about:blank` takes `start_synchronous_page_load`. The `frame_crash` exception skips that path for a frame's crash load only, so a top-level crash load at `about:blank` is a blank document and never the error page.
+
+`javascript-url-blank-failure` runs in `frames`, in views of its own, after `javascript-url-evicted-entry`. It has exit and kill variants in `processes`, `javascript-url-blank-process-exit` and `-process-kill`.
+An opener view loads a fixture page. Its script opens a popup with `window.open()` and no URL, so the popup's initial document is a script-created `about:blank`. A host evaluation in the popup navigates it to a `javascript:` URL.
+The result has a marker, an image of the fixture's site, and a script that logs one console message. It replaces the initial document's scope. The popup's history length is 1.
+The result renders once: the host has one request for the image, and the page logged one message. The case counts requests with the prefix `/js-blank-` in the popup's delegate.
+
+The popup's document shares the opener's event loop, so the popup's failure also fails the opener. The case queues eight callbacks in each view, and each view receives one crash notification and no frame notice.
+The opener's crash document is Servo's error page with the failure reason.
+The popup's crash document is blank. Its URL is `about:blank`, and the page has no result text, no marker, and no failure text.
+Its origin is the one that the popup inherited from its opener, `https://bulwark.invalid`, not `null`, and an inserted script runs.
+This is a new result, and it differs from the `about-blank-failure` observation above, where the blank crash document has the origin `null`. A recovery document here is script-capable and same-origin with the opener's site.
+The source path explains the difference. The constellation builds the crash load data from the failed document's load data (`..old_load_data`), so it keeps the result's `creator_pipeline_id` and its `LoadOrigin::Script` snapshot. The script thread's `pre_page_load` takes the synchronous branch for `about:blank` and passes `preserved_origin().or(origin_from_snapshot())` as the source origin. `preserved_origin` aliases the creator document's origin, and `origin_from_snapshot` reads the script-load snapshot. `determine_the_origin` returns a source origin for a URL of `about:blank` (step 4). The debug trial showed a crash load with `crash` set, a creator pipeline, and a script-load snapshot. A view's own initial `about:blank` has no creator and no snapshot, so its origin is the URL's opaque origin. The two sources were not told apart: both come from the crash load data.
+The old scopes of the result and of the initial document are stale.
+
+Reload of the crash page loads `about:blank` again. The new document has the same blank state. An embedder load then adds a second page, so the history length is 2. Back reaches a blank document with the same state, and forward reaches the second page.
+Neither the crash document nor any later document renders the result: the host sees no second image request, and the page logs no second message.
+The opener loads a new page and recovers, and an independent view stays usable.
+
+Observed with the unchanged patch (hash `8e266d89…`): the case passed on the first run of its checked-in form, in single-process mode and in both multiprocess parts (`frames` and `processes`), with script-thread unwind, exit, and kill. An earlier build failed at the case's own assertion because the next page's path matched the request-counting prefix. That was a fixture error.
+The checked-in case asserts the popup's crash origin as a recorded baseline. The constant `BLANK_CRASH_KEEPS_OPENER_ORIGIN` is `true`, the PASS detail says that the crash document's origin is a recorded baseline of the unchanged patch and not a requirement, and the constant `false` expects the origin `null`. The reload and back documents keep the opener's origin in both cases, because they are ordinary `about:blank` loads.
+The owner has not decided whether a popup's blank crash document must have an opaque origin.
+
+The proposed patch change is one edit in `servo-script/event_loop/script_thread.rs`, in `pre_page_load`. In the synchronous branch for `about:blank` and `javascript:` URL loads, `source_origin` is `None` when `incomplete.load_data.crash` is set, and `preserved_origin().or(origin_from_snapshot())` otherwise. It is not checked in.
+It ran in a scratch preparation of the unchanged patch (edited file hash `8dee56b0…`, was `983b4a61…`) with the constant `false`. The case passed in three single-process runs and three multiprocess runs of `frames`. A single-process `documents` run and a multiprocess `processes` run passed, so `about-blank-failure` and the other blank cases are unaffected. The crash document then has the origin `null`.
+The change does not remove the script capability: an inserted script still runs in the crash document, because the synchronous path applies no sandboxing flags. A change for that was not tried.
+The checked-in baseline, with the constant `true`, against the edited engine failed in all six runs of `frames` (three in each mode) at the popup's crash document, which showed the origin `null`.
+A first, broader trial made every crash load take the fetch path (`frame_crash` without its `parent_info` clause). A single-process `frames` run failed in its third case with "Must have a parser for errors" and "crash page crashed", so that change is not proposed.
+Whether the popup's crash document can reach its opener through `window.opener` after the opener recovers to a page of the same site is unchecked.
+
+The control keeps the result in the top-level crash load: in a scratch preparation of the unchanged patch, `..Self::without_javascript_result(old_load_data.clone())` in `handle_panic_in_webview` becomes `..old_load_data.clone()`.
+The script thread then renders the result at `about:blank` again. The case failed in all six runs of `frames` (three in each mode) at the popup's crash document, which showed the marker `js-blank-result` and the result text, and in all three runs of `processes` at the exit variant, after 47 passing cases.
+The kill variant is not reached in the full `processes` part under the control. The same edit is the control of the earlier top-level `javascript:` URL crash cases, which detect it first in `documents`, so this case is not the only one that detects it.
+The [evidence](../experiments/phase3/document-blank-javascript-url-evidence-2026-12-03.json) has the hashes and the runs.
 
 ## Parser-time open
 
@@ -2595,6 +2637,12 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Local evidence
 
+The [blank result evidence](../experiments/phase3/document-blank-javascript-url-evidence-2026-12-03.json) records this checkpoint, from `aea1577`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
+It adds one shared case in `frames`, `javascript-url-blank-failure`, and exit and kill variants in `processes`, for a `javascript:` URL result at a popup's `about:blank`. See [JavaScript URL document at about:blank](#javascript-url-document-at-aboutblank). The runner expects 15 cases in `frames` (was 14), 73 in `processes` (was 71), 100 in single-process mode (was 99), and 173 in multiprocess mode (was 170).
+The native runs passed on the host in three repeats of each mode, with 100 and 173 cases. The binary hash is `1c2188f2…`. The worktree had no cached target directory, so the build was cold. The review round repeated the build and the runs with the final fixture.
+Multiprocess part times, from log spans in whole seconds because the runner output has no per-part durations: `documents` 60, `frames` 35, `frame-paths` 43, `processes` 51 to 52, each against an 80-second fixture deadline. The runner took 1:46 and 9:46 of wall time.
+All 12 runner tests passed.
+
 The [evicted entry evidence](../experiments/phase3/document-evicted-javascript-url-evidence-2026-12-03.json) records this checkpoint, from `3d38169`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
 It adds one shared case in `frames`, `javascript-url-evicted-entry`, for a `javascript:` URL result that history eviction closes. Back renders the result again, so the case asserts that current behavior as a recorded baseline, and the owner decision on eviction is open. See [Evicted JavaScript URL entry](#evicted-javascript-url-entry). The runner expects 14 cases in `frames` (was 13), 99 in single-process mode (was 98), and 170 in multiprocess mode (was 169).
 The native runs passed on the host in three repeats of each mode, with 99 and 170 cases. The binary hash is `60602da3…`. The build used the main checkout's cached target directory.
@@ -3058,7 +3106,7 @@ Script-thread unwinds after response headers now cover a top-level document befo
 Script-thread unwinds now also cover `about:blank`, a same-thread `srcdoc` child, `document.write`, `document.open()`, and `javascript:` URL construction.
 A crash of a `javascript:` URL document now shows Servo's error page, and reload fetches the document's URL.
 A `javascript:` URL document in a cross-site frame now has evidence: the frame's error page does not render the result again, and reload of the view loads the frame's original source.
-A `javascript:` URL document at `about:blank` has no fixture.
+A `javascript:` URL document at a popup's `about:blank` now has evidence: its crash document is blank and does not render the result again, and reload, back, and forward keep that. A frame's `javascript:` URL result at its initial `about:blank` has no fixture.
 Crash recovery now removes an inactive `javascript:` URL history entry, at the top level and in a frame's history. History eviction does not: back to an evicted result renders it again. A shared case records that baseline, and the owner has not decided whether eviction must drop the result. Document discard has no fixture.
 Failed `about:blank` views rely on the product's native error state.
 Shared-process views now have exit, kill, close, and one ordered close-kill race. Other teardown orders remain untested.
