@@ -1,0 +1,210 @@
+{
+  "recorded_utc": "2026-12-03",
+  "scope": "Next step 8 of the handoff: a crash fixture for a top-level javascript: URL result that has a frame of its own. Both variants passed with the unchanged patch, so they are checked in with exit and kill variants.",
+  "baseline": {
+    "head": "31d5f9c"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "source_reading": "descendant_browsing_contexts and the inside selection of diffs apply only to a frame's history in contained_failed_frames (nested is computed only if javascript_url && frame). A top-level result passes inside = None to drop_javascript_url_entry, so remove_document_entries removes every diff between the entering and leaving diffs. handle_panic_in_webview marks the pipelines of the top-level browsing context for reload and drops each inactive top-level javascript: URL entry through javascript_url_documents and drop_javascript_url_entry; it does not read frame pipelines, so a frame of the failed document closes with it. The crash load passes the load data through without_javascript_result."
+  },
+  "new_cases": {
+    "frames": [
+      "javascript-url-nested-frame-failure",
+      "javascript-url-nested-frame-history-failure"
+    ],
+    "processes": [
+      "javascript-url-nested-frame-process-exit",
+      "javascript-url-nested-frame-process-kill",
+      "javascript-url-nested-frame-history-process-exit",
+      "javascript-url-nested-frame-history-process-kill"
+    ],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 17,
+        "frame-paths": 15,
+        "total": 102,
+        "was": 100
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 17,
+        "frame-paths": 15,
+        "processes": 77,
+        "total": 179,
+        "was": 173
+      }
+    }
+  },
+  "layout": "A source page /js-nested-source (variant 2 first loads /nested-result-start). A host evaluation navigates it to a javascript: URL whose result has heading JS nested result, marker js-nested-result, console message js-nested-result-ran, and an iframe for https://bulwark.invalid/js-nested-frame, whose page logs js-nested-frame-ran. Variant 2 then loads /nested-result-next. Requests with the prefix /js-nested- are counted; only the source page and the frame's page start with it.",
+  "observation": {
+    "before_failure": "The frame's page loads (parent reads contentWindow marker and URL). Loading the frame adds no history entry (history.length 1, or 2 with the start page, then 3 after the later page). One request each for the source page and the frame's page, neither with a Content-Type header, and two console messages. In multiprocess mode the frame and its parent share one process.",
+    "failure": "One crash notification with the failure reason, no frame notice, eight callbacks released, retained reply rejected.",
+    "crash_document": "Servo's error page with the reason; URL is the failed document's URL (source page, or the later page in variant 2); origin null; no result text, marker, frame, or running inserted script; the child frames probe lists none; no new host request.",
+    "variant_1_current": "Reload fetches the source page: real origin, own marker, no result, no frame, running inserted script, history length 1, a second source request without Content-Type, no frame request. This matches the reload recorded for javascript-url-crash-recovery, which has no frame. A later page, back, and forward never render the result or the frame again.",
+    "variant_2_inactive": "Recovery dropped the result's entry: history length 2, back reaches the start page (no frame, no result), forward restores the crash page, second back reaches the start page. The same outcome as javascript-url-history-crash-recovery.",
+    "summary": "No observation differed from the step's expectation, so no baseline constant exists. No later document requested the frame's page again or logged a second message."
+  },
+  "controls": {
+    "note": "Direct runs of private binaries from scratch preparations of the unchanged patch. Each ran the cases first and alone through an isolation hook in the scratch fixture copy (environment variables E4_NESTED_ONLY and E4_NESTED_MODE, not checked in). Three runs for each variant in single-process script-thread unwind, multiprocess script-thread unwind, exit, and kill (12 runs per variant per control). The full parts were not run under the controls. An unmodified preparation with the same hook passed all 8 combinations once. No edit that only the nested cases detect was found: the frame has no history entry and closes with its parent.",
+    "hook_clean_binary_sha256_prefix": "eafa1badb0302c39",
+    "control_1": {
+      "edit": "servo-constellation/constellation.rs, handle_panic_in_webview crash load: '..Self::without_javascript_result(old_load_data.clone())' becomes '..old_load_data.clone()'",
+      "edited_file_sha256_before": "fd4f627c3a247384fe6f3fb63e1d7253b2323ae09283b4361623717a5370730c",
+      "edited_file_sha256_after_prefix": "e0e7bf5aba5e12bd",
+      "binary_sha256_prefix": "e61e827b4965cd18",
+      "result": "javascript-url-nested-frame-failure failed in all 12 runs, exit status 1, at the crash document check: the scoped evaluation returned the source URL instead of the failure page, because the crash load rendered the result. javascript-url-nested-frame-history-failure passed in all 12 runs, because its crash document is the later page, which has no result. This is the same edit as the control of the earlier top-level javascript: URL crash cases, so the case is not the only detector.",
+      "log_sha256_prefixes": {
+        "current-single": "85dd6fd4f3c590fc",
+        "current-thread": "611872d50f11079a",
+        "current-exit": "589f788ecd3f4a5d",
+        "current-kill": "54027c60d1da6e57"
+      }
+    },
+    "control_2": {
+      "edit": "servo-constellation/constellation.rs, handle_panic_in_webview: 'if Some(pipeline_id) != active {' becomes 'if false && Some(pipeline_id) != active {', so no inactive top-level entry is dropped",
+      "edited_file_sha256_before": "fd4f627c3a247384fe6f3fb63e1d7253b2323ae09283b4361623717a5370730c",
+      "edited_file_sha256_after_prefix": "edae20d54c1ef05f",
+      "binary_sha256_prefix": "fc4fe8dbdf7b8087",
+      "result": "javascript-url-nested-frame-history-failure failed in all 12 runs, exit status 1, at its own assertion: 'Back after crash recovery reached \"js-nested-result\" instead of the start page'. javascript-url-nested-frame-failure passed in all 12 runs. javascript-url-history-crash-recovery detects the same edit first, so this case is not the only detector.",
+      "log_sha256_prefixes": {
+        "single": "d5693e409d29bb4d",
+        "thread": "a70460bb4f34f3da",
+        "exit": "ce21acf39fa22e10",
+        "kill": "6cc820e33d101b8a"
+      }
+    }
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target (warm)"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "0ee8c229d57566d7f2d095cb7a8c6ddfb4fba193056da211b4deada8877270cf",
+    "runner_sha256": "be6b4d58c7c66cfde4860be5350e26eb430b54a056371d04c8cb1a123d2fd936",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "a0ce052fd13b25f9f2469995b0618e15f962d821e4aa83fb174d52cdef498481",
+    "note": "The native runs, the clean hook check, and the controls used these files; the runner results record the same fixture hash."
+  },
+  "native_runs": {
+    "binary_sha256": "ff70c659977b63e102f5a5b014c08cd6a8aad4ad88149a222bf805c26211ac0f",
+    "preparation": "target/phase3-document-backend",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 102,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 102,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 102,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "1:44",
+      "part_seconds_log_span": {
+        "documents": [
+          9,
+          8,
+          8
+        ],
+        "frames": [
+          10,
+          10,
+          10
+        ],
+        "frame-paths": [
+          12,
+          12,
+          12
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 179,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 179,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 179,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "10:02",
+      "part_seconds_log_span": {
+        "documents": [
+          60,
+          60,
+          60
+        ],
+        "frames": [
+          40,
+          40,
+          40
+        ],
+        "frame-paths": [
+          43,
+          43,
+          43
+        ],
+        "processes": [
+          53,
+          53,
+          53
+        ]
+      },
+      "direct_runs_wall_seconds": {
+        "frames": 39.7,
+        "processes": 59.0
+      }
+    },
+    "note": "Part seconds are whole-second spans between the first and last timestamped line of each part log. Direct wall times include engine start and teardown. Every part, both backend loss cases, the Servo contracts, and the E4 baseline exited 0."
+  },
+  "checks": {
+    "rustfmt_check": "passed (cargo fmt --all -- --check)",
+    "python_syntax": "passed (py_compile of the runner and its tests)",
+    "clippy": "passed: cargo clippy --offline --locked --no-deps with -D warnings on the isolated candidate, feature document-scope-multiprocess; the E4 crate had no warning",
+    "clippy_log_sha256_prefix": "09386a0a9da01622",
+    "runner_tests": "12 tests passed (93.7 seconds, final files)",
+    "git_diff_check": "passed",
+    "case_count_constants": "DOCUMENT_CASES 70, FRAME_CASES 17, FRAME_PATH_CASES 15, PROCESS_CASES 77 match the runner's sets"
+  },
+  "not_covered": [
+    "The frame never navigates after it loads, so no diff of the frame's browsing context lies in the result's entries (Next step 9).",
+    "A same-origin frame only. A cross-site frame of a top-level result has no fixture.",
+    "The full parts were not run under the controls.",
+    "The Markdown link check and the portable tests were not run."
+  ],
+  "unchecked": "Whether a frame diff left in history would name a closed frame pipeline. No case produced one."
+}

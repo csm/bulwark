@@ -2016,6 +2016,41 @@ The script thread then renders the result at `about:blank` again. The case faile
 The kill variant is not reached in the full `processes` part under the control. The same edit is the control of the earlier top-level `javascript:` URL crash cases, which detect it first in `documents`, so this case is not the only one that detects it.
 The [evidence](../experiments/phase3/document-blank-javascript-url-evidence-2026-12-03.json) has the hashes and the runs.
 
+### JavaScript URL result with a frame of its own
+
+The earlier checkpoints covered a `javascript:` URL result that is a top-level document or a frame's document. A top-level result whose own markup holds a frame had no fixture. The fixture was written to observe it first.
+The source reading found these paths in the patch:
+
+- `descendant_browsing_contexts` and the `inside` selection of diffs apply only to a frame's history in `contained_failed_frames`. A top-level result passes `None`, so every diff between its entries goes with the entry.
+- `handle_panic_in_webview` marks the pipelines of the top-level browsing context for reload and drops every inactive `javascript:` URL entry of that context through `drop_javascript_url_entry`. It does not read frame pipelines. A frame of the failed document closes with the document, as for any whole-view crash. The owner accepted that on 2026-11-28.
+- The crash load passes the failed document's load data through `without_javascript_result`. The frame's markup is part of the result, so the crash load carries neither.
+
+`javascript-url-nested-frame-failure` and `javascript-url-nested-frame-history-failure` run in `frames`, in views of their own, after `javascript-url-blank-failure`. Their exit and kill variants in `processes` are `javascript-url-nested-frame-process-exit`, `-process-kill`, `javascript-url-nested-frame-history-process-exit`, and `-process-kill`.
+A host evaluation navigates a source page to a `javascript:` URL. The result has a heading, a marker, a console message, and `<iframe src>` for a same-site path that the fixture serves. The frame's page logs a console message of its own.
+The result replaces the source page's entry. The frame's page loads, and the parent reads its marker and URL. Loading the frame adds no history entry: the history length is 1 for the first variant and 2 for the second, which has a start page before the source page.
+The result renders once. The host has one request for the source page and one for the frame's page, and the page logged one message from each script. The case counts requests with the prefix `/js-nested-`. Only the source page and the frame's page start with it. In multiprocess mode the frame and its parent run in one process.
+In the first variant the result is the current document at the failure. In the second, a later page makes it an inactive entry first, as `javascript-url-history-crash-recovery` does, and the history length is 3.
+
+The view's own document runs in the failed event loop, so the view fails as a whole. The case queues eight callbacks. The view receives one crash notification and no frame notice, and the frame closes with its parent.
+Observed with the unchanged patch (hash `8e266d89…`): both variants passed on the first run of their checked-in form, in both modes, with script-thread unwind, exit, and kill.
+
+- The crash document is Servo's error page with the failure reason. Its URL is the failed document's URL, its origin is `null`, and it has no result text, no marker, no frame, and no running inserted script. The probe lists no child frame. This matches the crash document of `javascript-url-crash-recovery`.
+- The crash fetch skips interception, so the host saw no new request.
+- First variant: reload fetches the source page. The document has the real origin, its own marker, no result text, no frame, a running inserted script, and a history length of 1. The host saw a second request for the source page without a `Content-Type` header, and none for the frame's page. `javascript-url-crash-recovery` records the same for its reload: the source page, the real origin, its own marker, no result, a running inserted script, a second request for the source page, and no `Content-Type` header. The nested case adds that the source page has no frame. A later page, back, and forward then never render the result or its frame.
+- Second variant: recovery dropped the result's entry. The history length is 2, back reaches the start page, forward restores the crash page, and a second back reaches the start page again. This is the `javascript-url-history-crash-recovery` outcome, and the frame added nothing that recovery had to drop.
+- In every later document the host sees no second request for the frame's page and the page logs no second message. An independent view stays usable.
+
+No observation differed from the step's expectation, so the checked-in cases assert no baseline constant and the patch is unchanged.
+The frame's own history was not exercised. The frame never navigated after it loaded, so no diff of the frame's browsing context lay inside the result's entries. A result whose frame navigates itself has no fixture.
+
+Controls: the plausible one-line edits are the two that the earlier cases already use, and they are not specific to these cases. The first is `..Self::without_javascript_result(old_load_data.clone())` becoming `..old_load_data.clone()` in the crash load, as for the blank result control.
+No edit that only the nested cases detect was found. The frame has no history entry and closes with its parent, so a change to how recovery treats nested contexts has nothing to act on, and the entry drop is already detected by `javascript-url-history-crash-recovery`.
+Two edits were run, each in its own scratch preparation of the unchanged patch (the edited file's hash was `fd4f627c…`). Each ran the cases first and alone, three runs of each variant in single-process script-thread unwind, multiprocess script-thread unwind, exit, and kill, through an isolation hook in the scratch fixture copy that is not checked in. The full parts were not run under them. An unmodified preparation with the same hook passed all eight combinations once.
+The first edit keeps the result in the top-level crash load (hash after `e0e7bf5a…`). `javascript-url-nested-frame-failure` failed in all 12 runs at the crash document check: the page was the result, not the error page. `javascript-url-nested-frame-history-failure` passed in all 12 runs, because its crash document is the later page.
+The second edit skips the top-level entry drop in `handle_panic_in_webview` (`if Some(pipeline_id) != active {` becomes `if false && Some(pipeline_id) != active {`, hash after `edae20d5…`). `javascript-url-nested-frame-history-failure` failed in all 12 runs at its own assertion, back after recovery reached the result's marker `js-nested-result` instead of the start page. The first variant passed in all 12 runs.
+Each variant detects one edit. Both edits are also the controls of earlier cases (the top-level crash cases and `javascript-url-history-crash-recovery`), which detect them first, so neither control is specific to the frame.
+The [evidence](../experiments/phase3/document-nested-frame-javascript-url-evidence-2026-12-03.json) has the hashes and the runs.
+
 ## Parser-time open
 
 The `parser-open-guard` case holds an ordinary parser-blocking script in an intercepted document.
@@ -2636,6 +2671,12 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [nested frame evidence](../experiments/phase3/document-nested-frame-javascript-url-evidence-2026-12-03.json) records this checkpoint, from `31d5f9c`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
+It adds two shared cases in `frames` and four process cases in `processes` for a top-level `javascript:` URL result with a frame of its own, and records two controls. See [JavaScript URL result with a frame of its own](#javascript-url-result-with-a-frame-of-its-own). The runner expects 17 cases in `frames` (was 15), 77 in `processes` (was 73), 102 in single-process mode (was 100), and 179 in multiprocess mode (was 173).
+The native runs passed on the host in three repeats of each mode, with 102 and 179 cases. The binary hash is `ff70c659…`. The build used the worktree's own target directory.
+Part times in seconds by log span: single-process `documents` 8 to 9, `frames` 10, `frame-paths` 12. Multiprocess `documents` 60, `frames` 40 (was 35), `frame-paths` 43, `processes` 53 (was 51 to 52), each against an 80-second fixture deadline. A direct run of `processes` took 59 seconds of wall time. The runner took 1:44 and 10:02 of wall time.
+All 12 runner tests passed.
 
 The [blank result evidence](../experiments/phase3/document-blank-javascript-url-evidence-2026-12-03.json) records this checkpoint, from `aea1577`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
 It adds one shared case in `frames`, `javascript-url-blank-failure`, and exit and kill variants in `processes`, for a `javascript:` URL result at a popup's `about:blank`. See [JavaScript URL document at about:blank](#javascript-url-document-at-aboutblank). The runner expects 15 cases in `frames` (was 14), 73 in `processes` (was 71), 100 in single-process mode (was 99), and 173 in multiprocess mode (was 170).

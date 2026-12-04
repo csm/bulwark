@@ -53,6 +53,7 @@ FRAME_CASES = {
     "frame-send-dead-thread", "frame-javascript-url-failure",
     "frame-javascript-url-entry-failure", "frame-javascript-url-first-failure",
     "javascript-url-evicted-entry", "javascript-url-blank-failure",
+    "javascript-url-nested-frame-failure", "javascript-url-nested-frame-history-failure",
 }
 FRAME_PATH_CASES = {
     "frame-siblings-failure", "frame-nested-failure",
@@ -96,6 +97,9 @@ PROCESS_CASES = {
     "frame-javascript-url-entry-process-exit", "frame-javascript-url-entry-process-kill",
     "frame-javascript-url-first-process-exit", "frame-javascript-url-first-process-kill",
     "javascript-url-blank-process-exit", "javascript-url-blank-process-kill",
+    "javascript-url-nested-frame-process-exit", "javascript-url-nested-frame-process-kill",
+    "javascript-url-nested-frame-history-process-exit",
+    "javascript-url-nested-frame-history-process-kill",
     "frame-traversal-process-exit", "frame-traversal-process-kill",
     "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
     "inherited-sandbox-process-exit", "inherited-sandbox-process-kill",

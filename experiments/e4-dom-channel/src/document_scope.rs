@@ -61,6 +61,10 @@ struct Delegate {
     evict_requests: RefCell<Vec<(String, bool)>>,
     // The path of each intercepted request of the `javascript:` URL at `about:blank` fixture.
     blank_requests: RefCell<Vec<String>>,
+    // The path of each intercepted request of the `javascript:` URL result with a frame fixture,
+    // and whether it carried a `Content-Type` request header. Only the source page and the
+    // frame's page start with its prefix.
+    nested_requests: RefCell<Vec<(String, bool)>>,
 }
 
 // Servo's request interceptor buffers a body until the load finishes, so it cannot stream.
@@ -347,6 +351,12 @@ impl WebViewDelegate for Delegate {
         }
         if url.path().starts_with("/js-blank-") {
             self.blank_requests.borrow_mut().push(url.path().to_owned());
+        }
+        if url.path().starts_with("/js-nested-") {
+            self.nested_requests.borrow_mut().push((
+                url.path().to_owned(),
+                load.request().headers.contains_key("content-type"),
+            ));
         }
         if url.path() == JS_SOURCE {
             self.javascript_source_requests
@@ -2112,6 +2122,463 @@ fn javascript_url_blank_failure(
             "was blank at about:blank with the opener's origin and a running inserted script, and had no result, marker, or failure text"
         } else {
             "was blank at about:blank with the origin null and a running inserted script, and had no result, marker, or failure text"
+        }
+    ))
+}
+
+// A top-level `javascript:` URL result that has a frame of its own. A host evaluation navigates
+// a view to a `javascript:` URL whose markup holds an `<iframe src>` for a same-site path that the
+// fixture serves, so the result's document has a live child frame in its own event loop. The
+// view's script thread then fails, and the whole view fails with the frame inside it. The result
+// renders once: a marker, a console message, and a frame whose page logs a message of its own.
+// A new request for the frame's page, a new message, or any result text or frame in a later
+// document shows that the result rendered again. Two variants: the result is the current
+// document at the failure, or a later page makes it an inactive history entry first. The request
+// prefix `/js-nested-` matches only the source page and the frame's page. The other pages of
+// the case have names that do not match it.
+const JS_NESTED_SOURCE: &str = "/js-nested-source";
+const JS_NESTED_FRAME: &str = "/js-nested-frame";
+const JS_NESTED_START: &str = "/nested-result-start";
+const JS_NESTED_NEXT: &str = "/nested-result-next";
+const JS_NESTED_RESULT: &str = "js-nested-result";
+const JS_NESTED_MESSAGE: &str = "js-nested-result-ran";
+const JS_NESTED_FRAME_MESSAGE: &str = "js-nested-frame-ran";
+const JS_NESTED_TEXT: &str = "JS nested result";
+
+#[derive(Clone, Copy, PartialEq)]
+enum NestedResult {
+    // The result is the view's current document when its event loop fails.
+    Current,
+    // A later page follows the result, which is an inactive history entry when the event loop fails.
+    Inactive,
+}
+
+fn javascript_url_nested_frame_failure(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    multiprocess: bool,
+    failure: ParseFailure,
+    variant: NestedResult,
+    survivor: (&WebView, DocumentIdentity),
+) -> Result<String> {
+    ensure!(!failure.is_send(), "Only frame paths cover a failed send");
+    let reason = failure.reason();
+    let inactive = variant == NestedResult::Inactive;
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        JS_NESTED_FRAME.into(),
+        format!("<script>console.log({JS_NESTED_FRAME_MESSAGE:?})</script>"),
+    ));
+    let first_path = if inactive {
+        JS_NESTED_START
+    } else {
+        JS_NESTED_SOURCE
+    };
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(&format!("{ORIGIN}{first_path}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    wait_marker(servo, &view, deadline, first_path)?;
+    let first = identity(servo, &view, deadline)?;
+    let source = if inactive {
+        load(servo, &view, deadline, JS_NESTED_SOURCE)?;
+        identity(servo, &view, deadline)?
+    } else {
+        first
+    };
+    let javascript_url = format!(
+        r#"javascript:'<h1>JS nested result</h1><iframe src={ORIGIN}{JS_NESTED_FRAME}></iframe><script>window.marker="js-nested-result";console.log("js-nested-result-ran")<\/script>'"#
+    );
+    evaluate(
+        servo,
+        &view,
+        deadline,
+        &format!("location.href = {javascript_url:?}; 'scheduled'"),
+    )?;
+    wait_marker(servo, &view, deadline, JS_NESTED_RESULT)?;
+    let result = identity(servo, &view, deadline)?;
+    ensure!(
+        result != source && result.pipeline_id() != source.pipeline_id(),
+        "The JavaScript URL result did not replace the document in a new pipeline"
+    );
+    // The frame's page loads into the result's document, which is its parent.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        result,
+        "String(document.querySelector('iframe')?.contentWindow?.marker)",
+        JS_NESTED_FRAME,
+    )?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, result).contains(&"load-complete")
+    })?;
+    let history_length = if inactive { 2 } else { 1 };
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            result,
+            "String(history.length) + '|' + String(location.href) + '|' + document.querySelector('h1').textContent + '|' + String(document.querySelector('iframe').contentWindow.location.href)",
+        )?,
+        result,
+        &format!(
+            "{history_length}|{ORIGIN}{JS_NESTED_SOURCE}|{JS_NESTED_TEXT}|{ORIGIN}{JS_NESTED_FRAME}"
+        ),
+    )?;
+    // The result and its frame render once: the source page and the frame's page are each
+    // requested once, and each script logs once.
+    let rendered_once = |when: &str| -> Result<()> {
+        let frame_requests = delegate
+            .nested_requests
+            .borrow()
+            .iter()
+            .filter(|(path, _)| path == JS_NESTED_FRAME)
+            .count();
+        let console = delegate.console.borrow();
+        ensure!(
+            frame_requests == 1
+                && console.len() == 2
+                && console.iter().any(|line| line == JS_NESTED_MESSAGE)
+                && console.iter().any(|line| line == JS_NESTED_FRAME_MESSAGE),
+            "The result or its frame rendered again {when}: {:?} {console:?}",
+            delegate.nested_requests.borrow()
+        );
+        Ok(())
+    };
+    ensure!(
+        *delegate.nested_requests.borrow()
+            == [
+                (JS_NESTED_SOURCE.to_owned(), false),
+                (JS_NESTED_FRAME.to_owned(), false)
+            ],
+        "The result did not render once: {:?}",
+        delegate.nested_requests.borrow()
+    );
+    rendered_once("before the failure")?;
+    let before = child_frames(&view);
+    ensure!(
+        before.len() == 1
+            && before[0].live
+            && before[0].crash.is_none()
+            && !before[0].pending
+            && before[0].parent.is_some(),
+        "The result's frame was not live before the failure: {before:?}"
+    );
+    if multiprocess {
+        // A same-site frame shares its parent's event loop, so one process holds both.
+        let host = std::process::id();
+        let view_process = view.content_process_id_for_document_scope_probe();
+        ensure!(
+            view_process != host
+                && view.frame_content_process_id_for_document_scope_probe() == view_process,
+            "The result's frame did not share its parent's process"
+        );
+    }
+    let failed = if inactive {
+        // The result's document is now an inactive history entry, with its frame in history.
+        load(servo, &view, deadline, JS_NESTED_NEXT)?;
+        let next = identity(servo, &view, deadline)?;
+        text(
+            scoped(servo, &view, deadline, next, "String(history.length)")?,
+            next,
+            "3",
+        )?;
+        next
+    } else {
+        result
+    };
+
+    // The view's own document runs in the failed event loop, so the view fails as a whole. The
+    // frame's pipeline closes with its parent and no frame notice names it.
+    let ticket = delegate.ticket(failed)?;
+    let reply = scoped(servo, &view, deadline, failed, "'before-nested-failure'")?;
+    ensure!(reply.is_ok(), "Nested result control failed");
+    let queue = || CleanupAudit::queue(&view, Some(failed), &delegate, true);
+    let audit = match failure {
+        ParseFailure::ScriptThread => {
+            view.crash_script_thread_for_document_scope_probe();
+            queue()
+        }
+        ParseFailure::ProcessExit => {
+            view.with_terminating_content_process_for_document_scope_probe(queue)
+        }
+        ParseFailure::ProcessKill => {
+            view.with_killed_content_process_for_document_scope_probe(queue)
+        }
+        ParseFailure::Send | ParseFailure::DeadThreadSend | ParseFailure::DeadProcessSend => {
+            unreachable!("Only frame paths cover a failed send")
+        }
+    };
+    drive_until(servo, failure.wait(deadline), || {
+        audit.calls.get() == 8 && delegate.crashed.get()
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "The nested result's {} did not revoke the view: {error}; calls={}",
+            failure.how(),
+            audit.calls.get()
+        )
+    })?;
+    audit.check()?;
+    ensure!(
+        delegate.crash_reasons.borrow().as_slice() == [reason]
+            && view.pending_evaluations_for_document_scope_probe() == 0,
+        "Unexpected failure notifications: {:?}",
+        delegate.crash_reasons.borrow()
+    );
+    no_frame_notice("failed view", &delegate)?;
+    delegate.reject(ticket, reply)?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != failed)
+    })?;
+    let crash = identity(servo, &view, deadline)?;
+    crash_page(servo, &view, deadline, crash, reason)?;
+    // The crash document is Servo's error page for the failed document's URL. It has no result,
+    // no marker, and no frame, and it runs no scripts. The crash fetch skips interception.
+    let crash_url = if inactive {
+        JS_NESTED_NEXT
+    } else {
+        JS_NESTED_SOURCE
+    };
+    let page = format!(
+        "String(location.href) + '|' + String(window.origin) + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_NESTED_TEXT:?}) + '|' + document.querySelectorAll('iframe').length + '|' + {INSERTED_SCRIPT}"
+    );
+    text(
+        scoped(servo, &view, deadline, crash, &page)?,
+        crash,
+        &format!("{ORIGIN}{crash_url}|null|undefined|false|0|undefined"),
+    )
+    .context("The nested result's crash document")?;
+    ensure!(
+        child_frames(&view).is_empty(),
+        "The crash document has a child frame: {:?}",
+        child_frames(&view)
+    );
+    ensure!(
+        *delegate.nested_requests.borrow()
+            == [
+                (JS_NESTED_SOURCE.to_owned(), false),
+                (JS_NESTED_FRAME.to_owned(), false)
+            ],
+        "The crash page requested a page of the result: {:?}",
+        delegate.nested_requests.borrow()
+    );
+    rendered_once("in the crash document")?;
+    for old in [first, source, result, failed] {
+        if old != crash {
+            stale(scoped(servo, &view, deadline, old, "'obsolete'")?)?;
+        }
+    }
+
+    let traverse = |back: bool, from: DocumentIdentity| -> Result<DocumentIdentity> {
+        let traversal = if back {
+            view.go_back(1)
+        } else {
+            view.go_forward(1)
+        };
+        drive_until(servo, deadline, || {
+            delegate.traversals.borrow().contains(&traversal)
+        })?;
+        drive_until(servo, deadline, || {
+            delegate.active.get().is_some_and(|id| id != from)
+        })?;
+        identity(servo, &view, deadline)
+    };
+    let mut seen = vec![first, source, result, failed, crash];
+    if inactive {
+        // The result's entry is gone. Back must reach the start page, and forward the crash page.
+        let start = |document: DocumentIdentity, when: &str| -> Result<()> {
+            let reached = wait_any_marker(
+                servo,
+                &view,
+                deadline,
+                &[JS_NESTED_START, JS_NESTED_SOURCE, JS_NESTED_RESULT],
+            )?;
+            ensure!(
+                reached == JS_NESTED_START,
+                "{when} reached {reached:?} instead of the start page"
+            );
+            text(
+                scoped(
+                    servo,
+                    &view,
+                    deadline,
+                    document,
+                    "String(history.length) + '|' + String(location.href) + '|' + String(window.origin) + '|' + document.documentElement.textContent.includes('JS nested result') + '|' + document.querySelectorAll('iframe').length",
+                )?,
+                document,
+                &format!("2|{ORIGIN}{JS_NESTED_START}|{ORIGIN}|false|0"),
+            )
+        };
+        let back = traverse(true, crash)?;
+        ensure!(!seen.contains(&back), "Back revived an obsolete scope");
+        start(back, "Back after crash recovery")?;
+        rendered_once("after back")?;
+        let forward = traverse(false, back)?;
+        ensure!(
+            !seen.contains(&forward) && forward != back,
+            "Forward revived an obsolete scope"
+        );
+        crash_page(servo, &view, deadline, forward, reason)?;
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                forward,
+                &format!(
+                    "String(history.length) + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_NESTED_TEXT:?}) + '|' + document.querySelectorAll('iframe').length"
+                ),
+            )?,
+            forward,
+            "2|undefined|false|0",
+        )?;
+        rendered_once("after forward")?;
+        seen.extend([back, forward]);
+        let again = traverse(true, forward)?;
+        ensure!(
+            !seen.contains(&again),
+            "Second back revived an obsolete scope"
+        );
+        start(again, "Second back")?;
+        rendered_once("after the second back")?;
+        seen.push(again);
+    } else {
+        // Reload fetches the document's URL, which is the source page's, without the result's
+        // header. The source page has no frame, so the frame's page is not requested again.
+        view.reload();
+        drive_until(servo, deadline, || {
+            delegate.active.get().is_some_and(|id| id != crash)
+        })?;
+        wait_any_marker(
+            servo,
+            &view,
+            deadline,
+            &[JS_NESTED_SOURCE, JS_NESTED_RESULT],
+        )?;
+        let reloaded = identity(servo, &view, deadline)?;
+        ensure!(
+            !seen.contains(&reloaded),
+            "Reload revived an obsolete scope"
+        );
+        drive_until(servo, deadline, || {
+            readiness(&delegate, reloaded).contains(&"load-complete")
+        })?;
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                reloaded,
+                &format!(
+                    "String(location.href) + '|' + String(window.origin) + '|' + document.querySelector('h1').textContent + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_NESTED_TEXT:?}) + '|' + document.querySelectorAll('iframe').length + '|' + String(history.length)"
+                ),
+            )?,
+            reloaded,
+            &format!(
+                "{ORIGIN}{JS_NESTED_SOURCE}|{ORIGIN}|{JS_NESTED_SOURCE}|{JS_NESTED_SOURCE}|false|0|1"
+            ),
+        )
+        .context("The nested result's source page after reload")?;
+        settle(servo, deadline, 300)?;
+        ensure!(
+            *delegate.nested_requests.borrow()
+                == [
+                    (JS_NESTED_SOURCE.to_owned(), false),
+                    (JS_NESTED_FRAME.to_owned(), false),
+                    (JS_NESTED_SOURCE.to_owned(), false)
+                ],
+            "Reload did not fetch only the source page: {:?}",
+            delegate.nested_requests.borrow()
+        );
+        rendered_once("after reload")?;
+        stale(scoped(servo, &view, deadline, crash, "'obsolete'")?)?;
+        seen.push(reloaded);
+        // A page after the reloaded source page, then back and forward.
+        load(servo, &view, deadline, JS_NESTED_NEXT)?;
+        let next = identity(servo, &view, deadline)?;
+        text(
+            scoped(servo, &view, deadline, next, "String(history.length)")?,
+            next,
+            "2",
+        )?;
+        let back = traverse(true, next)?;
+        ensure!(!seen.contains(&back), "Back revived an obsolete scope");
+        wait_marker(servo, &view, deadline, JS_NESTED_SOURCE)?;
+        text(
+            scoped(servo, &view, deadline, back, &page)?,
+            back,
+            &format!("{ORIGIN}{JS_NESTED_SOURCE}|{ORIGIN}|{JS_NESTED_SOURCE}|false|0|true"),
+        )
+        .context("Back to the reloaded source page")?;
+        rendered_once("after back")?;
+        let forward = traverse(false, back)?;
+        ensure!(
+            !seen.contains(&forward) && forward != next,
+            "Forward revived an obsolete scope"
+        );
+        wait_marker(servo, &view, deadline, JS_NESTED_NEXT)?;
+        rendered_once("after forward")?;
+    }
+    ensure!(
+        delegate.crash_reasons.borrow().len() == 1 && delegate.frame_failures.borrow().is_empty(),
+        "Recovery caused another failure"
+    );
+    ensure!(
+        child_frames(&view).is_empty(),
+        "A later document has a child frame"
+    );
+    load(
+        servo,
+        &view,
+        deadline,
+        "/after-javascript-url-nested-failure",
+    )?;
+    let recovered = identity(servo, &view, deadline)?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            recovered,
+            "'javascript-url-nested-recovered'",
+        )?,
+        recovered,
+        "javascript-url-nested-recovered",
+    )?;
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'javascript-url-nested-survivor'",
+        )?,
+        survivor_document,
+        "javascript-url-nested-survivor",
+    )?;
+    Ok(format!(
+        "a javascript: URL result with a same-site frame of its own rendered once (one request for the frame's page, one message from each script), {}, the {} took the whole view with its frame (one crash notification, no frame notice, 8 callbacks released), the crash document was Servo's error page for {} with the origin null, no result, no marker, no frame, and no running script, {}, no second request for the frame's page or message, the frame never loaded again, new URL recovers, survivor usable",
+        if inactive {
+            "a later page made the result an inactive history entry"
+        } else {
+            "the result was the current document"
+        },
+        failure.how(),
+        if inactive {
+            "the later page"
+        } else {
+            "the source page"
+        },
+        if inactive {
+            "recovery dropped the result's entry (history length 2), back reached the start page, forward restored the crash page, and a second back reached the start page again"
+        } else {
+            "reload fetched the source page without the result and its frame (no Content-Type header), and back and forward through a later page never rendered the result"
         }
     ))
 }
@@ -12746,6 +13213,26 @@ fn frame_cases(
         (failure, recovered),
     )?;
     println!("S1 javascript-url-blank-failure: PASS ({detail})");
+    // A top-level `javascript:` URL result with a frame of its own, in the part's own fresh
+    // view: the current document, or an inactive history entry, when the view fails.
+    for (variant, name) in [
+        (NestedResult::Current, "javascript-url-nested-frame-failure"),
+        (
+            NestedResult::Inactive,
+            "javascript-url-nested-frame-history-failure",
+        ),
+    ] {
+        let detail = javascript_url_nested_frame_failure(
+            servo,
+            context.clone(),
+            deadline,
+            multiprocess,
+            ParseFailure::ScriptThread,
+            variant,
+            (failure, recovered),
+        )?;
+        println!("S1 {name}: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -13589,6 +14076,24 @@ fn process_cases(
             (failure, recovered),
         )?;
         println!("S1 javascript-url-blank-process-{kind}: PASS ({detail})");
+        for (variant, name) in [
+            (NestedResult::Current, "javascript-url-nested-frame"),
+            (
+                NestedResult::Inactive,
+                "javascript-url-nested-frame-history",
+            ),
+        ] {
+            let detail = javascript_url_nested_frame_failure(
+                servo,
+                context.clone(),
+                deadline,
+                multiprocess,
+                mode,
+                variant,
+                (failure, recovered),
+            )?;
+            println!("S1 {name}-process-{kind}: PASS ({detail})");
+        }
         let detail = frame_traversal_failure(
             servo,
             context.clone(),
@@ -13655,9 +14160,9 @@ fn process_cases(
 
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 70;
-const FRAME_CASES: usize = 15;
+const FRAME_CASES: usize = 17;
 const FRAME_PATH_CASES: usize = 15;
-const PROCESS_CASES: usize = 73;
+const PROCESS_CASES: usize = 77;
 
 enum ScopePart {
     Frames,
