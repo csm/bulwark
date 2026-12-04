@@ -54,6 +54,8 @@ FRAME_CASES = {
     "frame-javascript-url-entry-failure", "frame-javascript-url-first-failure",
     "javascript-url-evicted-entry", "javascript-url-blank-failure",
     "javascript-url-nested-frame-failure", "javascript-url-nested-frame-history-failure",
+    "javascript-url-nested-frame-navigated-failure",
+    "javascript-url-nested-frame-navigated-history-failure",
 }
 FRAME_PATH_CASES = {
     "frame-siblings-failure", "frame-nested-failure",
@@ -100,6 +102,10 @@ PROCESS_CASES = {
     "javascript-url-nested-frame-process-exit", "javascript-url-nested-frame-process-kill",
     "javascript-url-nested-frame-history-process-exit",
     "javascript-url-nested-frame-history-process-kill",
+    "javascript-url-nested-frame-navigated-process-exit",
+    "javascript-url-nested-frame-navigated-process-kill",
+    "javascript-url-nested-frame-navigated-history-process-exit",
+    "javascript-url-nested-frame-navigated-history-process-kill",
     "frame-traversal-process-exit", "frame-traversal-process-kill",
     "frame-view-crash-history-process-exit", "frame-view-crash-history-process-kill",
     "inherited-sandbox-process-exit", "inherited-sandbox-process-kill",

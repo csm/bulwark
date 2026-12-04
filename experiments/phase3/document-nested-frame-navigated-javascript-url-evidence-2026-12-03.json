@@ -1,0 +1,224 @@
+{
+  "recorded_utc": "2026-12-03",
+  "scope": "Next step 9 of the handoff: a crash fixture for a top-level javascript: URL result whose frame navigates itself to a second page after it loads. Both variants passed with the unchanged patch, so they are checked in with exit and kill variants. The host sets the frame's src in the result's document, not the frame itself.",
+  "baseline": {
+    "head": "ecbfc68"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "source_reading": "remove_document_entries with inside = None (a top-level result, from handle_panic_in_webview) removes every diff between the diff that enters the result's document and the diff that leaves it, including BrowsingContext diffs of the frame. javascript_url_documents lists only diffs of the top-level context, and handle_panic_in_webview marks only the top-level context's pipelines for reload. A second path also removes the frame's diffs: the failure closes every pipeline of the top-level context, close_pipeline closes the frame's browsing context through close_browsing_context, and ConstellationWebView::close_browsing_context calls session_history.remove_entries_for_browsing_context. The step expected a frame diff that survives to name a closed frame pipeline. The observation shows none survives in either variant."
+  },
+  "new_cases": {
+    "frames": [
+      "javascript-url-nested-frame-navigated-failure",
+      "javascript-url-nested-frame-navigated-history-failure"
+    ],
+    "processes": [
+      "javascript-url-nested-frame-navigated-process-exit",
+      "javascript-url-nested-frame-navigated-process-kill",
+      "javascript-url-nested-frame-navigated-history-process-exit",
+      "javascript-url-nested-frame-navigated-history-process-kill"
+    ],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 19,
+        "frame-paths": 15,
+        "total": 104,
+        "was": 102
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 19,
+        "frame-paths": 15,
+        "processes": 81,
+        "total": 185,
+        "was": 179
+      }
+    }
+  },
+  "layout": "The layout of the nested frame cases (source page /js-nested-source, variant 2 first loads /nested-result-start). After the result and its frame load, a scoped host evaluation in the result's document sets document.querySelector('iframe').src to https://bulwark.invalid/js-nested-frame-next, a same-site page that logs js-nested-frame-next-ran. The host waits for the frame's marker and the console message. The prefix /js-nested- now matches the source page, the frame's first page, and its second page; the later pages (/nested-result-start, /nested-result-next, /after-javascript-url-nested-failure) do not match. The first two cases (javascript-url-nested-frame-failure and -history-failure) never request the second page and their strings are unchanged.",
+  "observation": {
+    "before_navigation": "As in the nested frame cases: history.length 1 (2 for the variant with a start page), one request each for the source page and the frame's page, two console messages.",
+    "after_frame_navigation": "history.length is one more than without the navigation: 2 (current variant) and 3 (inactive variant). The result's location.href is still the source page, the result still has one iframe, and the frame's location is the second page. Three requests (source page, frame page, second frame page), none with a Content-Type header, and three console messages. In the inactive variant the later page then gives history length 4. No expectation of the step differed.",
+    "failure": "One crash notification with the failure reason, no frame notice, eight callbacks released, retained reply rejected. The frame closes with its parent.",
+    "crash_document": "Servo's error page with the reason; URL is the failed document's URL (source page, or the later page); origin null; no result, marker, frame, or running inserted script; the child frames probe lists none; no new host request. Its history.length is 1 (current variant) and 2 (inactive variant). The frame's history entry went with the whole view, as the 2026-11-28 decision accepts, and as frame-view-crash-history records. The step expected 1 for the current variant against the accepted drop, and it matches.",
+    "current_variant": "Reload fetches the source page: real origin, own marker, no result, no frame, running inserted script, history length 1, a second source request without Content-Type, no request for either frame page. A later page (history length 2), back, and forward never render the result or either frame page again.",
+    "inactive_variant": "Recovery dropped the result's entry and the frame's entry (history length 2). Back reaches the start page, forward restores the crash page, a second back reaches the start page. Neither frame page is requested again and neither logs again.",
+    "traversal_safety": "No traversal activated a closed frame pipeline: one crash notification in total, no frame notice, and no engine error reported to the servo delegate from the crash document's settled state to the end of the case (asserted through the BackendErrors delegate that the part installs).",
+    "summary": "No observation differed from the step's expectation, so no baseline constant exists."
+  },
+  "controls": {
+    "note": "One control, in its own scratch preparation (target/prep-nav-control) of the unchanged patch, run as direct runs of private binaries. The scratch fixture copy had an isolation hook (environment variable E4_NAV_ISOLATE, 'variant,mode', not checked in) that runs one navigated case first and alone. An unmodified preparation with the same hook passed all 8 combinations once (single-process script-thread unwind, multiprocess script-thread unwind, exit, and kill, for both variants).",
+    "edit": "servo-constellation/constellation_webview.rs, ConstellationWebView::close_browsing_context: the call 'self.session_history.remove_entries_for_browsing_context(browsing_context_id)' is replaced by 'let _ = browsing_context_id;', so closing a frame's browsing context leaves its history diffs.",
+    "edited_file_sha256_before": "0d6de5dec90c770ecc6d16e6193c06e4a5e6f4bfe40f3a351b142baa3c2253cf",
+    "edited_file_sha256_after": "09377112fe62bd7917f15d0ca4b83544089bbae4daee3599c64304d30d9ce094",
+    "binary_sha256_prefixes": {
+      "control_full_parts": "3e5c1b325b160202",
+      "control_with_hook": "463f22665bcba12a",
+      "clean_with_hook": "fab0d22ea42446c0"
+    },
+    "result": {
+      "full_parts": "frames failed in all 6 runs (3 single-process, 3 multiprocess) at javascript-url-nested-frame-navigated-failure, after 17 passing cases, at the crash document's history length: the document reported 2, not 1. processes failed in the one run at javascript-url-nested-frame-navigated-process-exit, after 50 passing cases, with the same value. frame-paths failed in both runs (single-process and multiprocess) with E4 process deadline exceeded after 8 passing cases, at frame-traversal-failure, which is an earlier detector. documents passed in both runs.",
+      "isolated_runs": "javascript-url-nested-frame-navigated-failure (current variant) failed in all 12 isolated runs (3 each of single-process, multiprocess script-thread unwind, exit, and kill) with history length 2 instead of 1. javascript-url-nested-frame-navigated-history-failure (inactive variant) passed in all 12 runs, because the top-level drop (remove_document_entries with inside None) already removed the frame's diff.",
+      "uniqueness": "Within frames and processes, the new current variant is the first case that detects the edit. It is not unique: frame-paths detects it earlier (frame-traversal-failure, at the deadline), and the earlier recorded whole-view history control (clearing each failed document's frame list) has the same effect on frame-view-crash-history. The inactive variant detects no edit that the earlier cases miss.",
+      "not_tried": "The step's other suggestion, restricting the inside filter of remove_document_entries so a top-level drop leaves frame diffs, was not run. The second path above would remove the same diffs, so it is expected to pass. That is untested."
+    }
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target (warm)"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "60f9d6c21292595e5a15389eede2b2765143ad75f049b5d98034061734d7b340",
+    "runner_sha256": "b02aff6033440ad925b8a5c90f809ef167dc252e73c44fe05c32dfec3bbefb97",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "ba07a9d7d51b8eed505bcfbcfa48a18166a576d006d614399194a450e7194e80",
+    "note": "The native runs, the direct timing runs, and the runner tests used these files; the runner's results record the same fixture hash."
+  },
+  "native_runs": {
+    "binary_sha256": "c18139724e6eb0119772bd81a4912d459eed3ba4c82d744a3022e1d2324b90f4",
+    "preparation": "target/phase3-document-backend",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 104,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 104,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 104,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "1:52",
+      "part_seconds_log_span": {
+        "documents": [
+          9,
+          8,
+          9
+        ],
+        "frames": [
+          12,
+          11,
+          12
+        ],
+        "frame-paths": [
+          12,
+          12,
+          12
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 185,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 185,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 185,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "10:32",
+      "part_seconds_log_span": {
+        "documents": [
+          60,
+          60,
+          60
+        ],
+        "frames": [
+          45,
+          45,
+          45
+        ],
+        "frame-paths": [
+          43,
+          43,
+          43
+        ],
+        "processes": [
+          57,
+          57,
+          57
+        ]
+      },
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          60.2,
+          60.3,
+          60.2
+        ],
+        "frames": [
+          45.7,
+          45.7,
+          45.7
+        ],
+        "frame-paths": [
+          44.3,
+          44.3,
+          44.2
+        ],
+        "processes": [
+          57.9,
+          57.9,
+          57.9
+        ]
+      },
+      "direct_runs_wall_seconds": {
+        "frames": [
+          50.7,
+          45.5
+        ],
+        "processes": [
+          62.7,
+          57.8
+        ],
+        "note": "The first value of each is from the first build, before a comment-only edit of the fixture. The second is from the final binary."
+      }
+    },
+    "previous_part_seconds_log_span": {
+      "frames": 40,
+      "processes": 53,
+      "documents": 60,
+      "frame_paths": 43
+    }
+  },
+  "local_checks": {
+    "runner_tests": "12 tests passed (100 seconds, without -v, with the final runner and test files)",
+    "cargo_fmt_check": "passed",
+    "python_syntax": "passed (py_compile of the runner and its tests)",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate passed; the E4 crate had no warning; Servo dependencies printed their existing warnings",
+    "git_diff_check": "passed"
+  }
+}

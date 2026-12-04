@@ -2041,7 +2041,7 @@ Observed with the unchanged patch (hash `8e266d89…`): both variants passed on 
 - In every later document the host sees no second request for the frame's page and the page logs no second message. An independent view stays usable.
 
 No observation differed from the step's expectation, so the checked-in cases assert no baseline constant and the patch is unchanged.
-The frame's own history was not exercised. The frame never navigated after it loaded, so no diff of the frame's browsing context lay inside the result's entries. A result whose frame navigates itself has no fixture.
+The frame's own history was not exercised. The frame never navigated after it loaded, so no diff of the frame's browsing context lay inside the result's entries. A result whose frame navigates has a fixture now: see [JavaScript URL result whose frame navigates](#javascript-url-result-whose-frame-navigates).
 
 Controls: the plausible one-line edits are the two that the earlier cases already use, and they are not specific to these cases. The first is `..Self::without_javascript_result(old_load_data.clone())` becoming `..old_load_data.clone()` in the crash load, as for the blank result control.
 No edit that only the nested cases detect was found. The frame has no history entry and closes with its parent, so a change to how recovery treats nested contexts has nothing to act on, and the entry drop is already detected by `javascript-url-history-crash-recovery`.
@@ -2050,6 +2050,35 @@ The first edit keeps the result in the top-level crash load (hash after `e0e7bf5
 The second edit skips the top-level entry drop in `handle_panic_in_webview` (`if Some(pipeline_id) != active {` becomes `if false && Some(pipeline_id) != active {`, hash after `edae20d5…`). `javascript-url-nested-frame-history-failure` failed in all 12 runs at its own assertion, back after recovery reached the result's marker `js-nested-result` instead of the start page. The first variant passed in all 12 runs.
 Each variant detects one edit. Both edits are also the controls of earlier cases (the top-level crash cases and `javascript-url-history-crash-recovery`), which detect them first, so neither control is specific to the frame.
 The [evidence](../experiments/phase3/document-nested-frame-javascript-url-evidence-2026-12-03.json) has the hashes and the runs.
+
+### JavaScript URL result whose frame navigates
+
+The nested frame cases never moved the frame after it loaded, so no diff of the frame's browsing context lay between the result's entries. The fixture was extended to observe that first.
+The source reading found two paths that remove such a diff in the patch:
+
+- `remove_document_entries` with `inside` `None` removes every diff between the diff that enters the result's document and the diff that leaves it. A top-level result passes `None`, so a `BrowsingContext` diff of the frame goes too. `javascript_url_documents` lists only diffs of the top-level context, and `handle_panic_in_webview` marks only the top-level context's pipelines for reload.
+- The failure closes every pipeline of the top-level context, and `close_pipeline` closes the frame's browsing context with them. `ConstellationWebView::close_browsing_context` then calls `remove_entries_for_browsing_context`, which removes every diff of that context. This path does not depend on the first one.
+
+The step expected that a frame diff which survives would name a closed frame pipeline. The observation found no such diff in either variant.
+
+`javascript-url-nested-frame-navigated-failure` and `javascript-url-nested-frame-navigated-history-failure` run in `frames`, in views of their own, after the two nested frame cases. Their exit and kill variants in `processes` are `javascript-url-nested-frame-navigated-process-exit`, `-process-kill`, `javascript-url-nested-frame-navigated-history-process-exit`, and `-process-kill`. They share one function with the nested frame cases, through a parameter that makes the host navigate the frame. The strings of the first two cases are unchanged.
+After the result and its frame load, the host evaluates `document.querySelector('iframe').src = …` in the result's document. The frame's second page is a same-site path that logs one message. The host waits for the frame's marker and the message.
+The navigation adds one history entry. The parent's `history.length` is 2 for the first variant and 3 for the second, one more than without the navigation, and 4 after the later page of the second variant. The result's own URL and its one frame stay as they were, and the frame's location is the second page.
+The host has three requests, for the source page, the frame's page, and the frame's second page, each once and none with a `Content-Type` header, and three console messages. The request prefix `/js-nested-` now matches all three. The other pages of the case do not match it.
+
+The view fails as a whole, as in the nested frame cases: one crash notification, no frame notice, eight callbacks released, and the frame closes with its parent.
+Observed with the unchanged patch (hash `8e266d89…`): both variants passed on the first run of their checked-in form, in both modes, with script-thread unwind, exit, and kill. No observation differed from the step's expectation, so no baseline constant exists.
+
+- The crash document is Servo's error page with the reason, the origin `null`, and no result, marker, frame, or running inserted script. This matches the nested frame cases. Its history length is 1 for the first variant and 2 for the second. The frame's entry went with the whole view, as the 2026-11-28 decision accepts and as `frame-view-crash-history` records for a cross-site frame.
+- First variant: reload fetches the source page, with the real origin, no frame, a running inserted script, a history length of 1, and a second request for the source page without a `Content-Type` header. A later page (history length 2), back, and forward never render the result or either frame page again.
+- Second variant: recovery dropped the result's entry and the frame's entry (history length 2). Back reaches the start page, forward restores the crash page, and a second back reaches the start page again.
+- Neither frame page is requested again and neither logs a second message. No traversal activates a closed frame pipeline: the view reports one crash and no frame notice, and the servo delegate reports no engine error from the settled crash document to the end of the case.
+
+Control: one plausible one-line edit exists. In `ConstellationWebView::close_browsing_context`, the call to `remove_entries_for_browsing_context` becomes `let _ = browsing_context_id;`, so closing a frame's browsing context leaves its diffs. It ran in its own scratch preparation of the unchanged patch (the edited file's hash was `0d6de5de…`, after `09377112…`). An isolation hook in the scratch fixture copy, not checked in, ran one navigated case first and alone.
+The first variant failed in all 12 isolated runs (three each of single-process, multiprocess script-thread unwind, exit, and kill). The crash document's history length was 2, not 1. The second variant passed in all 12, because the first path removes the frame's diff by itself. An unmodified preparation with the same hook passed all eight combinations once.
+The full parts under the edit: `frames` failed in all six runs at the first variant, after 17 passing cases, and `processes` failed in the one run at its exit variant, after 50. `frame-paths` failed in both runs at the deadline, after 8 passing cases, at `frame-traversal-failure`, and `documents` passed in both runs. So the edit is detected first by the new case in `frames` and `processes`, but not only by it: `frame-paths` detects it earlier, as the earlier whole-view history control does for `frame-view-crash-history`. The second variant detects no edit that earlier cases miss.
+The other edit that the step suggests, restricting the `inside` selection so that a top-level drop leaves frame diffs, was not run. The second path removes the same diffs, so it is expected to pass.
+The [evidence](../experiments/phase3/document-nested-frame-navigated-javascript-url-evidence-2026-12-03.json) has the hashes and the runs.
 
 ## Parser-time open
 
@@ -2671,6 +2700,12 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [navigated nested frame evidence](../experiments/phase3/document-nested-frame-navigated-javascript-url-evidence-2026-12-03.json) records this checkpoint, from `ecbfc68`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
+It adds two shared cases in `frames` and four process cases in `processes` for a top-level `javascript:` URL result whose frame navigates to a second page after it loads, and records one control. See [JavaScript URL result whose frame navigates](#javascript-url-result-whose-frame-navigates). The runner expects 19 cases in `frames` (was 17), 81 in `processes` (was 77), 104 in single-process mode (was 102), and 185 in multiprocess mode (was 179).
+The native runs passed on the host in three repeats of each mode, with 104 and 185 cases. The binary hash is `c1813972…`. The build used the worktree's own target directory.
+Part times in seconds by log span: single-process `documents` 8 to 9, `frames` 11 to 12 (was 10), `frame-paths` 12. Multiprocess `documents` 60, `frames` 45 (was 40), `frame-paths` 43, `processes` 57 (was 53), each against an 80-second fixture deadline. Direct runs of `processes` took 62.7 seconds of wall time with the first build and 57.8 with the final binary (59 at the previous checkpoint), and of `frames` 50.7 and 45.5 (39.7 before). The runner took 1:52 and 10:32 of wall time.
+All 12 runner tests passed.
 
 The [nested frame evidence](../experiments/phase3/document-nested-frame-javascript-url-evidence-2026-12-03.json) records this checkpoint, from `31d5f9c`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
 It adds two shared cases in `frames` and four process cases in `processes` for a top-level `javascript:` URL result with a frame of its own, and records two controls. See [JavaScript URL result with a frame of its own](#javascript-url-result-with-a-frame-of-its-own). The runner expects 17 cases in `frames` (was 15), 77 in `processes` (was 73), 102 in single-process mode (was 100), and 179 in multiprocess mode (was 173).
