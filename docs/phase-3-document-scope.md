@@ -192,6 +192,42 @@ It fails at lifecycle revocation with `Expected eight terminal callbacks`.
 Both existing Servo controls still pass with those files.
 These fixtures do not cover panics in other delegate methods, panic hooks, or panic-payload destructors.
 
+## Shutdown integration review
+
+**Host shutdown order**
+
+1. Close host admission. Reject queued replies at the host allocation check.
+2. Keep an independent engine handle. While that handle and the event loop are live, call explicit shutdown.
+3. Drive the embedder event loop until shutdown completes.
+   If you catch a delegate or terminal callback unwind from explicit shutdown, continue to drive the event loop. [Callback unwind audit](#callback-unwind-audit) [Shutdown fixture](../experiments/e4-dom-channel/src/document_scope.rs#L13069)
+4. After shutdown completes, release the remaining host handles.
+
+On revocation in either delegate notification, revoke local tickets and handles before fallible work.
+For `notify_document_scope_released`, use the state stored by the delegate because the notification supplies no view handle.
+If the host has yet to receive an activation, still revoke the view state during release.
+Make repeated revocation harmless.
+
+**Ownership and reentry.** Servo owns the pending callbacks. A strong capture can keep Servo alive directly or through a `WebView`.
+The cycle can prevent the engine destructor from starting. The fixture breaks the cycle for a view that only its pending callbacks own.
+During final release, a callback can submit evaluation to a surviving view. [Final handle release and shutdown](#final-handle-release-and-shutdown) [Cleanup evidence](../experiments/phase3/document-cleanup-evidence-2026-11-23.json)
+
+Explicit shutdown closes engine admission and sends `Exit`. It removes pending callbacks, which closes their permits.
+It then notifies every retained view with `Active(None)` before it delivers `StaleDocument` to the removed callbacks.
+During shutdown, reentrant and later evaluation calls receive `StaleDocument` synchronously, with no evaluator borrow or evaluation ID.
+Repeated shutdown requests have no effect. The engine ignores queued lifecycle events after shutdown starts. [Engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch)
+
+**Panic policy.** The prototype catches each unwind so that it can attempt every revocation notification and terminal callback.
+If a delegate panics, the prototype resumes the first delegate panic after delivery. If only callbacks panic, it resumes the first callback panic.
+The order among views or among terminal callbacks is unspecified. The prototype discards the other panic payloads.
+During an existing host unwind, the prototype preserves the outer panic after terminal delivery.
+A normal result callback propagates its panic directly after the engine removes it from the pending table. [Callback unwind audit](#callback-unwind-audit) [Delegate unwind audit](#delegate-unwind-audit)
+
+**Open decisions and evidence.** The product needs a shutdown owner, a registry that revokes host scope, and a boundary for handling host panics.
+Upstream review must settle the public shutdown API and whether to adopt the prototype's propagation, precedence, and suppression rules.
+The fixtures use string panic payloads and delegates that revoke scope before they panic. A panic before local revocation can leave host scope live.
+Direct `Servo` captures and explicit shutdown during an existing unwind lack dedicated cases.
+Aborts, panics in hooks or payload destructors, and panics in other delegate methods remain outside the evidence. [Callback evidence](../experiments/phase3/document-callback-evidence-2026-11-24.json) [Delegate evidence](../experiments/phase3/document-delegate-evidence-2026-11-24.json)
+
 ## Queued execution cancellation
 
 The experimental `evaluate_cancellable_javascript_in_document` method returns a pending evaluation id.

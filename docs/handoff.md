@@ -788,7 +788,8 @@ Then continue with the items below.
    - In Servo 0.7.0 an open while the network parser waits aborts the parser. The aborted document reports `LoadComplete` before the reset activates.
      The aborted-parser flag then makes the following `document.write()` and a later `document.open()` return early.
      Owner decision (2026-11-30): accept these observed values as the baseline. The aborted document's `LoadComplete` is advisory. The product must not treat it as evidence that the new scope is ready.
-   - Review the explicit shutdown contract, callback ownership cycles, and delegate and callback panic policy before product integration.
+   - The [shutdown integration review](phase-3-document-scope.md#shutdown-integration-review) records host shutdown order, callback ownership, and panic precedence.
+     Product integration still needs a shutdown owner and a boundary for handling host panics. Upstream review still needs to settle the public shutdown API and panic policy.
    - Review the proposed history reactivation policy before product integration.
    - The current host counter still needs a production registry and handle revocation.
    - Protocol-source binding, redirect/rewrite, and evaluator authority mechanisms also remain open.
