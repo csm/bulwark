@@ -2492,6 +2492,52 @@ The fixture does not check content-process exit after backend loss. The runner s
 The source review also found that the constellation ignores panic reports without an event-loop identity.
 Such a report causes no revocation. Failures of threads without that identity remain untested.
 
+## Cancellation and engine loss integration review
+
+**Queued cancellation.** A view can cancel only its own pending evaluation.
+The engine removes the callback and closes the permit before it calls the callback synchronously with `Cancelled`.
+The script thread requires an open permit before it runs JavaScript.
+Cancellation returns false for an unknown, revoked, or foreign evaluation ID, or after the callback runs.
+The host must mark the ticket as cancelled before it calls the engine, because the callback can submit more work.
+The host must also reject a reply that the callback already placed in a host queue. [Queued execution cancellation](#queued-execution-cancellation)
+
+**Active interruption.** After the permit check, closure requests an asynchronous interrupt of that evaluation during execution or result serialization.
+Effects that already occurred remain.
+Page timers and promise jobs can still run.
+Explicit cancellation preserves the active document and other evaluations.
+If lifecycle revocation closes the permit, the host callback receives `StaleDocument`.
+The local fixtures cover explicit cancellation in both process modes. [Active JavaScript interruption](#active-javascript-interruption) [Interruption of host-bound work](#interruption-of-host-bound-work)
+
+**Host scope.** The host must bind each ticket to the view, document identity, and activation generation at admission.
+Before it allocates a node or subscription, the host must check that the ticket is live and that the reply matches the current scope.
+The host must revoke old tickets and handles in the lifecycle delegate before it does fallible work.
+Every path that delivers a retained reply needs the same allocation check. [Lifecycle and host delivery](#lifecycle-and-host-delivery) [Native result and lifetime semantics](phase-3-contracts.md#result-and-lifetime-semantics)
+
+**Content-process lifeline.** If a pipeline still belongs to a browsing context or a pending change, unexpected lifeline closure triggers recovery outside shutdown.
+Ordinary close and shutdown can complete teardown without crash recovery.
+For each view that loses its top-level scope, the host receives `Active(None)` before pending callbacks for that view receive `StaleDocument`.
+One child can affect several views.
+The host must preserve scope for independent views and for any view that receives only a contained frame notice.
+Local multiprocess fixtures cover exit and forced termination at a barrier, plus one ordered close before termination. [Content-process failure audit](#content-process-failure-audit) [Shared-process audit](#shared-process-audit) [Frame failure containment](#frame-failure-containment)
+
+**Constellation loss.** The host must drive the embedder event loop even without new requests, because loss detection runs during that drain.
+The engine drains queued constellation messages before it handles loss.
+A failed send can also signal loss.
+A request can remain pending between loss and detection.
+At detection, the engine closes evaluation admission and removes all pending callbacks, which closes their permits.
+It sends `Active(None)` to every retained view before any of those callbacks receive `StaleDocument`.
+
+The engine then finishes shutdown locally.
+After detection, new evaluation fails synchronously with `StaleDocument`.
+Separate engine cases in both modes observed one `LostConnectionWithBackend` report after a constellation unwind, with no further host sends during cleanup. [Backend loss audit](#backend-loss-audit) [Backend loss evidence](../experiments/phase3/document-backend-evidence-2026-11-24.json)
+
+**Open work.** The host still needs live request tickets, registry revocation, and a policy for recovery after engine loss.
+Upstream review must settle permit allocation and watcher startup failures, plus loss reporting during reentrant event-loop drains and callback or delegate panics.
+The patch completes shutdown before it propagates a panic during revocation, which can bypass the loss report. [Engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch) [S1 integration contract](phase-3-mechanisms.md#s1-engine-document-identity-and-scoped-evaluation)
+
+The backend fixture polls the event loop and leaves idle wakeup and the failed-send signal without direct evidence.
+Lifecycle revocation of a running evaluation, termination during execution or IPC writes, other teardown orders, and backend child cleanup also lack fixtures. [Fixture](../experiments/e4-dom-channel/src/document_scope.rs) [Polling loop](../experiments/e4-dom-channel/src/main.rs) [Remaining requirements](#remaining-requirements)
+
 ## Regression scope
 
 Ordinary fixture resources use interception.

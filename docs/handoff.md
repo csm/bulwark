@@ -777,7 +777,9 @@ Then continue with the items below.
    - Extend teardown-race evidence beyond the single ordered close-then-terminate case.
    - Forced termination during JavaScript execution and IPC writes also remains untested.
    - A hung constellation, a process abort, and panics without an event-loop identity also remain untested.
-   - Review the queued cancellation, interruption, process-lifeline, and backend loss contracts before integration.
+   - The [cancellation and engine loss integration review](phase-3-document-scope.md#cancellation-and-engine-loss-integration-review) records the host obligations and the limits of the fixture evidence.
+     Upstream review still needs to settle permit and watcher failures, plus loss reporting during panics or reentrant event-loop drains.
+     Product integration still needs request tickets, registry revocation, and a recovery policy after engine loss.
    - Owner decision (2026-11-30): interruption revokes host-bound work tied to the interrupted evaluation, its host callbacks and evaluation replies. Page-owned timers and promise jobs may still run. Two shared cases check this now, and the patch needed no change. A page timer's attempt to call a host callback of the evaluation has no fixture, because no page API reaches one. Interruption by lifecycle revocation of a running evaluation has none either. Only `interruption-spares-sibling-evaluations` has a control.
    - The cross-origin history, `srcdoc` replacement, parser-time open, and parser-active open cases passed natively in both modes. Each has a negative control.
      The `srcdoc` control adds only a repeated activation snapshot, so no control shows a change of the parent's scope.
