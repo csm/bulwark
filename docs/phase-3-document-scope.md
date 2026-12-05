@@ -2245,6 +2245,45 @@ A copy of the fixture in the control's preparation runs this case first and alon
 Back and forward to a cross-site entry use the same reactivation path as the same-site case. This audit found no engine change that only this case detects, short of a contrived edit.
 Its forward traversal, cross-site event loops, and origin checks have no separate control. See the [case controls evidence](../experiments/phase3/document-case-controls-evidence-2026-11-29.json).
 
+### History reactivation integration review
+
+**Retained and rebuilt documents.** If Back or Forward changes the top-level document, the proposed S1 policy gives the destination a fresh scope.
+A retained document keeps its pipeline and page state.
+The script thread assigns a fresh incarnation before it resumes the document.
+If eviction closed the pipeline, traversal builds a new document with a new pipeline and incarnation.
+In the eviction fixture, Back to the live second entry keeps its marker.
+A second Back rebuilds the evicted first entry without its marker. [Evicted entry](#embedder-load-and-evicted-entry)
+
+The same-site and cross-origin fixtures show that the engine rejects obsolete scopes and the host rejects retained replies. [Lifecycle evidence](../experiments/phase3/document-lifecycle-evidence-2026-11-23.json) [Cross-origin history](#cross-origin-history-reactivation)
+
+**Same-document history.** Fragment changes and `pushState` keep the active identity and host generation in the fixture.
+The Servo source also updates the URL or history state on the current pipeline for `replaceState` and for traversal within the active document.
+The proposed policy keeps scope and handles for those updates, subject to ordinary node lifetime rules.
+The fixtures lack direct evidence for Back and Forward across fragment and state entries, and for `replaceState`. [Lifecycle evidence](../experiments/phase3/document-lifecycle-evidence-2026-11-23.json) [Result and lifetime semantics](phase-3-contracts.md#result-and-lifetime-semantics)
+
+**Activation ordering.** Source inspection shows that traversal completion for a live pipeline can precede the activity change on the script thread.
+The constellation can also send the destination's cached `Active` snapshot before it forwards a fresh `Active` from the script thread.
+The history fixtures check the final scope and leave that intermediate ordering untested.
+The host drains queued notifications and must rely on engine identity checks at execution.
+The public API needs to define which activation allows admission. [Engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch) [Cross-origin history](#cross-origin-history-reactivation)
+
+**Readiness.** `DomReady` and `LoadComplete` describe milestones for their tagged identity.
+The retained-page fixture observes no replay of either event.
+The eviction fixture observes `LoadComplete` for the rebuilt identity.
+The public API needs to define how the host learns the readiness of a restored document. [Retained-page observation](#frame-in-a-future-entry-parent) [Eviction evidence](../experiments/phase3/document-inherited-embedder-load-evidence-2026-11-30.json)
+
+**Host lifetime.** On an observed scope change, the host must advance the generation for that view and revoke its old tickets, handles, and subscriptions.
+A snapshot that repeats the current identity preserves the generation.
+Before allocation, the host must match a live ticket to the current scope and generation.
+The reply must carry the identity in that ticket.
+Handle operations require another scope check at execution.
+A return to a retained document keeps all earlier handles and tickets revoked. [Lifecycle and host delivery](#lifecycle-and-host-delivery) [Result and lifetime semantics](phase-3-contracts.md#result-and-lifetime-semantics)
+
+**Open work.** Upstream review must settle the incarnation policy and lifecycle ordering before S1 can close.
+A fixture still needs to exercise request admission between the cached snapshot and the fresh activation.
+The allocation probe supplies evidence for reply rejection.
+Product integration still needs registry tests for existing handles and delayed replies during a rapid Back and Forward sequence. [S1 integration contract](phase-3-mechanisms.md#s1-engine-document-identity-and-scoped-evaluation)
+
 ## JavaScript URL history entry
 
 The owner decided that crash recovery must drop an inactive `javascript:` URL history entry, per the [recorded decisions](phase-3-plan.md#recorded-decisions-2026-11-27).

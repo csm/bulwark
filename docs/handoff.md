@@ -790,7 +790,8 @@ Then continue with the items below.
      Owner decision (2026-11-30): accept these observed values as the baseline. The aborted document's `LoadComplete` is advisory. The product must not treat it as evidence that the new scope is ready.
    - The [shutdown integration review](phase-3-document-scope.md#shutdown-integration-review) records host shutdown order, callback ownership, and panic precedence.
      Product integration still needs a shutdown owner and a boundary for handling host panics. Upstream review still needs to settle the public shutdown API and panic policy.
-   - Review the proposed history reactivation policy before product integration.
+   - The [history reactivation integration review](phase-3-document-scope.md#history-reactivation-integration-review) records the proposed scope and host lifetime rules.
+     Upstream review still needs to settle the incarnation policy and lifecycle ordering. Same-document traversal and product registry behavior need direct evidence.
    - The current host counter still needs a production registry and handle revocation.
    - Protocol-source binding, redirect/rewrite, and evaluator authority mechanisms also remain open.
 2. Review the remaining Phase 3 scope decisions and acceptance criteria with the owner before dependent implementation.
