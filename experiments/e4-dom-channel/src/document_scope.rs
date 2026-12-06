@@ -343,6 +343,9 @@ impl WebViewDelegate for Delegate {
                 JS_ENTRY_SECOND => format!(
                     "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_FRAME_URL:?}; if (event.data === 'navigate-nested') location.href = {JS_NESTED_URL:?}; if (event.data === 'navigate-cross') location.href = {JS_CROSS_URL:?} }})</script>"
                 ),
+                // A sandboxed frame's pages also report their origin and the number of pings that
+                // they answered, in a second message, and again for each `ping` of the parent.
+                SANDBOX_FIRST | SANDBOX_SECOND => "<script>window.pings = 0; const report = () => parent.postMessage('origin:' + location.pathname + '|' + window.origin + '|' + window.pings, '*'); report(); addEventListener('message', event => { if (event.data === 'ping') { window.pings += 1; report() } })</script>".to_owned(),
                 _ => String::new(),
             };
             intercepted.send_body_data(
@@ -5885,6 +5888,20 @@ const FRAME_ACTIVE_CHILD: &str = "/frame-active-child";
 const FRAME_HISTORY_FIRST: &str = "/frame-history-first";
 const FRAME_HISTORY_SECOND: &str = "/frame-history-second";
 const FRAME_SEND_CHILD: &str = "/frame-send-child";
+// The sandboxed history layout: the parent's iframe has `sandbox='allow-scripts'`, so its pages
+// run scripts with an opaque origin. Each page reports its path, then its path, `window.origin`,
+// and the number of pings that it answered, in a second message. A `ping` from the parent makes
+// the page report again. The parent keeps the last of each, because the host cannot evaluate in
+// the frame. A sandboxed document never joins another document's event loop (the constellation
+// refuses to reuse one for a load with the sandboxed origin flag), so the first and second pages
+// run in event loops of their own, and a failure of the second page's loop leaves the first page
+// alive in history.
+const SANDBOX_FIRST: &str = "/frame-sandbox-first";
+const SANDBOX_SECOND: &str = "/frame-sandbox-second";
+const SANDBOX_LISTENER: &str = "<script>addEventListener('message', event => { const data = String(event.data); if (data.startsWith('origin:')) window.frameOrigin = data.slice(7); else window.frameState = data })</script>";
+// The parent's view of the frame as `FRAME_VIEW` reads it, then the last reported path, origin,
+// and ping count.
+const SANDBOX_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.frameOrigin)";
 // Cross-site children that start their own navigation when their parent posts `navigate`.
 // The target of the first is a third site, and the target of the second is the child's site.
 const CHILD_NAV_CROSS: &str = "/frame-child-nav-cross";
@@ -5985,9 +6002,30 @@ enum FramePath {
     // is cross-site from the child. Its current pipeline then runs in another event loop than the
     // failed one, while its first page and the result's pipelines run in the failed one.
     JavaScriptUrlNestedCross,
+    // The `History` layout, but the parent's iframe has `sandbox='allow-scripts'`, and the
+    // frame's pages report their origin besides their path.
+    SandboxedHistory,
 }
 
 impl FramePath {
+    // The paths of the frame's first and second documents in the history layouts.
+    fn history_pages(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SandboxedHistory => (SANDBOX_FIRST, SANDBOX_SECOND),
+            _ => (FRAME_HISTORY_FIRST, FRAME_HISTORY_SECOND),
+        }
+    }
+
+    // The parent's view of the frame's last report: nothing for the unsandboxed layouts. The
+    // report is the page, its origin, and the number of pings that it answered.
+    fn report_suffix(self, page: &str, report: &str) -> String {
+        if self == Self::SandboxedHistory {
+            format!("|{page}|{report}")
+        } else {
+            String::new()
+        }
+    }
+
     // The layouts that have a `javascript:` URL result.
     fn javascript_url(self) -> bool {
         matches!(
@@ -6077,6 +6115,7 @@ impl FramePath {
             Self::Initial => "/frame-initial-parent",
             Self::HealthyPending => "/frame-healthy-pending-parent",
             Self::History => "/frame-history-parent",
+            Self::SandboxedHistory => "/frame-sandboxed-history-parent",
             Self::Loaded => "/frame-send-parent",
             Self::ChildNavigation => "/frame-child-navigation-parent",
             Self::ChildSameSite => "/frame-child-same-site-parent",
@@ -6112,6 +6151,7 @@ impl FramePath {
                 format!("{FRAME_ORIGIN}{FRAME_ACTIVE_CHILD}")
             }
             Self::History => format!("{FRAME_ORIGIN}{FRAME_HISTORY_FIRST}"),
+            Self::SandboxedHistory => format!("{FRAME_ORIGIN}{SANDBOX_FIRST}"),
             Self::Loaded => format!("{FRAME_ORIGIN}{FRAME_SEND_CHILD}"),
             Self::ChildNavigation => format!("{FRAME_ORIGIN}{CHILD_NAV_CROSS}"),
             Self::ChildSameSite => format!("{FRAME_ORIGIN}{CHILD_NAV_SAME}"),
@@ -6136,6 +6176,10 @@ impl FramePath {
                 "{FRAME_LISTENER}<iframe src='{ORIGIN}{SIBLING_INITIAL}'></iframe><iframe {FRAME_LOADS} src='{}'></iframe>",
                 self.frame_src()
             ),
+            Self::SandboxedHistory => format!(
+                "{SANDBOX_LISTENER}<iframe sandbox='allow-scripts' {FRAME_LOADS} src='{}'></iframe>",
+                self.frame_src()
+            ),
             // The parent also counts the messages of the `javascript:` URL result.
             Self::JavaScriptUrl
             | Self::JavaScriptUrlEntry
@@ -6156,6 +6200,7 @@ impl FramePath {
     fn view(self) -> &'static str {
         match self {
             Self::SiblingPending | Self::SiblingThirdLoop => SIBLING_VIEW,
+            Self::SandboxedHistory => SANDBOX_VIEW,
             Self::JavaScriptUrl
             | Self::JavaScriptUrlEntry
             | Self::JavaScriptUrlFirst
@@ -6173,6 +6218,10 @@ impl FramePath {
                 format!("{FRAME_ACTIVE_CHILD}|1|1|SecurityError")
             }
             Self::History => format!("{FRAME_HISTORY_SECOND}|2|2|SecurityError"),
+            // The second page reported the origin `null` and ran its script.
+            Self::SandboxedHistory => {
+                format!("{SANDBOX_SECOND}|2|2|SecurityError|{SANDBOX_SECOND}|null|0")
+            }
             Self::Loaded => format!("{FRAME_SEND_CHILD}|1|1|SecurityError"),
             Self::ChildNavigation => format!("{CHILD_NAV_CROSS}|1|1|SecurityError"),
             Self::ChildSameSite => format!("{CHILD_NAV_SAME}|1|1|SecurityError"),
@@ -6200,6 +6249,10 @@ impl FramePath {
                 format!("{FRAME_ACTIVE_CHILD}|2|1|SecurityError")
             }
             Self::History => format!("{FRAME_HISTORY_SECOND}|3|2|SecurityError"),
+            // The error page runs no script, so the last reported values stay.
+            Self::SandboxedHistory => {
+                format!("{SANDBOX_SECOND}|3|2|SecurityError|{SANDBOX_SECOND}|null|0")
+            }
             Self::Loaded => format!("{FRAME_SEND_CHILD}|2|1|SecurityError"),
             Self::ChildNavigation => format!("{CHILD_NAV_CROSS}|2|1|SecurityError"),
             Self::ChildSameSite => format!("{CHILD_NAV_SAME}|2|1|SecurityError"),
@@ -6264,6 +6317,8 @@ fn frame_path_failure(
     let mut javascript_process = None;
     // The browsing context of the nested result's own frame.
     let mut result_frame = None;
+    // The event loop of the sandboxed history layout's first page.
+    let mut first_loop = None;
     match path {
         FramePath::Initial => {
             // The parent's load event waits for the frame's first navigation.
@@ -6647,19 +6702,26 @@ fn frame_path_failure(
                 delegate.frame_requests.borrow()
             );
         }
-        FramePath::History => {
+        FramePath::History | FramePath::SandboxedHistory => {
+            let (first_page, second_page) = path.history_pages();
             wait_text(
                 servo,
                 &view,
                 deadline,
                 parent,
                 view_script,
-                &format!("{FRAME_HISTORY_FIRST}|1|1|SecurityError"),
+                &format!(
+                    "{first_page}|1|1|SecurityError{}",
+                    path.report_suffix(first_page, "null|0")
+                ),
             )?;
             drive_until(servo, deadline, || {
                 readiness(&delegate, parent).contains(&"load-complete")
             })?;
             first = Some(frame_state(&view)?.0);
+            first_loop = child_frames(&view)
+                .first()
+                .and_then(|frame| frame.event_loop.clone());
             text(
                 scoped(
                     servo,
@@ -6667,7 +6729,7 @@ fn frame_path_failure(
                     deadline,
                     parent,
                     &format!(
-                        "document.querySelector('iframe').src = '{FRAME_ORIGIN}{FRAME_HISTORY_SECOND}'; 'navigating'"
+                        "document.querySelector('iframe').src = '{FRAME_ORIGIN}{second_page}'; 'navigating'"
                     ),
                 )?,
                 parent,
@@ -6784,6 +6846,18 @@ fn frame_path_failure(
                 ),
         "Unexpected child frame state before the failure: {before:?}"
     );
+    // A sandboxed frame's second page runs in an event loop of its own, apart from the first
+    // page's, although both pages are of the same site.
+    if path == FramePath::SandboxedHistory {
+        let frames = child_frames(&view);
+        ensure!(
+            frames.len() == 1
+                && first_loop.is_some()
+                && frames[0].event_loop.is_some()
+                && frames[0].event_loop != first_loop,
+            "The sandboxed frame's pages did not run in separate event loops: first={first_loop:?}, frames={frames:?}"
+        );
+    }
     // In the initial path the failed pipeline is pending. Otherwise it is the current child.
     // In the child's same-site path, the current and the pending pipeline fail together. The
     // notice names the current pipeline in the path and `pipeline_id`, and the pending pipeline
@@ -7111,6 +7185,7 @@ fn frame_path_failure(
             release_held_document(&delegate, path.child_navigation().unwrap().1)?
         }
         FramePath::History
+        | FramePath::SandboxedHistory
         | FramePath::Loaded
         | FramePath::JavaScriptUrl
         | FramePath::JavaScriptUrlEntry
@@ -7580,24 +7655,77 @@ fn frame_path_failure(
                 }
             }
         }
-        FramePath::History => {
+        FramePath::History | FramePath::SandboxedHistory => {
+            let (first_page, second_page) = path.history_pages();
+            let sandboxed = path == FramePath::SandboxedHistory;
             let crash = crashed_frame.0;
-            // Back within the frame rebuilds the first child in a new pipeline.
+            // Back within the frame rebuilds the first child in a new pipeline. A sandboxed
+            // frame's first page is not in the failed event loop, so back reactivates the page
+            // that is still alive, and it answers a ping with the origin `null`.
             let traversal = view.go_back(1);
             drive_until(servo, deadline, || {
                 delegate.traversals.borrow().contains(&traversal)
             })?;
-            let back_view = format!("{FRAME_HISTORY_FIRST}|3|2|SecurityError");
+            if sandboxed {
+                drive_until(servo, deadline, || {
+                    frame_state(&view).is_ok_and(|state| state.0 != crash)
+                })?;
+                text(
+                    scoped(
+                        servo,
+                        &view,
+                        deadline,
+                        parent,
+                        "frames[0].postMessage('ping', '*'); 'posted'",
+                    )?,
+                    parent,
+                    "posted",
+                )?;
+            }
+            // The reactivated page reports only the answer to the ping, not its path again, so the
+            // parent's last reported path stays the second page's in the sandboxed layout.
+            let reported_path = if sandboxed { second_page } else { first_page };
+            let back_view = format!(
+                "{reported_path}|3|2|SecurityError{}",
+                path.report_suffix(first_page, "null|1")
+            );
             wait_text(servo, &view, deadline, parent, view_script, &back_view)?;
             let back = frame_state(&view)?;
             ensure!(
-                back.0 != crash && Some(back.0) != first && back.1 && back.2.is_none() && !back.3,
-                "Back did not rebuild the first child: {back:?}"
+                back.0 != crash && back.1 && back.2.is_none() && !back.3,
+                "Back did not leave the crash page: {back:?}"
             );
+            if sandboxed {
+                // The first page's own pipeline is current again, in its own event loop, and
+                // no request followed. The rebuild path was not taken.
+                ensure!(
+                    Some(back.0) == first,
+                    "Back did not reactivate the sandboxed frame's first page: back={back:?}, first={first:?}"
+                );
+                ensure!(
+                    child_frames(&view).first().map(|frame| &frame.event_loop) == Some(&first_loop),
+                    "The sandboxed frame's first page left its event loop: {:?}",
+                    child_frames(&view)
+                );
+                ensure!(
+                    *delegate.frame_requests.borrow()
+                        == [
+                            (first_page.to_owned(), false),
+                            (second_page.to_owned(), false)
+                        ],
+                    "Back requested a sandboxed frame page again: {:?}",
+                    delegate.frame_requests.borrow()
+                );
+            } else {
+                ensure!(
+                    Some(back.0) != first,
+                    "Back did not rebuild the first child: {back:?}"
+                );
+            }
             if let Some((_, failed_process)) = processes {
                 ensure!(
                     view.frame_content_process_id_for_document_scope_probe() != failed_process,
-                    "The rebuilt child ran in the failed process"
+                    "The first child ran in the failed process"
                 );
             }
             // Forward within the frame restores the same error page.
@@ -7647,9 +7775,44 @@ fn frame_path_failure(
             text(
                 scoped(servo, &view, deadline, restored, view_script)?,
                 restored,
-                &format!("{FRAME_HISTORY_FIRST}|3|3|SecurityError"),
+                &format!(
+                    "{reported_path}|3|3|SecurityError{}",
+                    path.report_suffix(first_page, "null|1")
+                ),
             )?;
-            "crash page replaced the failed child's history entry, back rebuilt the first child in a new pipeline, forward restored the same crash page, top-level back restored the parent with the crash page"
+            if sandboxed {
+                // Reload of the view rebuilds the frame from the parent's markup, so the iframe's
+                // sandbox attribute applies again: the first page reports the origin `null`.
+                view.reload();
+                drive_until(servo, deadline, || {
+                    delegate.active.get().is_some_and(|id| id != restored)
+                })?;
+                wait_marker(servo, &view, deadline, parent_path)?;
+                let reloaded = identity(servo, &view, deadline)?;
+                ensure!(
+                    reloaded != restored && reloaded != parent,
+                    "Reload kept an old parent scope"
+                );
+                stale(scoped(servo, &view, deadline, restored, "'obsolete'")?)?;
+                wait_text(
+                    servo,
+                    &view,
+                    deadline,
+                    reloaded,
+                    view_script,
+                    &format!(
+                        "{first_page}|1|2|SecurityError{}",
+                        path.report_suffix(first_page, "null|0")
+                    ),
+                )?;
+                ensure!(
+                    frame_state(&view)?.2.is_none(),
+                    "Reload kept the frame's crash page"
+                );
+                "the sandboxed frame's second page reported the origin null and ran its script in an event loop apart from the first page's, the second page's event loop failed, one notice, crash page replaced the second history entry, back reactivated the first page that was still alive in its own event loop (the rebuild path was not taken) with no new request and an answered ping that reported the origin null, forward restored the same crash page, top-level back restored the parent with the crash page, reload of the view rebuilt the frame from the parent's markup with the origin null and a running script"
+            } else {
+                "crash page replaced the failed child's history entry, back rebuilt the first child in a new pipeline, forward restored the same crash page, top-level back restored the parent with the crash page"
+            }
         }
     };
     text(
@@ -15052,6 +15215,19 @@ fn frame_path_cases(
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-javascript-url-nested-cross-failure: PASS ({detail})");
+    // A frame with a sandbox attribute fails with an earlier document in history. The earlier
+    // document runs in an event loop of its own, so back reactivates it with no rebuild.
+    let detail = frame_path_failure(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+        FramePath::SandboxedHistory,
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 frame-sandboxed-history-failure: PASS ({detail})");
     Ok(())
 }
 
@@ -15832,7 +16008,7 @@ fn process_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 70;
 const FRAME_CASES: usize = 22;
-const FRAME_PATH_CASES: usize = 17;
+const FRAME_PATH_CASES: usize = 18;
 const PROCESS_CASES: usize = 81;
 
 enum ScopePart {

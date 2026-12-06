@@ -1,0 +1,207 @@
+{
+  "recorded_utc": "2026-12-06",
+  "scope": "Next step 15 of the handoff: a shared frame-paths case for a cross-site frame with a sandbox attribute after crash recovery, observation first. The prediction (back rebuilds the frame's first document and drops the iframe's sandbox) did not hold, because the rebuild path is not reached: every document of a sandboxed frame runs in an event loop of its own, so the failure leaves the first page alive. The case is checked in as an observation of what does happen. A scratch trial with the event-loop rule disabled shows the sandbox drop that the prediction expected, and it is raised as a security-relevant owner decision.",
+  "baseline": {
+    "head": "2d04c3f"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "source_reading": "Read before the first run. ParserContext::process_response (servo-script/dom/servoparser/mod.rs, around lines 1402 to 1414) computes the final sandboxing flags as the CSP-derived flags united with target_snapshot_params.sandboxing_flags, and determine_the_origin (servo-script/navigation.rs, line 278) returns an opaque origin only when those flags have the sandboxed origin flag. activate_history_entry_in_browsing_context (servo-constellation/constellation.rs, the NeedsToReload::Yes arm, patch hunk around line 5684) rebuilds a closed entry with TargetSnapshotParams whose sandboxing flags come from load_data.target_snapshot_sandboxing_flag_set only when parent_pipeline_id.is_none(), and are empty for a frame. The stored creation_sandboxing_flag_set stays in the rebuilt load data but does not decide the origin. contained_failed_frames (an early hunk of the patch, near its line 1740) files an inactive frame pipeline in the failed loop as a history entry through refresh_load_data, so its load data (with the iframe's creation flags) is kept. A later back to that entry then rebuilds it through the NeedsToReload::Yes arm. A view reload rebuilds the frame from the parent's markup, so the iframe's sandbox attribute applies to a new navigation.",
+    "prediction": "Written before the first run: the frame's second page reports the origin null and its script runs. One frame notice names the child, and the error page replaces the second entry. Back rebuilds the first document through the NeedsToReload::Yes arm with an empty target snapshot, so the rebuilt document reports the origin https://frame-site.invalid (a dropped sandbox, security-relevant) and its script runs. Forward restores the error page. Reload of the view rebuilds the frame from the parent's markup and reports null again. The case would then need a named baseline constant, a proposed patch change that is not checked in, and a separate security-relevant owner decision.",
+    "prediction_held": false,
+    "prediction_miss": "The prediction missed that the constellation never reuses an event loop for a load whose creation flags have the sandboxed origin flag (get_event_loop_for_new_pipeline, constellation.rs line 944, and get_or_create_event_loop_for_new_pipeline, line 990, in the prepared sources). I read both and applied the rule only to the crash path. Each document of a sandboxed frame therefore runs in an event loop of its own, the second page's failure leaves the first page's pipeline alive, and back reactivates it (NeedsToReload::No). The rebuild arm that the prediction relied on is not reached."
+  },
+  "new_cases": {
+    "frame-paths": [
+      "frame-sandboxed-history-failure"
+    ],
+    "frames": [],
+    "processes": [],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 22,
+        "frame-paths": 18,
+        "total": 110,
+        "was": 109
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 22,
+        "frame-paths": 18,
+        "processes": 81,
+        "total": 191,
+        "was": 190
+      }
+    }
+  },
+  "layout": "FramePath::SandboxedHistory, the History layout (two pages of the same cross-site site, https://frame-site.invalid, /frame-sandbox-first then /frame-sandbox-second) with <iframe sandbox='allow-scripts'> in the parent's markup. Each page posts its path as before, then a second message 'origin:' + path + '|' + window.origin + '|' + pings, and answers a 'ping' message of its parent with a new report (pings + 1). The parent's own listener (SANDBOX_LISTENER) keeps the last path in frameState and the last report in frameOrigin, because the host cannot evaluate in the frame. The parent's view (SANDBOX_VIEW) is the FRAME_VIEW text plus frameOrigin.",
+  "observation": {
+    "wait_values_observed": "Read through a temporary wait_text trace in a scratch copy of the fixture (OBS-TEMP, not checked in; the checked-in fixture has no debug print). The parent's view text by step, identical in both modes: first page loaded: '/frame-sandbox-first|1|1|SecurityError|/frame-sandbox-first|null|0'. Second page loaded: '/frame-sandbox-second|2|2|SecurityError|/frame-sandbox-second|null|0' (origin null, script ran). After the failure: '/frame-sandbox-second|3|2|SecurityError|/frame-sandbox-second|null|0' (the error page posts nothing, so the last reports stay). After back and a ping: '/frame-sandbox-second|3|2|SecurityError|/frame-sandbox-first|null|1' (the first page answered, with the origin null and one ping; its path message does not repeat, so frameState stays the second page's). After the top-level navigation and back to the parent: '/frame-sandbox-second|3|3|SecurityError|/frame-sandbox-first|null|1' (the parent's history length 3, the same reports). After reload of the view: '/frame-sandbox-first|1|2|SecurityError|/frame-sandbox-first|null|0' (new first page, origin null, history length 2).",
+    "event_loops": "The first run of the case in multiprocess mode, before the assertion was added, showed frame_state after back as pipeline (3,4) and the recorded first pipeline as (3,4), with the child frames probe listing event loop ScriptEventLoopId(3), and the frame's requests list holding only the first and second page: the first page's original pipeline was current again and no request followed. The checked-in case asserts that the first and second pages run in different event loops before the failure, that back makes the first page's own pipeline current in its own event loop, and that the frame site's request list is exactly the first and second page.",
+    "before_failure": "Origin null and a running script (the page reported both). The child frames probe listed one frame, live, not pending, no crash. In multiprocess mode the frame ran outside the host and the parent's process.",
+    "failure": "One frame notice with the script-thread unwind reason, a one-step complete path naming the child. Eight parent callbacks released, retained reply delivered, parent-loop popup scope kept, no crash notification for the parent. The error page replaced the second entry, and the parent's history length stayed 2.",
+    "traversal": "Back reactivated the first page's original pipeline, in its own event loop, with no new request. A ping then made it report null and one ping. Forward restored the same error page. A top-level navigation and back restored the parent with the error page. A new URL recovered. Reload of the view rebuilt the frame from the parent's markup: origin null, ping count 0, history length 2.",
+    "origin_of_error_page": "Not read. No host evaluation reaches a frame, and the error page runs no script.",
+    "summary": "The checked-in unchanged engine never rebuilds a sandboxed frame's earlier entry in this layout, so it never drops the iframe's sandbox here. No baseline constant exists, because no observation differs from the requirement (origin null, scripts running). The first versions of the fixture waited for the rebuilt document's own report and ended at the fixture deadline. The wait showed that no report arrived, and a timed trace of frame_state, the child frames probe, and the request list showed the live original pipeline. That led to the event-loop rule and to the ping, which reads the origin of the reactivated page."
+  },
+  "scratch_trial": {
+    "note": "Scratch preparation target/scratch-ctl15 of the unchanged patch, direct runs of private binaries with the isolation hook OBS_ONLY (an environment variable in the scratch fixture copy that runs this case first and alone, not checked in). Nothing of it is checked in. The edits are to the prepared sources, not to the patch file or any product pin.",
+    "edit_event_loop_rule": {
+      "edit": "servo-constellation/constellation.rs, get_event_loop_for_new_pipeline and get_or_create_event_loop_for_new_pipeline: both conditions creation_sandboxing_flag_set.contains(SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG) became contains(SandboxingFlagSet::empty()) && false, so a sandboxed load may reuse an event loop of its site.",
+      "edited_file_sha256": "e62292dfa59d9bf8645622412ea491d8f81e62dc9402018c0cfd1a75a903da3a",
+      "control_binary_sha256": "18dccad5fe8afa421b9e6fc0f1345e2a4c408c073e5b960d6e69938106bcea2f",
+      "control_result": "DETECTED by a named assertion in all six runs (three single-process, three multiprocess): 'The sandboxed frame's pages did not run in separate event loops', with the first page's loop ScriptEventLoopId(3) and the frame's current page in the same loop (pipeline (3,6)). No clean-hook build of the final fixture with no engine edit was run.",
+      "trial_binary_sha256": "77e9f8a1370e4ac9550101ed0d7e4cf1baf2ae67af9cba531cdd92421d0b82e3",
+      "trial_note": "A relaxed copy of the fixture in the scratch preparation skipped the loop assertion and took the unsandboxed back path (no ping), and a trace printed the parent's view.",
+      "trial_result": "With the event-loop rule off, the sandboxed frame's two pages shared a loop, the failure closed both, and back rebuilt the first page. The rebuilt first page reported '/frame-sandbox-first|3|2|SecurityError|/frame-sandbox-first|https://frame-site.invalid|0': the origin is the frame site's, not null, and its script ran. This is a dropped sandbox, as the prediction expected. Same in both modes (one run each)."
+    },
+    "proposed_change": {
+      "change": "servo-constellation/constellation.rs, activate_history_entry_in_browsing_context, NeedsToReload::Yes arm: delete the line .filter(|_| parent_pipeline_id.is_none()) so that a frame's entry takes its stored target_snapshot_sandboxing_flag_set like a top-level entry. Not checked in.",
+      "edited_file_sha256_with_both_edits": "bbc921883a3b88d7146f198082a0d529dcf106f8fb31e5be44bab3f382e5f68c",
+      "trial_binary_sha256": "a20a584ade4dc3e75572313da625b63f1c1298209106a193216e02fcd4539ab4",
+      "trial_result": "With the event-loop edit still applied (so that the rebuild path is reached) and this change added, the rebuilt first page reported '/frame-sandbox-first|3|2|SecurityError|/frame-sandbox-first|null|0': the origin is null and its script ran. Same in both modes (one run each). The relaxed fixture's own expectation (a ping answer) was not met, so each run ended at the fixture deadline after printing the value. Only this case was run with the change. The full parts were not run, so side effects on other frame entries (for example those whose stored flags include CSP-derived flags) are not known."
+    },
+    "restore": "target/debug was restored from the saved copy of the final build (target/bulwark-experiment-e4-step15), and the hash was checked. The main preparation target/phase3-document-backend was not edited."
+  },
+  "owner_decision": {
+    "security_relevant": true,
+    "title": "A rebuilt frame history entry drops the iframe's sandboxing flags",
+    "status": "Open. Not reachable in the checked-in engine by crash recovery in this layout, because sandboxed loads never share an event loop. The decision is about the latent path.",
+    "source_path": "servo-constellation/constellation.rs, activate_history_entry_in_browsing_context, NeedsToReload::Yes arm, target_snapshot_params for the new pipeline (the patch hunk 'A frame's entry keeps the upstream default'). The origin comes from the target snapshot flags in ParserContext::process_response.",
+    "why_it_matters": "A closed history entry of a sandboxed frame that is rebuilt would get the frame site's origin and could run scripts with that origin. Today the event-loop rule keeps each sandboxed document in its own loop, so a crash never closes an earlier entry. Other routes to a closed frame entry exist: a discarded document (handle_discard_document sets NeedsToReload::Yes for any pipeline), and any later change that lets sandboxed loads share a loop. The 2026-11-30 decision accepted the wider top-level rebuild change and listed a discarded document and a rebuilt frame entry as having no fixture.",
+    "proposed_change_not_checked_in": "Delete .filter(|_| parent_pipeline_id.is_none()) in that arm. A yes means that a round applies it, runs every part (the change affects any rebuilt frame entry), and adds a fixture that reaches the path, which needs a way to close a sandboxed frame's earlier entry (a discard probe, or an isolated build with the event-loop rule off). A no keeps the current baseline and the latent drop.",
+    "constant": "No baseline constant. The checked-in case observes no drop, so it has nothing to assert through a named boolean."
+  },
+  "controls": {
+    "note": "One control, the event-loop rule edit above, detected by a named assertion. No control of the rebuild path is possible in the checked-in layout, because the case does not reach it."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "252979b8b5da72cc7ecaff11f408e657669f00cc033c09aa462d339a1cbbf5fe",
+    "runner_sha256": "cffc0c9c012e99cfe3452c576059ef08f6f882c86a2db010b28b706488c31c7e",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "5a157f0e82e007342a78b409a52cbec4cb7efffaf3162160775824ff0c5232d8",
+    "note": "One build and one set of files: the build, clippy, the direct run, the runner runs, and the unit tests all used these files. The temporary observation traces were in scratch copies of the fixture only.",
+    "committed_fixture_sha256": "73e7cfbc24fbbbbc71e76af4fb2018753f7f96959f83b7983343757516a8ccdb",
+    "committed_fixture_note": "After the runs, review corrected one comment at the frame_path_cases call site (back reactivates the sandboxed frame's first page, it does not rebuild it). The committed fixture differs from the run fixture (252979b8…) by that comment only. No code changed, and the runs were not repeated."
+  },
+  "native_runs": {
+    "binary_sha256": "5205fc9ce6fff70ebabc1872991737e563bcaa8801e3bdea8746d0c0d6d7783b",
+    "binary_note": "Copied to target/bulwark-experiment-e4-step15. Exit codes: prepare 0, build 0, clippy 0, rustfmt check 0, py_compile 0, direct multiprocess frame-paths 0 (57 s wall by the shell), runner single-process 0 (2:09, three repeats, 110 cases each), runner multiprocess 0 (11:43, three repeats, 191 cases each), unit tests 0 (12 tests OK, 113 s with -v), git diff --check 0.",
+    "preparation": "target/phase3-document-backend",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 110,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 110,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 110,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "2:09",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          9.2,
+          9.1,
+          9.2
+        ],
+        "frames": [
+          16.0,
+          16.1,
+          16.1
+        ],
+        "frame-paths": [
+          15.1,
+          15.1,
+          15.1
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 191,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 191,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 191,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "11:43",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          61.3,
+          61.7,
+          62.0
+        ],
+        "frames": [
+          56.7,
+          56.7,
+          56.9
+        ],
+        "frame-paths": [
+          54.2,
+          54.2,
+          54.2
+        ],
+        "processes": [
+          59.0,
+          58.8,
+          59.0
+        ]
+      }
+    },
+    "previous_part_seconds_runner_elapsed": {
+      "single_process_frame_paths": "14.5",
+      "multiprocess_frames": "57.0",
+      "multiprocess_documents": "61.8 to 62.1",
+      "multiprocess_frame_paths": "51.5",
+      "multiprocess_processes": "59.2 to 59.3"
+    },
+    "timing_note": "The case added about 2.7 seconds to multiprocess frame-paths and 0.6 to single-process frame-paths. frame-paths has about 25.8 seconds of headroom (multiprocess), frames about 23, processes about 21, documents about 18. Log spans were not computed."
+  },
+  "local_checks": {
+    "runner_tests": "12 tests passed (113 seconds, with -v, exit 0)",
+    "cargo_fmt_check": "passed (rustfmt --edition 2024 --check of document_scope.rs, exit 0)",
+    "python_syntax": "passed (py_compile of the runner and its tests, exit 0)",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate: exit 0; the servo crate printed its existing warning",
+    "git_diff_check": "passed (exit 0)"
+  }
+}
