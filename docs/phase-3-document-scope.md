@@ -2187,7 +2187,7 @@ Observed with the unchanged patch (hash `8e266d89…`): the case passed in both 
 
 Control, in a scratch preparation of the unchanged patch, as direct runs of private binaries with an isolation hook (not checked in) that runs the case first and alone: `close_browsing_context` no longer calls `remove_entries_for_browsing_context`.
 The case failed in all six runs (three in each mode) at the crash document's history length, 3 instead of 1, so the frame's entries survived. The detection is at the history length, not by rendering. A relaxed trial let the case go on, then went back twice and forward three times from the crash page. No traversal changed the document, none rendered the result, and none made a request. `frame-paths` detects the same edit earlier, at `frame-traversal-failure`, so the detection is not specific to this case. A preparation with no edit and the same hook passed all six runs.
-A result frame whose own navigation goes cross-site has no fixture. A frame that navigated to `about:blank` has one, in the next section.
+A result frame whose own navigation goes cross-site has a fixture in [its own section](#javascript-url-result-in-a-frame-whose-own-frame-navigates-cross-site). A frame that navigated to `about:blank` has one, in the next section.
 The [evidence](../experiments/phase3/document-frame-history-javascript-url-evidence-2026-12-05.json) has the hashes and the runs.
 
 ### JavaScript URL result at a same-site frame's navigated about:blank
@@ -2208,8 +2208,36 @@ Observed with the unchanged patch (hash `8e266d89…`): the case passed in both 
 
 Control, in a scratch preparation of the unchanged patch, as direct runs of private binaries with an isolation hook (not checked in) that runs the case first and alone: `close_browsing_context` no longer calls `remove_entries_for_browsing_context`. It was run only to see whether this case differs from the frame history result, and it does not.
 The case failed in all six runs (three in each mode) at the crash document's history length, 3 instead of 1, so the frame's entries survived. The detection is at the history length, not by rendering. `javascript-url-frame-history-failure` and `frame-paths` detect the same edit earlier, so the detection is not specific to this case. No relaxed trial was run, so whether a surviving `about:blank` result entry renders on back or forward is not shown. A preparation with no edit and the same hook passed all six runs.
-A result frame whose own navigation goes cross-site has no fixture.
+A result frame whose own navigation goes cross-site has a fixture in the [next section](#javascript-url-result-in-a-frame-whose-own-frame-navigates-cross-site).
 The [evidence](../experiments/phase3/document-frame-about-history-javascript-url-evidence-2026-12-06.json) has the hashes and the runs.
+
+### JavaScript URL result in a frame whose own frame navigates cross-site
+
+The nested case above has the result's frame navigate within the child's own site, so the frame runs in the failed event loop. A frame whose navigation goes to another site gets a pipeline in another event loop, which `contained_failed_frames` and the nested `inside` selection may treat differently. The question was whether the result's entry and the frame's entry both go, whether the other-site frame closes with the result, whether a notice names it, and whether back or forward names a closed pipeline.
+
+The source reading, before the first run: `handle_panic_in_webview` calls `contained_failed_frames` with the pipelines of the failed event loop. The result's frame has a first page in that loop (an inactive pipeline once the frame navigates) and a current page in another loop. Only the first page is in `crashed_pipelines`, and it is neither the frame's current pipeline nor pending, so it is a history entry, which is skipped for notices. The frame's current pipeline is not in the failed loop, so no notice names the frame. The result is a history entry of the child whose load data holds the result, so `drop_javascript_url_entry` removes it with the diffs that `inside` selects. Closing the result's pipeline closes its frame's browsing context, including the pipeline in the other loop, and `close_browsing_context` removes the frame's diffs. The prediction: the same outcome as the same-site nested case (history length 4 before, 2 after, one notice that names only the child, and no traversal that names a closed pipeline), with the other-site frame closed.
+
+`frame-javascript-url-nested-cross-failure` runs last in `frame-paths` in both modes, after `frame-javascript-url-nested-failure`. It is a shared case only, with no exit or kill variant, because `processes` is at about 59 of its 80 seconds. It is one more layout of `frame_path_failure`, `FramePath::JavaScriptUrlNestedCross`, beside `JavaScriptUrlNested`, and the fixture's `FramePath::nested` selects the checks that both share.
+The result is the same as the nested case's, but its script sets the frame's `src` to an absolute URL of the primary origin, `https://bulwark.invalid/js-cross-second`, when the parent posts `grand-cross`, because the result's base URL is the child's site. The primary origin is cross-site from the child's site (`https://frame-site.invalid`) and shares the top-level document's site. The child's second document navigates to the result when the parent posts `navigate-cross`. The fixture checks that the target is `ORIGIN` plus the path.
+Requests with the new prefix `/js-cross-` have a list of their own in the delegate, which matches only the frame's second page. The frame site's list holds the child's first and second documents, the result's image, the frame's first page (`/frame-javascript-url-grand-first`), and the last document, and it has no second frame page.
+The case reads the frame's event loop before the failure and requires that it differs from the child's. The fixture asserts that and the guard `JS_CROSS_URL.contains(JS_CROSS_TARGET)`, so the result's script and the primary origin path cannot drift apart.
+
+The parent's history length by step is the same as the nested case's: 1, 2, 2 (the result replaced the second entry), 3 (the frame's second page), and 4 (the last document).
+Observed with the unchanged patch (hash `8e266d89…`): the case passed on the first run of its checked-in form, in a direct multiprocess run and in both runner modes. The prediction held, so the case asserts no baseline constant, the patch is unchanged, the proposed change is empty, and no owner decision is added. The first runner pass failed only the summary marker's case count, which the fixture states as a constant (`FRAME_PATH_CASES`), and which was one short. That was a fixture error, not an engine observation.
+
+- The frame's second page ran in another event loop than the child's (a debug print of the earlier build, since removed, showed child loop 82 and frame loop 81 in all six runs, and the frame's browsing context, parent, and pipeline were read from the probe). The parent's own loop id was not read, so that loop 81 is the parent's is inferred from the same-site rule. The frame was live, not pending, and had no crash. The page was requested once.
+- The notice names the child with a one-step complete path, the current pipeline in `pipeline_id` and in the last step. The notice does not name the result's frame. The parent keeps its document, scope, and retained reply, with no crash notification, and the parent-loop popup keeps its scope.
+- The result's frame closes with the failure. The child frames probe lists one frame afterwards, the error page, in a new event loop, and the frame's browsing context is gone. The error page's load data names the last document's URL with no result and no `Content-Type` header.
+- The parent's history length is 2 afterwards (was 4): the result's entry and the frame's entry are both gone.
+- Back rebuilds the child's first document (one more request for it, none for the result's image or either frame page, and no second request to the primary origin's `/js-cross-` path). Forward restores the error page. The child frames probe lists one frame after both, the servo delegate reports no engine error, and there is still one notice, so no traversal named a closed pipeline. A new URL then recovers.
+- In multiprocess mode the child's process is the failed process, and the result runs in it. The other-site frame's own process is not probed: no probe reads the process of a frame inside a frame. Only the event loop is compared.
+
+The observations were the same in single-process mode.
+
+Control, in a scratch preparation of the unchanged patch, as direct runs of a private binary with an isolation hook (not checked in) that runs the case first and alone: `close_browsing_context` no longer calls `remove_entries_for_browsing_context`. It was run only to see whether this case differs from step 12 and 13.
+It does: the case passed in all six runs (three in each mode), with history length 4 before and 2 after. The `inside` selection removes the frame's diff without the second path, so each of the two paths alone is enough here, as step 10 found for the other edit, and only the loss of both is detected (step 10's pair, not run again). The same edit fails the same-site frame cases at the history length, because those frames have no `inside` selection. No clean-hook build was run, because the edited build passed.
+
+The [evidence](../experiments/phase3/document-frame-nested-cross-javascript-url-evidence-2026-12-06.json) has the hashes and the runs.
 
 ## Parser-time open
 
@@ -2829,7 +2857,7 @@ Both modes run `documents` (70 cases), `frames` (22 cases), and `frame-paths` (1
 Multiprocess mode then runs `processes` (81 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 108 cases. Multiprocess mode runs 189 cases.
+Each repeat must cover each case once. Single-process mode runs 109 cases. Multiprocess mode runs 190 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2916,6 +2944,12 @@ The empty list and the dropped entries are the evidence that they closed.
 The frame has no sandbox attribute in this fixture, so the frame's own sandboxing after reload is not checked.
 
 ## Local evidence
+
+The [frame result with a cross-site frame evidence](../experiments/phase3/document-frame-nested-cross-javascript-url-evidence-2026-12-06.json) records this checkpoint, from `361db32`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
+It adds one shared case in `frame-paths`, `frame-javascript-url-nested-cross-failure`, for a `javascript:` URL result in a cross-site frame, where the result has a frame of its own whose navigation goes cross-site, and records one control. See [JavaScript URL result in a frame whose own frame navigates cross-site](#javascript-url-result-in-a-frame-whose-own-frame-navigates-cross-site). The runner expects 17 cases in `frame-paths` (was 16), 109 in single-process mode (was 108), and 190 in multiprocess mode (was 189).
+The native runs passed on the host in three repeats of each mode, with 109 and 190 cases, on the first build (binary `25bdb2b7…`). A review removed a debug print and extended a guard, so the final build (binary `a1ee434d…`, fixture `0115c853…`) ran the direct multiprocess `frame-paths` part and the runner once in each mode, and passed. The timings below are from the first build's three repeats, and the final build's single repeats matched them (single-process `frame-paths` 14.5, multiprocess `frame-paths` 51.5, `frames` 56.9, `documents` 62.1, `processes` 59.1). The build used the worktree's own target directory.
+Part times in seconds by runner elapsed time: single-process `documents` 9.2 to 12.0, `frames` 16.2, `frame-paths` 14.5 (was 13.7 to 13.8). Multiprocess `documents` 61.8 to 62.1, `frames` 57.0, `frame-paths` 51.5 (was 48.1 to 48.6), `processes` 59.2 to 59.3, each against an 80-second fixture deadline. The case added about 3 seconds to multiprocess `frame-paths`. The runner took 2:10 and about 11:37 of wall time.
+All 12 runner tests passed.
 
 The [frame about:blank history evidence](../experiments/phase3/document-frame-about-history-javascript-url-evidence-2026-12-06.json) records this checkpoint, from `ea9a582`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
 It adds one shared case in `frames`, `javascript-url-frame-about-history-failure`, for a `javascript:` URL result at a same-site frame's navigated `about:blank` that is an inactive entry of the frame's history, and records one control. See [JavaScript URL result at a same-site frame's navigated about:blank](#javascript-url-result-at-a-same-site-frames-navigated-aboutblank). The runner expects 22 cases in `frames` (was 21), 108 in single-process mode (was 107), and 189 in multiprocess mode (was 188).
