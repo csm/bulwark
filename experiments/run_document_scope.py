@@ -57,6 +57,7 @@ FRAME_CASES = {
     "javascript-url-nested-frame-navigated-failure",
     "javascript-url-nested-frame-navigated-history-failure",
     "javascript-url-frame-blank-failure", "javascript-url-frame-history-failure",
+    "javascript-url-frame-about-history-failure",
 }
 FRAME_PATH_CASES = {
     "frame-siblings-failure", "frame-nested-failure",

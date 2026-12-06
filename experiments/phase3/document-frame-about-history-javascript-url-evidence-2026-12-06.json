@@ -1,0 +1,179 @@
+{
+ "recorded_utc": "2026-12-06",
+ "scope": "Next step 13 of the handoff: a crash fixture for a javascript: URL result at a same-site frame's navigated about:blank that is an inactive entry of the frame's history when the whole view fails. The case passed with the unchanged patch on its first run, so it is checked in as a shared case in frames, in a view of its own, with no exit or kill variants. The step's prediction held. No observation differed from it.",
+ "baseline": {
+  "head": "ea9a582"
+ },
+ "engine_patch": {
+  "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+  "changed": false,
+  "source_reading": "Unchanged from the frame history result (step 12). handle_panic_in_webview drops only top-level inactive javascript: URL entries (javascript_url_documents lists top-level diffs). contained_failed_frames skips a frame whose parent pipeline is in the failed document's event loop. The frame's pipelines close with the parent's, and ConstellationWebView::close_browsing_context calls remove_entries_for_browsing_context, which removes the frame's diffs. A frame's navigated about:blank is built in the parent's script thread, and its result keeps the URL about:blank. The question was whether that entry, whose load data keeps the result, survives recovery or renders on back or forward."
+ },
+ "new_cases": {
+  "frames": [
+   "javascript-url-frame-about-history-failure"
+  ],
+  "frame-paths": [],
+  "processes": [],
+  "case_counts": {
+   "single_process": {
+    "documents": 70,
+    "frames": 22,
+    "frame-paths": 16,
+    "total": 108,
+    "was": 107
+   },
+   "multiprocess": {
+    "documents": 70,
+    "frames": 22,
+    "frame-paths": 16,
+    "processes": 81,
+    "total": 189,
+    "was": 188
+   }
+  }
+ },
+ "layout": "A view of its own loads /js-frame-about-parent, whose markup is an <iframe src> for /js-frame-about-first (served through the delegate's per-path markup). The request prefix /js-frame-about-, with its own delegate list (frame_about_requests), matches the parent, the frame's first and last pages, and the result's image (/js-frame-about-image). The later page is /frame-about-next-page, which does not match the prefix. Host evaluations in the parent set frames[0].location.href to about:blank (history length 2, frame URL about:blank, marker undefined), then to a javascript: URL whose result has an <h1>, an image, a marker, and one console.log (the result keeps the URL about:blank and replaces that entry, length 2), then to the last page (length 3). Each navigation waits until the frame's readyState is complete. The parent's view of the frame is history.length, frames.length, frames[0].location.href, frames[0].marker, and whether the frame shows the result's text, with the document element read with optional chaining. The failure is the parent's script-thread unwind through crash_script_thread_for_document_scope_probe, with eight queued callbacks. The fixture is javascript_url_frame_about_history_failure, copied from the step 12 function.",
+ "observation": {
+  "fixture_mechanics": "None needed a fix. The case passed on its first native run, in both modes, before any edit of the checked-in form. The values below are the assertions of the case, each of which passed, so they are the observed values.",
+  "before_failure": "The frame read 1|1|<first>|<first>|false, then 2|1|about:blank|undefined|false, then 2|1|about:blank|js-frame-about-result|true (the result kept the URL about:blank and replaced its entry), then 3|1|<last>|<last>|false. The parent's document identity and scope did not change, and the frame was the same live, not pending, browsing context in the same event loop (in multiprocess mode in the parent's process). The result rendered once: the host had the requests parent, first, image, last, in that order (four requests), and one console message.",
+  "failure": "One crash notification with the failure reason, no frame notice, eight callbacks released, the retained reply rejected, no pending evaluation, and a stale old scope. This is the whole-view failure that the step predicted.",
+  "crash_document": "Servo's error page with the failure reason, URL /js-frame-about-parent, origin null, no marker, no result text, no iframe, and no running inserted script. History length 1, as the 2026-11-28 decision predicts, so the frame's three entries went with the whole view. The child frames probe listed no frame. The host saw no new request (still four).",
+  "recovery": "Reload fetched the parent and the frame's first page again (requests 5 and 6, none for the last page or the image), with the real origin, the frame at its first page with no result, and history length 1. A later page made the length 2. Back reached the reloaded parent with the frame at its first page and length 2, and forward reached the later page. No document showed the result's marker or text, and the image was requested once and the page logged once in total. The servo delegate reported no engine error from the settled crash document to the end of the case. A new URL then recovered, and an independent view stayed usable.",
+  "summary": "No observation differed from the step's prediction (the crash history length is 1 and no traversal renders the result), so no baseline constant exists, the proposed patch change is empty, and no owner decision is added. No surviving entry rendered the result."
+ },
+ "controls": {
+  "note": "One control, in a scratch preparation of the unchanged patch (target/scratch-ctl13), as direct runs of private binaries with an isolation hook (environment variable ISOLATE_FRAME_ABOUT, not checked in) that runs the new case first and alone. The fixture was the checked-in fixture. Nothing of the control is checked in.",
+  "edit": "servo-constellation/constellation_webview.rs, ConstellationWebView::close_browsing_context: the call to remove_entries_for_browsing_context becomes let _ = browsing_context_id; (the control of the navigated nested frame cases and the frame history result).",
+  "edited_file_sha256_before": "0d6de5dec90c770ecc6d16e6193c06e4a5e6f4bfe40f3a351b142baa3c2253cf",
+  "edited_file_sha256_after": "09377112fe62bd7917f15d0ca4b83544089bbae4daee3599c64304d30d9ce094",
+  "binary_sha256": "64341e34e52354cf900dfa1b7e0418641236974be13909a84a8867a19bfd473e",
+  "result": "DETECTED, at the history length, not by rendering, and the case does not differ from the frame history result. The case failed in all six runs (three single-process, three multiprocess), exit status 1, at 'The crash document's history length' with the value 3 instead of 1, so the frame's entries survived the recovery. frame-paths and the case javascript-url-frame-history-failure detect the same edit earlier, so the detection is not specific to this case. No relaxed trial (traversal from the crash page with surviving entries) was run for this case, so whether a surviving about:blank result entry renders on back or forward is not shown.",
+  "clean_hook": "A copy with the unedited patch and the same isolation hook (binary sha256 b19aa33a6570a189bd5a557a17b4e0f7cf71d369bb46659923829ed59fb242a2) passed all six runs (three in each mode)."
+ },
+ "configuration": {
+  "cargo_features": [
+   "document-scope-multiprocess"
+  ],
+  "content_sandbox": false,
+  "hard_fail": false,
+  "build_environment": {
+   "CARGO_INCREMENTAL": "0",
+   "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+   "CARGO_TARGET_DIR": "the worktree's own target"
+  },
+  "cargo_flags": "--offline --locked",
+  "deadlines_seconds": {
+   "single_process_part_fixture": 30,
+   "multiprocess_part_fixture": 80
+  }
+ },
+ "source_hashes": {
+  "fixture_sha256": "826a26f852b0e6acb7d913aba1edb0f18480ab411f766f8346772b85257795cc",
+  "runner_sha256": "0e8e0da1de84a5b1fb262c71bead2f20645fb9c68ad10c0742bd1d363ef2be37",
+  "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+  "runner_tests_sha256": "081a7ccc72d6d3c13f06f6dc7c8cb6367b602e95599b0940edf5a7c8ea282213",
+  "note": "The native runs and the runner tests used these files; the runner's results record the same fixture hash."
+ },
+ "native_runs": {
+  "binary_sha256": "e8bda4ad5e6b8aa0ded0b8eb56e62c41710645484d2714334882563a1bf5c01a",
+  "binary_note": "The baseline build of the unchanged patch and the final fixture, built in a fresh preparation (target/phase3-document-backend) before the control builds. The control builds overwrote target/debug, so the runs used the copy target/bulwark-experiment-e4-step13, taken before them. The first direct multiprocess run of frames (before the runner runs) passed with 22 cases.",
+  "preparation": "target/phase3-document-backend",
+  "single_process": {
+   "exit_status": 0,
+   "repeats": [
+    {
+     "repeat": 1,
+     "cases": 108,
+     "assertions_complete": true
+    },
+    {
+     "repeat": 2,
+     "cases": 108,
+     "assertions_complete": true
+    },
+    {
+     "repeat": 3,
+     "cases": 108,
+     "assertions_complete": true
+    }
+   ],
+   "wall_time": "2:04",
+   "part_seconds_runner_elapsed": {
+    "documents": [
+     9.1,
+     9.1,
+     9.2
+    ],
+    "frames": [
+     16.1,
+     16.0,
+     16.1
+    ],
+    "frame-paths": [
+     13.8,
+     13.7,
+     13.8
+    ]
+   }
+  },
+  "multiprocess": {
+   "exit_status": 0,
+   "repeats": [
+    {
+     "repeat": 1,
+     "cases": 189,
+     "assertions_complete": true
+    },
+    {
+     "repeat": 2,
+     "cases": 189,
+     "assertions_complete": true
+    },
+    {
+     "repeat": 3,
+     "cases": 189,
+     "assertions_complete": true
+    }
+   ],
+   "wall_time": "11:24",
+   "part_seconds_runner_elapsed": {
+    "documents": [
+     60.5,
+     61.4,
+     61.9
+    ],
+    "frames": [
+     56.4,
+     56.7,
+     56.9
+    ],
+    "frame-paths": [
+     48.1,
+     48.3,
+     48.6
+    ],
+    "processes": [
+     59.1,
+     59.2,
+     59.1
+    ]
+   }
+  },
+  "previous_part_seconds_runner_elapsed": {
+   "single_process_frames": 15.0,
+   "multiprocess_frames": "52.0 to 52.1",
+   "multiprocess_documents": "60.2 to 60.3",
+   "multiprocess_frame_paths": 47.1,
+   "multiprocess_processes": "59.8 to 60.0"
+  },
+  "timing_note": "Part times are runner elapsed time only. Log spans were not computed this time. The case added about 4.4 seconds to multiprocess frames and about 1 second to single-process frames. Other parts ran in the same window of one host, and multiprocess documents varied by 1.4 seconds between repeats (60.5 to 61.9)."
+ },
+ "local_checks": {
+  "runner_tests": "12 tests passed (113 seconds, with -v, with the final runner and test files)",
+  "cargo_fmt_check": "passed (rustfmt --edition 2024 --check of document_scope.rs)",
+  "python_syntax": "passed (py_compile of the runner and its tests)",
+  "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate passed (exit 0); the servo crate printed its existing unused import warning",
+  "git_diff_check": "passed"
+ }
+}

@@ -72,6 +72,10 @@ struct Delegate {
     // history fixture. Only the parent, the frame's three pages, and the result's image start with
     // its prefix.
     frame_history_requests: RefCell<Vec<String>>,
+    // The path of each intercepted request of the `javascript:` URL result at a same-site frame's
+    // navigated `about:blank` fixture. Only the parent, the frame's first and last pages, and the
+    // result's image start with its prefix.
+    frame_about_requests: RefCell<Vec<String>>,
 }
 
 // Servo's request interceptor buffers a body until the load finishes, so it cannot stream.
@@ -368,6 +372,11 @@ impl WebViewDelegate for Delegate {
         }
         if url.path().starts_with("/js-frame-history-") {
             self.frame_history_requests
+                .borrow_mut()
+                .push(url.path().to_owned());
+        }
+        if url.path().starts_with("/js-frame-about-") {
+            self.frame_about_requests
                 .borrow_mut()
                 .push(url.path().to_owned());
         }
@@ -3471,6 +3480,407 @@ fn javascript_url_frame_history_failure(
     )?;
     Ok(format!(
         "the same-site frame navigated to a second page, to a javascript: URL that rendered once (one image request, one message, history length unchanged), and to a last page, which made the result an inactive entry of the frame's history, the parent's {} took the whole view with its frame (one crash notification, no frame notice, 8 callbacks released), the crash document was Servo's error page for the parent with the origin null, no result, no marker, no frame, and no running script, reload fetched the parent and the frame's first page again with no result, and back and forward through a later page never rendered the result again (no second image request or message, no request for the second or last page), no engine error after recovery, new URL recovers, survivor usable",
+        failure.how()
+    ))
+}
+
+// A `javascript:` URL result at a same-site frame's navigated `about:blank` that is an inactive
+// entry of the frame's history when the whole view fails. The parent's page has an `<iframe src>`.
+// Host evaluations in the parent set `frames[0].location.href` to `about:blank` (an entry of the
+// frame's own, built in the parent's script thread), then to a `javascript:` URL whose result
+// keeps the URL `about:blank`, replaces that entry, and renders once (an image, a marker, and a
+// console message), then to a last page, which makes the result an inactive entry of the frame's
+// history. The frame is same-site, so it runs in its parent's event loop. The parent's script
+// thread then fails and the whole view fails with its frame. `contained_failed_frames` skips a
+// frame inside a failed document, so the frame's pipelines close with the parent's, and
+// `close_browsing_context` should remove the frame's diffs. A surviving entry whose load data keeps
+// the result would render it again on back or forward. The request prefix `/js-frame-about-`
+// matches the parent, the frame's first and last pages, and the result's image.
+const JS_FRAME_ABOUT_PARENT: &str = "/js-frame-about-parent";
+const JS_FRAME_ABOUT_FIRST: &str = "/js-frame-about-first";
+const JS_FRAME_ABOUT_LAST: &str = "/js-frame-about-last";
+const JS_FRAME_ABOUT_IMAGE: &str = "/js-frame-about-image";
+const JS_FRAME_ABOUT_NEXT: &str = "/frame-about-next-page";
+const JS_FRAME_ABOUT_RESULT: &str = "js-frame-about-result";
+const JS_FRAME_ABOUT_MESSAGE: &str = "js-frame-about-result-ran";
+const JS_FRAME_ABOUT_TEXT: &str = "JS frame about result";
+
+fn javascript_url_frame_about_history_failure(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    multiprocess: bool,
+    survivor: (&WebView, DocumentIdentity),
+) -> Result<String> {
+    let failure = ParseFailure::ScriptThread;
+    let reason = failure.reason();
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        JS_FRAME_ABOUT_PARENT.into(),
+        format!("<iframe src={ORIGIN}{JS_FRAME_ABOUT_FIRST}></iframe>"),
+    ));
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(&format!(
+            "{ORIGIN}{JS_FRAME_ABOUT_PARENT}"
+        ))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    wait_marker(servo, &view, deadline, JS_FRAME_ABOUT_PARENT)?;
+    let source = identity(servo, &view, deadline)?;
+    // The parent's view of its frame: history length, frame count, the frame's URL, its marker,
+    // and whether it shows the result's text. A frame in the middle of a navigation has no
+    // document element, so the read tolerates that.
+    let frame_view = format!(
+        "String(history.length) + '|' + frames.length + '|' + String(frames[0].location.href) + '|' + String(frames[0].marker) + '|' + (frames[0].document.documentElement?.textContent ?? '').includes({JS_FRAME_ABOUT_TEXT:?})"
+    );
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        source,
+        &frame_view,
+        &format!("1|1|{ORIGIN}{JS_FRAME_ABOUT_FIRST}|{JS_FRAME_ABOUT_FIRST}|false"),
+    )
+    .context("The frame's first page")?;
+    let before = child_frames(&view);
+    ensure!(
+        before.len() == 1
+            && before[0].live
+            && before[0].crash.is_none()
+            && !before[0].pending
+            && before[0].parent.is_some(),
+        "The frame was not live: {before:?}"
+    );
+    if multiprocess {
+        // The same-site frame shares its parent's event loop, so one process holds both.
+        let host = std::process::id();
+        let view_process = view.content_process_id_for_document_scope_probe();
+        ensure!(
+            view_process != host
+                && view.frame_content_process_id_for_document_scope_probe() == view_process,
+            "The frame did not share its parent's process"
+        );
+    }
+    // A navigation before the frame's document is complete replaces its entry, so the host waits
+    // for the load first.
+    let navigate = |href: &str| -> Result<()> {
+        wait_text(
+            servo,
+            &view,
+            deadline,
+            source,
+            "String(frames[0].document?.readyState)",
+            "complete",
+        )
+        .context("The frame's load")?;
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                source,
+                &format!("frames[0].location.href = {href:?}; 'scheduled'"),
+            )?,
+            source,
+            "scheduled",
+        )
+    };
+    // The frame's `about:blank` adds an entry to the parent's history. Its document is built in
+    // the parent's script thread, with no request and no marker.
+    navigate("about:blank")?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        source,
+        &frame_view,
+        "2|1|about:blank|undefined|false",
+    )
+    .context("The frame's about:blank")?;
+    // The result keeps the URL `about:blank` and replaces that entry.
+    navigate(&format!(
+        r#"javascript:'<h1>JS frame about result</h1><img src={ORIGIN}{JS_FRAME_ABOUT_IMAGE}><script>window.marker="js-frame-about-result";console.log("js-frame-about-result-ran")<\/script>'"#
+    ))?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        source,
+        &frame_view,
+        &format!("2|1|about:blank|{JS_FRAME_ABOUT_RESULT}|true"),
+    )
+    .context("The result in the frame")?;
+    drive_until(servo, deadline, || {
+        delegate
+            .frame_about_requests
+            .borrow()
+            .iter()
+            .any(|path| path == JS_FRAME_ABOUT_IMAGE)
+            && !delegate.console.borrow().is_empty()
+    })?;
+    // The last page makes the result an inactive entry of the frame's history.
+    navigate(&format!("{ORIGIN}{JS_FRAME_ABOUT_LAST}"))?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        source,
+        &frame_view,
+        &format!("3|1|{ORIGIN}{JS_FRAME_ABOUT_LAST}|{JS_FRAME_ABOUT_LAST}|false"),
+    )
+    .context("The frame's last page")?;
+    // The frame's navigations did not change the parent's document or scope.
+    ensure!(
+        identity(servo, &view, deadline)? == source && delegate.active.get() == Some(source),
+        "The frame's navigations changed the parent's scope"
+    );
+    let after = child_frames(&view);
+    ensure!(
+        after.len() == 1
+            && after[0].context == before[0].context
+            && after[0].live
+            && after[0].crash.is_none()
+            && !after[0].pending
+            && after[0].event_loop == before[0].event_loop,
+        "The frame is not the live frame: before={before:?}, after={after:?}"
+    );
+    settle(servo, deadline, 300)?;
+    // The result rendered once: its image was requested once, and its script logged once.
+    let rendered_once = |when: &str| -> Result<()> {
+        ensure!(
+            delegate
+                .frame_about_requests
+                .borrow()
+                .iter()
+                .filter(|path| *path == JS_FRAME_ABOUT_IMAGE)
+                .count()
+                == 1
+                && delegate.console.borrow().as_slice() == [JS_FRAME_ABOUT_MESSAGE],
+            "The result rendered again {when}: {:?} {:?}",
+            delegate.frame_about_requests.borrow(),
+            delegate.console.borrow()
+        );
+        Ok(())
+    };
+    rendered_once("before the failure")?;
+    ensure!(
+        delegate.frame_about_requests.borrow().as_slice()
+            == [
+                JS_FRAME_ABOUT_PARENT,
+                JS_FRAME_ABOUT_FIRST,
+                JS_FRAME_ABOUT_IMAGE,
+                JS_FRAME_ABOUT_LAST
+            ],
+        "Unexpected requests before the failure: {:?}",
+        delegate.frame_about_requests.borrow()
+    );
+
+    // The parent's own document runs in the failed event loop, so the view fails as a whole.
+    let ticket = delegate.ticket(source)?;
+    let reply = scoped(
+        servo,
+        &view,
+        deadline,
+        source,
+        "'before-frame-about-failure'",
+    )?;
+    ensure!(reply.is_ok(), "Frame about result control failed");
+    view.crash_script_thread_for_document_scope_probe();
+    let audit = CleanupAudit::queue(&view, Some(source), &delegate, true);
+    drive_until(servo, failure.wait(deadline), || {
+        audit.calls.get() == 8 && delegate.crashed.get()
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "The frame about result's {} did not revoke the view: {error}; calls={} crash={:?} notices={:?}",
+            failure.how(),
+            audit.calls.get(),
+            delegate.crash_reasons.borrow(),
+            delegate.frame_failures.borrow()
+        )
+    })?;
+    audit.check()?;
+    ensure!(
+        delegate.crash_reasons.borrow().as_slice() == [reason]
+            && view.pending_evaluations_for_document_scope_probe() == 0,
+        "Unexpected failure notifications: {:?}",
+        delegate.crash_reasons.borrow()
+    );
+    no_frame_notice("failed view", &delegate)?;
+    delegate.reject(ticket, reply)?;
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != source)
+    })?;
+    let crash = identity(servo, &view, deadline)?;
+    crash_page(servo, &view, deadline, crash, reason)?;
+    // The crash document is Servo's error page for the parent's URL. It has no result, marker, or
+    // frame, and it runs no scripts. The crash fetch skips interception.
+    let page = format!(
+        "String(location.href) + '|' + String(window.origin) + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_FRAME_ABOUT_TEXT:?}) + '|' + document.querySelectorAll('iframe').length + '|' + {INSERTED_SCRIPT}"
+    );
+    text(
+        scoped(servo, &view, deadline, crash, &page)?,
+        crash,
+        &format!("{ORIGIN}{JS_FRAME_ABOUT_PARENT}|null|undefined|false|0|undefined"),
+    )
+    .context("The frame about result's crash document")?;
+    ensure!(
+        child_frames(&view).is_empty(),
+        "The crash document has a child frame: {:?}",
+        child_frames(&view)
+    );
+    text(
+        scoped(servo, &view, deadline, crash, "String(history.length)")?,
+        crash,
+        "1",
+    )
+    .context("The crash document's history length")?;
+    stale(scoped(servo, &view, deadline, source, "'obsolete'")?)?;
+    ensure!(
+        delegate.frame_about_requests.borrow().len() == 4,
+        "The crash page requested a page of the result: {:?}",
+        delegate.frame_about_requests.borrow()
+    );
+    rendered_once("in the crash document")?;
+    // The engine errors from here on cover reload and every traversal.
+    settle(servo, deadline, 300)?;
+    let errors_before = engine_errors.0.borrow().len();
+
+    // Reload fetches the parent and the frame's first page again, with no result.
+    view.reload();
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != crash)
+    })?;
+    wait_marker(servo, &view, deadline, JS_FRAME_ABOUT_PARENT)?;
+    let reloaded = identity(servo, &view, deadline)?;
+    ensure!(
+        reloaded != crash && reloaded != source,
+        "Reload revived an obsolete scope"
+    );
+    drive_until(servo, deadline, || {
+        readiness(&delegate, reloaded).contains(&"load-complete")
+    })?;
+    let later = format!(
+        "String(location.href) + '|' + String(window.origin) + '|' + String(window.marker) + '|' + {frame_view}"
+    );
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        reloaded,
+        &later,
+        &format!("{ORIGIN}{JS_FRAME_ABOUT_PARENT}|{ORIGIN}|{JS_FRAME_ABOUT_PARENT}|1|1|{ORIGIN}{JS_FRAME_ABOUT_FIRST}|{JS_FRAME_ABOUT_FIRST}|false"),
+    )
+    .context("The parent after reload")?;
+    settle(servo, deadline, 300)?;
+    ensure!(
+        delegate.frame_about_requests.borrow()[4..]
+            == [JS_FRAME_ABOUT_PARENT, JS_FRAME_ABOUT_FIRST],
+        "Reload did not fetch only the parent and the frame's first page: {:?}",
+        delegate.frame_about_requests.borrow()
+    );
+    ensure!(
+        delegate.frame_about_requests.borrow().len() == 6,
+        "Reload requested more than two pages: {:?}",
+        delegate.frame_about_requests.borrow()
+    );
+    rendered_once("after reload")?;
+    stale(scoped(servo, &view, deadline, crash, "'obsolete'")?)?;
+
+    // A page after the reloaded parent, then back and forward.
+    load(servo, &view, deadline, JS_FRAME_ABOUT_NEXT)?;
+    let next = identity(servo, &view, deadline)?;
+    text(
+        scoped(servo, &view, deadline, next, "String(history.length)")?,
+        next,
+        "2",
+    )?;
+    let traverse = |back: bool, from: DocumentIdentity| -> Result<DocumentIdentity> {
+        let traversal = if back {
+            view.go_back(1)
+        } else {
+            view.go_forward(1)
+        };
+        drive_until(servo, deadline, || {
+            delegate.traversals.borrow().contains(&traversal)
+        })?;
+        drive_until(servo, deadline, || {
+            delegate.active.get().is_some_and(|id| id != from)
+        })?;
+        identity(servo, &view, deadline)
+    };
+    let seen = [source, crash, reloaded, next];
+    let back = traverse(true, next)?;
+    ensure!(!seen.contains(&back), "Back revived an obsolete scope");
+    wait_marker(servo, &view, deadline, JS_FRAME_ABOUT_PARENT)?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        back,
+        &later,
+        &format!("{ORIGIN}{JS_FRAME_ABOUT_PARENT}|{ORIGIN}|{JS_FRAME_ABOUT_PARENT}|2|1|{ORIGIN}{JS_FRAME_ABOUT_FIRST}|{JS_FRAME_ABOUT_FIRST}|false"),
+    )
+    .context("Back to the reloaded parent")?;
+    rendered_once("after back")?;
+    let forward = traverse(false, back)?;
+    ensure!(
+        !seen.contains(&forward) && forward != back,
+        "Forward revived an obsolete scope"
+    );
+    wait_marker(servo, &view, deadline, JS_FRAME_ABOUT_NEXT)?;
+    rendered_once("after forward")?;
+    // No later document requested the frame's last page or the result's image again.
+    ensure!(
+        !delegate.frame_about_requests.borrow()[4..]
+            .iter()
+            .any(|path| path == JS_FRAME_ABOUT_LAST || path == JS_FRAME_ABOUT_IMAGE),
+        "Recovery requested a page of the frame's history: {:?}",
+        delegate.frame_about_requests.borrow()
+    );
+    ensure!(
+        delegate.crash_reasons.borrow().len() == 1 && delegate.frame_failures.borrow().is_empty(),
+        "Recovery caused another failure"
+    );
+    let late_errors = engine_errors.0.borrow()[errors_before..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "Recovery raised engine errors: {late_errors:?}"
+    );
+    load(
+        servo,
+        &view,
+        deadline,
+        "/after-javascript-url-frame-about-history-failure",
+    )?;
+    let recovered = identity(servo, &view, deadline)?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            recovered,
+            "'javascript-url-frame-about-history-recovered'",
+        )?,
+        recovered,
+        "javascript-url-frame-about-history-recovered",
+    )?;
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'javascript-url-frame-about-history-survivor'",
+        )?,
+        survivor_document,
+        "javascript-url-frame-about-history-survivor",
+    )?;
+    Ok(format!(
+        "the same-site frame navigated to about:blank, to a javascript: URL that rendered once at about:blank (one image request, one message, history length unchanged), and to a last page, which made the result an inactive entry of the frame's history, the parent's {} took the whole view with its frame (one crash notification, no frame notice, 8 callbacks released), the crash document was Servo's error page for the parent with the origin null, no result, no marker, no frame, and no running script, reload fetched the parent and the frame's first page again with no result, and back and forward through a later page never rendered the result again (no second image request or message, no request for the last page), no engine error after recovery, new URL recovers, survivor usable",
         failure.how()
     ))
 }
@@ -14359,6 +14769,17 @@ fn frame_cases(
         (failure, recovered),
     )?;
     println!("S1 javascript-url-frame-history-failure: PASS ({detail})");
+    // A `javascript:` URL result at a same-site frame's navigated `about:blank` that is an
+    // inactive entry of the frame's history, in the part's own fresh view.
+    let detail = javascript_url_frame_about_history_failure(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+    )?;
+    println!("S1 javascript-url-frame-about-history-failure: PASS ({detail})");
     Ok(())
 }
 
@@ -15316,7 +15737,7 @@ fn process_cases(
 
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 70;
-const FRAME_CASES: usize = 21;
+const FRAME_CASES: usize = 22;
 const FRAME_PATH_CASES: usize = 16;
 const PROCESS_CASES: usize = 81;
 
