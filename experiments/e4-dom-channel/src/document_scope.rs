@@ -326,7 +326,7 @@ impl WebViewDelegate for Delegate {
                     "<script>addEventListener('message', event => {{ if (event.data === 'next') location.href = {JS_ENTRY_SECOND:?} }})</script>"
                 ),
                 JS_ENTRY_SECOND => format!(
-                    "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_FRAME_URL:?} }})</script>"
+                    "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_FRAME_URL:?}; if (event.data === 'navigate-nested') location.href = {JS_NESTED_URL:?} }})</script>"
                 ),
                 _ => String::new(),
             };
@@ -4728,6 +4728,14 @@ const JS_FRAME_URL: &str = r#"javascript:'<h1>JS frame result</h1><img src=/js-f
 const JS_ENTRY_FIRST: &str = "/frame-javascript-url-entry-first";
 const JS_ENTRY_SECOND: &str = "/frame-javascript-url-entry-second";
 const JS_ENTRY_LAST: &str = "/frame-javascript-url-entry-last";
+// The nested layout follows the entry layout, but the second document navigates to a result that
+// holds a frame of its own, for the child's own site. The frame's second page is a new path, so
+// its navigation adds a history diff of its own between the result's entries. The result's script
+// sets the frame's `src` when its parent posts `grand`, because the host cannot evaluate in the
+// child. Neither path has a `/js-` prefix that another case counts.
+const JS_GRAND_FIRST: &str = "/frame-javascript-url-grand-first";
+const JS_GRAND_SECOND: &str = "/frame-javascript-url-grand-second";
+const JS_NESTED_URL: &str = r#"javascript:'<h1>JS frame result</h1><img src=/js-frame-result-image><iframe src=/frame-javascript-url-grand-first></iframe><script>window.marker="js-frame-result";parent.postMessage("js-frame-result","*");addEventListener("message",e=>{if(e.data==="grand")document.querySelector("iframe").src="/frame-javascript-url-grand-second"})<\/script>'"#;
 // The parent's view of its frame as `FRAME_VIEW` reads it, then the count of result messages.
 const JS_FRAME_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.jsResults)";
 // The parent's view of two sibling frames: the last reported message, the failed frame's load
@@ -4779,6 +4787,10 @@ enum FramePath {
     // navigates the frame on. Recovery cannot remove that entry, so it drops the result from the
     // entry's reload data.
     JavaScriptUrlFirst,
+    // The entry layout, but the result holds a frame of its own, which navigates after it loads.
+    // That navigation adds a diff of the grandchild's browsing context between the result's
+    // entries. Recovery removes the result's entry and that diff.
+    JavaScriptUrlNested,
 }
 
 impl FramePath {
@@ -4786,19 +4798,25 @@ impl FramePath {
     fn javascript_url(self) -> bool {
         matches!(
             self,
-            Self::JavaScriptUrl | Self::JavaScriptUrlEntry | Self::JavaScriptUrlFirst
+            Self::JavaScriptUrl
+                | Self::JavaScriptUrlEntry
+                | Self::JavaScriptUrlFirst
+                | Self::JavaScriptUrlNested
         )
     }
 
     // The layouts whose result is an inactive history entry when the frame fails.
     fn javascript_url_history(self) -> bool {
-        matches!(self, Self::JavaScriptUrlEntry | Self::JavaScriptUrlFirst)
+        matches!(
+            self,
+            Self::JavaScriptUrlEntry | Self::JavaScriptUrlFirst | Self::JavaScriptUrlNested
+        )
     }
 
     // The path of the frame's first document.
     fn first_document(self) -> &'static str {
         match self {
-            Self::JavaScriptUrlEntry => JS_ENTRY_FIRST,
+            Self::JavaScriptUrlEntry | Self::JavaScriptUrlNested => JS_ENTRY_FIRST,
             _ => JS_FRAME_CHILD,
         }
     }
@@ -4821,6 +4839,14 @@ impl FramePath {
                     JS_ENTRY_LAST,
                 ]
             }
+            Self::JavaScriptUrlNested => vec![
+                JS_ENTRY_FIRST,
+                JS_ENTRY_SECOND,
+                JS_FRAME_IMAGE,
+                JS_GRAND_FIRST,
+                JS_GRAND_SECOND,
+                JS_ENTRY_LAST,
+            ],
             Self::JavaScriptUrlFirst => vec![JS_FRAME_CHILD, JS_FRAME_IMAGE, JS_ENTRY_LAST],
             _ => vec![JS_FRAME_CHILD, JS_FRAME_IMAGE],
         };
@@ -4844,6 +4870,7 @@ impl FramePath {
             Self::JavaScriptUrl => "/frame-javascript-url-parent",
             Self::JavaScriptUrlEntry => "/frame-javascript-url-entry-parent",
             Self::JavaScriptUrlFirst => "/frame-javascript-url-first-parent",
+            Self::JavaScriptUrlNested => "/frame-javascript-url-nested-parent",
         }
     }
 
@@ -4877,7 +4904,9 @@ impl FramePath {
             Self::JavaScriptUrl | Self::JavaScriptUrlFirst => {
                 format!("{FRAME_ORIGIN}{JS_FRAME_CHILD}")
             }
-            Self::JavaScriptUrlEntry => format!("{FRAME_ORIGIN}{JS_ENTRY_FIRST}"),
+            Self::JavaScriptUrlEntry | Self::JavaScriptUrlNested => {
+                format!("{FRAME_ORIGIN}{JS_ENTRY_FIRST}")
+            }
         }
     }
 
@@ -4889,7 +4918,10 @@ impl FramePath {
                 self.frame_src()
             ),
             // The parent also counts the messages of the `javascript:` URL result.
-            Self::JavaScriptUrl | Self::JavaScriptUrlEntry | Self::JavaScriptUrlFirst => format!(
+            Self::JavaScriptUrl
+            | Self::JavaScriptUrlEntry
+            | Self::JavaScriptUrlFirst
+            | Self::JavaScriptUrlNested => format!(
                 "{FRAME_LISTENER}<script>addEventListener('message', event => {{ if (event.data === {JS_FRAME_RESULT:?}) window.jsResults = (window.jsResults || 0) + 1 }})</script><iframe {FRAME_LOADS} src='{}'></iframe>",
                 self.frame_src()
             ),
@@ -4904,9 +4936,10 @@ impl FramePath {
     fn view(self) -> &'static str {
         match self {
             Self::SiblingPending | Self::SiblingThirdLoop => SIBLING_VIEW,
-            Self::JavaScriptUrl | Self::JavaScriptUrlEntry | Self::JavaScriptUrlFirst => {
-                JS_FRAME_VIEW
-            }
+            Self::JavaScriptUrl
+            | Self::JavaScriptUrlEntry
+            | Self::JavaScriptUrlFirst
+            | Self::JavaScriptUrlNested => JS_FRAME_VIEW,
             _ => FRAME_VIEW,
         }
     }
@@ -4931,6 +4964,8 @@ impl FramePath {
             // the parent's in the entry layout, and one in the first layout.
             Self::JavaScriptUrlEntry => format!("{JS_ENTRY_LAST}|4|3|SecurityError|1"),
             Self::JavaScriptUrlFirst => format!("{JS_ENTRY_LAST}|3|2|SecurityError|1"),
+            // The frame's second page added one entry to the history.
+            Self::JavaScriptUrlNested => format!("{JS_ENTRY_LAST}|4|4|SecurityError|1"),
         }
     }
 
@@ -4955,6 +4990,8 @@ impl FramePath {
             // the entry layout, so the history is one entry shorter there.
             Self::JavaScriptUrlEntry => format!("{JS_ENTRY_LAST}|5|2|SecurityError|1"),
             Self::JavaScriptUrlFirst => format!("{JS_ENTRY_LAST}|4|2|SecurityError|1"),
+            // Recovery removed the result's entry and the frame's own entry.
+            Self::JavaScriptUrlNested => format!("{JS_ENTRY_LAST}|5|2|SecurityError|1"),
         }
     }
 
@@ -5000,6 +5037,8 @@ fn frame_path_failure(
     // The child's record and, in multiprocess mode, its process before the `javascript:` URL.
     let mut javascript_source = None;
     let mut javascript_process = None;
+    // The browsing context of the nested result's own frame.
+    let mut result_frame = None;
     match path {
         FramePath::Initial => {
             // The parent's load event waits for the frame's first navigation.
@@ -5155,8 +5194,11 @@ fn frame_path_failure(
                 "The probe did not read the result's load data before the failure: {live:?}"
             );
         }
-        FramePath::JavaScriptUrlEntry | FramePath::JavaScriptUrlFirst => {
-            let entry = path == FramePath::JavaScriptUrlEntry;
+        FramePath::JavaScriptUrlEntry
+        | FramePath::JavaScriptUrlFirst
+        | FramePath::JavaScriptUrlNested => {
+            let nested = path == FramePath::JavaScriptUrlNested;
+            let entry = nested || path == FramePath::JavaScriptUrlEntry;
             wait_text(
                 servo,
                 &view,
@@ -5190,7 +5232,7 @@ fn frame_path_failure(
                     &format!("{JS_ENTRY_SECOND}|2|2|SecurityError|undefined"),
                 )?;
             }
-            let frames = child_frames(&view);
+            let frames = outer_frames(&view);
             ensure!(
                 frames.len() == 1
                     && frames[0].live
@@ -5204,14 +5246,13 @@ fn frame_path_failure(
                 javascript_process = Some(view.frame_content_process_id_for_document_scope_probe());
             }
             // The frame's own script navigates it. The host never evaluates in the frame.
+            let navigate = if nested {
+                "frames[0].postMessage('navigate-nested', '*'); 'posted'"
+            } else {
+                "frames[0].postMessage('navigate', '*'); 'posted'"
+            };
             text(
-                scoped(
-                    servo,
-                    &view,
-                    deadline,
-                    parent,
-                    "frames[0].postMessage('navigate', '*'); 'posted'",
-                )?,
+                scoped(servo, &view, deadline, parent, navigate)?,
                 parent,
                 "posted",
             )?;
@@ -5224,8 +5265,9 @@ fn frame_path_failure(
             };
             wait_text(servo, &view, deadline, parent, view_script, &result_view)?;
             // The result rendered once: its image was requested once.
+            // In the nested layout its frame's first page was requested once too.
             drive_until(servo, deadline, || {
-                let frames = child_frames(&view);
+                let frames = outer_frames(&view);
                 frames.len() == 1
                     && !frames[0].pending
                     && delegate
@@ -5233,9 +5275,15 @@ fn frame_path_failure(
                         .borrow()
                         .iter()
                         .any(|(path, _)| path == JS_FRAME_IMAGE)
+                    && (!nested
+                        || delegate
+                            .frame_requests
+                            .borrow()
+                            .iter()
+                            .any(|(path, _)| path == JS_GRAND_FIRST))
             })?;
             let source = javascript_source.as_ref().unwrap();
-            let frames = child_frames(&view);
+            let frames = outer_frames(&view);
             ensure!(
                 frames.len() == 1
                     && frames[0].context == source.context
@@ -5255,6 +5303,73 @@ fn frame_path_failure(
                     && live.3.is_some(),
                 "The probe did not read the result's load data before the failure: {live:?}"
             );
+            // The result's frame is a child of the child, in the child's event loop. Its page
+            // loaded, and the history is as long as before.
+            if nested {
+                let all = child_frames(&view);
+                let inner: Vec<_> = all
+                    .iter()
+                    .filter(|frame| frame.parent == Some(frames[0].context))
+                    .collect();
+                ensure!(
+                    all.len() == 2
+                        && inner.len() == 1
+                        && inner[0].live
+                        && inner[0].crash.is_none()
+                        && !inner[0].pending
+                        && inner[0].event_loop == frames[0].event_loop,
+                    "The result's frame is not a live child of the result in its event loop: {all:?}"
+                );
+                // The result's own script sets the frame's `src`, because the host cannot
+                // evaluate in the child. The frame's second page adds one entry.
+                let first_page = inner[0].pipeline;
+                text(
+                    scoped(
+                        servo,
+                        &view,
+                        deadline,
+                        parent,
+                        "frames[0].postMessage('grand', '*'); 'posted'",
+                    )?,
+                    parent,
+                    "posted",
+                )?;
+                wait_text(
+                    servo,
+                    &view,
+                    deadline,
+                    parent,
+                    view_script,
+                    &format!("{JS_FRAME_RESULT}|3|3|SecurityError|1"),
+                )?;
+                drive_until(servo, deadline, || {
+                    delegate
+                        .frame_requests
+                        .borrow()
+                        .iter()
+                        .any(|(path, _)| path == JS_GRAND_SECOND)
+                        && child_frames(&view).iter().any(|frame| {
+                            frame.parent == Some(frames[0].context)
+                                && frame.pipeline != first_page
+                                && !frame.pending
+                        })
+                })?;
+                let all = child_frames(&view);
+                let inner: Vec<_> = all
+                    .iter()
+                    .filter(|frame| frame.parent == Some(frames[0].context))
+                    .collect();
+                ensure!(
+                    all.len() == 2
+                        && inner.len() == 1
+                        && inner[0].live
+                        && inner[0].crash.is_none()
+                        && inner[0].event_loop == frames[0].event_loop
+                        && outer_frames(&view) == frames,
+                    "The result's frame did not navigate in the child's event loop: {all:?}"
+                );
+                result_frame = Some(inner[0].context);
+            }
             // The host navigates the frame on, so the result becomes an inactive entry.
             text(
                 scoped(
@@ -5279,7 +5394,11 @@ fn frame_path_failure(
                 "The frame's last document kept the result: {last:?}"
             );
             ensure!(
-                *delegate.frame_requests.borrow() == path.frame_requests(),
+                requests_match(
+                    path,
+                    &delegate.frame_requests.borrow(),
+                    &path.frame_requests()
+                ),
                 "Unexpected frame site requests before the failure: {:?}",
                 delegate.frame_requests.borrow()
             );
@@ -5671,13 +5790,21 @@ fn frame_path_failure(
     }
     // The error page runs in a new event loop.
     if let Some(source) = &javascript_source {
-        let frames = child_frames(&view);
+        let frames = outer_frames(&view);
         ensure!(
             frames.len() == 1
                 && frames[0].pipeline == crashed_frame.0
                 && frames[0].event_loop.is_some()
                 && frames[0].event_loop != source.event_loop,
             "The frame's error page did not run in a new event loop: source={source:?}, frames={frames:?}"
+        );
+    }
+    // The result's own frame closed with the result's event loop. Only the error page is left.
+    if let Some(inner) = result_frame {
+        let frames = child_frames(&view);
+        ensure!(
+            frames.len() == 1 && frames.iter().all(|frame| frame.context != inner),
+            "The result's frame outlived the failure: {frames:?}"
         );
     }
     // The parent's load event no longer waits for the frame's first navigation.
@@ -5743,7 +5870,8 @@ fn frame_path_failure(
         | FramePath::Loaded
         | FramePath::JavaScriptUrl
         | FramePath::JavaScriptUrlEntry
-        | FramePath::JavaScriptUrlFirst => ensure!(
+        | FramePath::JavaScriptUrlFirst
+        | FramePath::JavaScriptUrlNested => ensure!(
             delegate.held.borrow().is_empty(),
             "Unexpected withheld request"
         ),
@@ -5815,7 +5943,11 @@ fn frame_path_failure(
     // as the parent's view above shows.
     if path.javascript_url() {
         ensure!(
-            *delegate.frame_requests.borrow() == path.frame_requests(),
+            requests_match(
+                path,
+                &delegate.frame_requests.borrow(),
+                &path.frame_requests()
+            ),
             "The error page requested from the frame's site: {:?}",
             delegate.frame_requests.borrow()
         );
@@ -6015,8 +6147,11 @@ fn frame_path_failure(
                 "loaded child navigated itself to a javascript: URL, the result replaced the child's document in a new pipeline in the child's event loop and ran once, the result failed with that event loop, error page in a new event loop replaced the result without rendering it again or running its script and its load data held neither the result nor its Content-Type header, frame load event fired, history unchanged, reload of the view loaded the child's original source without the result, new URL recovers"
             }
         }
-        FramePath::JavaScriptUrlEntry | FramePath::JavaScriptUrlFirst => {
-            let entry = path == FramePath::JavaScriptUrlEntry;
+        FramePath::JavaScriptUrlEntry
+        | FramePath::JavaScriptUrlFirst
+        | FramePath::JavaScriptUrlNested => {
+            let nested = path == FramePath::JavaScriptUrlNested;
+            let entry = nested || path == FramePath::JavaScriptUrlEntry;
             let crash = crashed_frame.0;
             // Back within the frame rebuilds the entry before the error page. In the entry
             // layout that is the first document, because recovery removed the result's entry.
@@ -6041,7 +6176,7 @@ fn frame_path_failure(
             let mut requests = path.frame_requests();
             requests.push((rebuilt.to_owned(), false));
             ensure!(
-                *delegate.frame_requests.borrow() == requests,
+                requests_match(path, &delegate.frame_requests.borrow(), &requests),
                 "Back rendered the result again or fetched an unexpected document: {:?}",
                 delegate.frame_requests.borrow()
             );
@@ -6077,19 +6212,44 @@ fn frame_path_failure(
                 &back_view,
             )?;
             ensure!(
-                *delegate.frame_requests.borrow() == requests
+                requests_match(path, &delegate.frame_requests.borrow(), &requests)
                     && delegate.active.get() == Some(parent)
                     && delegate.generation.get() == ticket.generation
                     && !delegate.crashed.get(),
                 "Frame traversal rendered the result again or changed the parent's scope"
             );
+            // No traversal named a closed pipeline: no engine error, no second notice, and no
+            // frame of the result came back with the rebuilt document.
+            if nested {
+                let late_errors = engine_errors.0.borrow()[errors_before_release..].to_vec();
+                ensure!(
+                    late_errors.is_empty(),
+                    "A traversal raised engine errors: {late_errors:?}"
+                );
+                frame_notice(
+                    &delegate.frame_failures.borrow(),
+                    parent,
+                    &failed_frame,
+                    failure,
+                )?;
+                let frames = child_frames(&view);
+                ensure!(
+                    frames.len() == 1
+                        && frames
+                            .iter()
+                            .all(|frame| Some(frame.context) != result_frame),
+                    "A traversal restored the result's frame: {frames:?}"
+                );
+            }
             load(
                 servo,
                 &view,
                 deadline,
                 "/after-frame-javascript-url-history-failure",
             )?;
-            if entry {
+            if nested {
+                "the result replaced the frame's second history entry and held a frame of its own in the child's event loop, that frame navigated to a second page and added a history entry, the host navigated the child on, the result failed as an inactive entry with the child's event loop, the error page replaced the last entry without a request from the frame's site, recovery removed the result's entry and the result frame's entry so the history is two entries shorter, back rebuilt the first document and not the result or its frame, forward restored the error page, no result image request, message, or frame page request followed, no traversal named a closed pipeline, new URL recovers"
+            } else if entry {
                 "the result replaced the frame's second history entry and a history diff entered it, the host navigated the frame on, the result failed as an inactive entry with the frame's event loop, the error page replaced the last entry without a request from the frame's site, recovery removed the result's entry so the history is one entry shorter, back rebuilt the first document and not the result, forward restored the error page, no result image request or message followed, new URL recovers"
             } else {
                 "the result replaced the frame's first history entry and no diff entered it, the host navigated the frame on, the result failed as an inactive entry with the frame's event loop, the error page replaced the last entry without a request from the frame's site, recovery kept the entry and dropped the result from its reload data, back rebuilt the entry from the frame's own source and not the result, forward restored the error page, no result image request or message followed, new URL recovers"
@@ -6924,6 +7084,33 @@ fn child_frames(view: &WebView) -> Vec<ChildFrame> {
             },
         )
         .collect()
+}
+
+// The child frames that no other child frame holds: the view's own frames, without the frames of
+// a `javascript:` URL result.
+fn outer_frames(view: &WebView) -> Vec<ChildFrame> {
+    let frames = child_frames(view);
+    frames
+        .iter()
+        .filter(|frame| {
+            !frames
+                .iter()
+                .any(|other| Some(other.context) == frame.parent)
+        })
+        .cloned()
+        .collect()
+}
+
+// The frame site's requests as the layout expects them. The nested result's image and its frame's
+// first page load together, so that layout compares them in any order.
+fn requests_match(path: FramePath, actual: &[(String, bool)], expected: &[(String, bool)]) -> bool {
+    let mut actual = actual.to_vec();
+    let mut expected = expected.to_vec();
+    if path == FramePath::JavaScriptUrlNested {
+        actual.sort();
+        expected.sort();
+    }
+    actual == expected
 }
 
 fn same_frames(left: &[ChildFrame], right: &[ChildFrame]) -> bool {
@@ -13549,6 +13736,20 @@ fn frame_path_cases(
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-sibling-third-loop-failure: PASS ({detail})");
+    // A `javascript:` URL result that holds a frame of its own, which navigated, is an inactive
+    // history entry of a cross-site frame when its event loop fails. The frame's diff lies
+    // between the result's entries.
+    let detail = frame_path_failure(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        multiprocess,
+        (failure, recovered),
+        FramePath::JavaScriptUrlNested,
+        ParseFailure::ScriptThread,
+    )?;
+    println!("S1 frame-javascript-url-nested-failure: PASS ({detail})");
     Ok(())
 }
 
@@ -14329,7 +14530,7 @@ fn process_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 70;
 const FRAME_CASES: usize = 19;
-const FRAME_PATH_CASES: usize = 15;
+const FRAME_PATH_CASES: usize = 16;
 const PROCESS_CASES: usize = 81;
 
 enum ScopePart {

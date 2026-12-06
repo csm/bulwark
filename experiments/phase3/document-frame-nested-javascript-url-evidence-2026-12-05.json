@@ -1,0 +1,213 @@
+{
+  "recorded_utc": "2026-12-05",
+  "scope": "Next step 10 of the handoff: a crash fixture for a javascript: URL result in a cross-site frame, where the result has a frame of its own that navigates after it loads. The case passed with the unchanged patch on its first run, so it is checked in as a shared case in frame-paths, with no exit or kill variants.",
+  "baseline": {
+    "head": "38b3b61"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "source_reading": "contained_failed_frames collects the failed event loop's inactive pipelines. For a pipeline whose load data holds a javascript: URL result in a child frame, nested = descendant_browsing_contexts(pipeline_id) lists the browsing contexts under that document's pipelines, and inside selects the document's own Pipeline and Hash diffs and the BrowsingContext diffs of those contexts. drop_javascript_url_entry passes inside to remove_document_entries, which removes the diff that enters the result, the diffs that inside selects between the entries that show it, and the diff that leaves it, which then starts from the entry before the result. A second path removes a frame's own diffs: the failure closes the result's frame with the result's pipelines, and ConstellationWebView::close_browsing_context calls remove_entries_for_browsing_context. Source reading alone does not show which path acts, so the case observed first."
+  },
+  "new_cases": {
+    "frame-paths": [
+      "frame-javascript-url-nested-failure"
+    ],
+    "frames": [],
+    "processes": [],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 19,
+        "frame-paths": 16,
+        "total": 105,
+        "was": 104
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 19,
+        "frame-paths": 16,
+        "processes": 81,
+        "total": 186,
+        "was": 185
+      }
+    }
+  },
+  "layout": "FramePath::JavaScriptUrlNested, the entry layout of frame-javascript-url-entry-failure with a different result. The cross-site child's first document (/frame-javascript-url-entry-first) pushes its second (/frame-javascript-url-entry-second) when the parent posts 'next'. The second document navigates itself to JS_NESTED_URL when the parent posts 'navigate-nested'. The result holds a marker, an image (/js-frame-result-image), a script that posts one message to the parent, and an <iframe src=/frame-javascript-url-grand-first> of the child's own site. The result's script sets that frame's src to /frame-javascript-url-grand-second when the parent posts 'grand', because the host cannot evaluate in the child. The host then sets the child's src to /frame-javascript-url-entry-last, so the result is an inactive entry. The failure is the child's script-thread unwind through the same probe as frame-javascript-url-entry-failure. The image request and the result frame's first request race, so this layout compares the frame site's requests in any order (requests_match). The helper outer_frames drops the result's own frame from the child frames list for the checks that expect one frame.",
+  "observation": {
+    "before_failure": "Parent history length by step, read through the parent's view script: 1 after the first document, 2 after the second, 2 after the result (the result replaced the second entry, one message counted, three load events), 3 after the result's frame navigated, 4 after the host navigated the child on. The child frames probe listed two frames while the result was current: the child and its frame, which was live, not pending, and in the child's event loop. After the frame's navigation the frame had a new pipeline in the same event loop. The frame site had seen the first and second documents, the result's image, the frame's first and second pages, and the last document, once each, none with a Content-Type header.",
+    "failure": "One frame notice with the failure reason and a one-step complete path naming the child, the current pipeline in pipeline_id and in the path's last step. Eight parent callbacks released, the retained reply delivered, parent-loop popup scope kept, no crash notification for the parent. The result's frame was gone from the child frames probe (one frame, the error page) and the error page ran in a new event loop.",
+    "after_failure": "The parent's view reads history length 2 (was 4): the result's entry and the result frame's entry are both gone. The error page's load data names the last document's URL, with no javascript: URL result and no Content-Type header. The host saw no new request from the frame site, no second message, and no engine error.",
+    "traversal": "Back rebuilt the child's first document (history length 2, one more request for /frame-javascript-url-entry-first), with no result, image request, or frame page request. Forward restored the error page. The child frames probe listed one frame after both traversals. The servo delegate reported no engine error and the parent's delegate had one frame notice and no crash after both traversals. Back, then forward, then a new URL recovered.",
+    "summary": "No observation differed from the step's expectation, so no baseline constant exists and the proposed change is empty."
+  },
+  "controls": {
+    "note": "The edits ran in a scratch preparation of the unchanged patch (target/phase3-control-nested), as direct runs of private binaries. The fixture there was the checked-in fixture, except that the third control also had an isolation hook (environment variable E4_NESTED_FIRST, not checked in) that runs the new case first and alone and returns.",
+    "edit_one": {
+      "edit": "servo-constellation/constellation.rs, contained_failed_frames: self.descendant_browsing_contexts(pipeline_id) becomes Vec::new(), so inside selects no BrowsingContext diff of the result's frame.",
+      "edited_file_sha256_before": "fd4f627c3a247384fe6f3fb63e1d7253b2323ae09283b4361623717a5370730c",
+      "edited_file_sha256_after": "44b7474ee256b034e449748c5b6cbcfa089255fae5b605be8307f18837b49fef",
+      "binary_sha256": "f23b1cec85e115990d1bd522b19471b264d139a582afe9d26279eff49bb1c9ea",
+      "result": "NOT DETECTED. frame-paths passed in all six runs (three single-process, three multiprocess), and frames (both modes), processes (multiprocess), and documents (single-process) passed once. The edit leaves the case passing, because the second path removes the result frame's diff when its browsing context closes. The nested selection is redundant for this layout, so no case detects the edit."
+    },
+    "edit_two": {
+      "edit": "servo-constellation/constellation_webview.rs, ConstellationWebView::close_browsing_context: the call to remove_entries_for_browsing_context becomes let _ = browsing_context_id; (the control of the navigated nested frame cases), with the unchanged inside selection.",
+      "edited_file_sha256_before": "0d6de5dec90c770ecc6d16e6193c06e4a5e6f4bfe40f3a351b142baa3c2253cf",
+      "edited_file_sha256_after": "09377112fe62bd7917f15d0ca4b83544089bbae4daee3599c64304d30d9ce094",
+      "binary_sha256": "408c10d665f7e4fe5202a1ae7101b901e5faab539370ea9cd7915d5273e839c9",
+      "result": "frame-paths failed in all six runs with E4 process deadline exceeded after frame-child-same-site-navigation-failure, so at frame-traversal-failure, before the new case. The edit is not specific to the new case. It was not run against the new case alone."
+    },
+    "edit_both": {
+      "edit": "Both edits together, with the isolation hook.",
+      "binary_sha256": "b52563bb1d82f03857db9b814262c94633093a7ff454597e02d4d433b75297e2",
+      "result": "The new case failed in all six isolated runs (three single-process, three multiprocess) with E4 process deadline exceeded, so the log does not name the assertion. A copy with neither edit and the same hook (binary 80b1b960cd45f8740e268bb8eae3cab5f98bd34e88775dbb238d113a76e13973) passed all four runs it was given (two in each mode). The failing step was not diagnosed. So the case detects the removal of both paths together, and only together."
+    }
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "15ca520e1673e6973be4bf62efd152048b3a870865a8d40bd397b1a2b0ed3742",
+    "runner_sha256": "3f4c972813e9bec7f1e361fe8c54545c71a80372697c45a2c26c73c6c32f209c",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "0b957635744690720bb12c7822de12d7d8202b4ac44a19784e077ab14a4f6d83",
+    "note": "The native runs, the direct runs, the controls (apart from the hook), and the runner tests used these files; the runner's results record the same fixture hash."
+  },
+  "native_runs": {
+    "binary_sha256": "921dc87507313b95aa27b5e503b90b186641cf27249240fe100cb768954ad7fc",
+    "preparation": "target/phase3-document-backend",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 105,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 105,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 105,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "1:55",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          9.1,
+          9.1,
+          9.1
+        ],
+        "frames": [
+          12.8,
+          12.8,
+          12.8
+        ],
+        "frame-paths": [
+          13.7,
+          13.8,
+          13.7
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 186,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 186,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 186,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "10:44",
+      "part_seconds_log_span": {
+        "documents": [
+          60,
+          59,
+          60
+        ],
+        "frames": [
+          45,
+          45,
+          45
+        ],
+        "frame-paths": [
+          46,
+          46,
+          46
+        ],
+        "processes": [
+          58,
+          58,
+          58
+        ]
+      },
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          59.6,
+          59.7,
+          59.9
+        ],
+        "frames": [
+          45.7,
+          45.8,
+          45.7
+        ],
+        "frame-paths": [
+          47.0,
+          47.1,
+          47.2
+        ],
+        "processes": [
+          59.6,
+          59.6,
+          59.6
+        ]
+      },
+      "direct_run_wall_seconds": {
+        "frame-paths": 47.1
+      }
+    },
+    "previous_part_seconds_log_span": {
+      "frames": 45,
+      "processes": 57,
+      "documents": 60,
+      "frame_paths": 43
+    }
+  },
+  "local_checks": {
+    "runner_tests": "12 tests passed (111 seconds, without -v, with the final runner and test files)",
+    "cargo_fmt_check": "passed (rustfmt --check of document_scope.rs)",
+    "python_syntax": "passed (py_compile of the runner and its tests)",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate passed; the E4 crate had no warning",
+    "git_diff_check": "passed"
+  }
+}

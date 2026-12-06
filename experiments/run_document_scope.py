@@ -66,6 +66,7 @@ FRAME_PATH_CASES = {
     "frame-view-crash-history", "frame-three-step-path-failure",
     "frame-parent-loop-pending-failure", "frame-sibling-pending-failure",
     "frame-sibling-failed-loop-failure", "frame-sibling-third-loop-failure",
+    "frame-javascript-url-nested-failure",
 }
 PROCESS_CASES = {
     "content-process-failure", "content-process-kill", "shared-process-close",
