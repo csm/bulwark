@@ -1,0 +1,197 @@
+{
+  "recorded_utc": "2026-12-06",
+  "scope": "Next step 17 of the handoff: apply the 2026-12-06 owner decision that history eviction and document discard drop a javascript: URL result, as crash recovery does. Flip EVICTED_RESULT_RENDERS_AGAIN to false, add a discard fixture for a javascript: URL result with the unload-listener trigger of step 16, run two controls, and run every part in both modes.",
+  "baseline": {
+    "head": "82c34c6"
+  },
+  "engine_patch": {
+    "patch_sha256": "e52b0070fa41f644ec585e03fd8c3e02dea2ca459044222c1c5083edeeb0395f",
+    "previous_patch_sha256": "d96a08f50be7af00b28725f8a602e29b41ad29876c347a507cff18aa328a310d",
+    "changed": true,
+    "change": "servo-constellation/constellation.rs: trim_history pushes NeedsToReload::Yes(evicted_id, Self::without_javascript_result(load_data)), and handle_discard_document stores NeedsToReload::Yes(pipeline_id, Self::without_javascript_result(load_data)). One line each, the edits that step 6 proposed and trialled. The patch gains two hunks, @@ -5698,7 +6683,7 @@ and @@ -6059,7 +7099,7 @@, inserted in file order. No line count changed, so no other hunk header moved.",
+    "patched_constellation_sha256": "8562282ef8c9ff925984d3ccdd2fc7f8b0f5ab5b01e8b8966040cb38c5179336",
+    "preparation": "A dry run of patch -p1 -F 0 on fresh copies of the registry packages printed only 'patching file' lines (no fuzz or offset). A fresh preparation (target/phase3-document-backend) then applied the changed patch, exit 0. The previous preparation was moved to target/phase3-document-backend-step16-old first."
+  },
+  "prediction": {
+    "written_before_first_run": true,
+    "text": "Step 17 prediction, written after reading the patch and before the first run.\n\nEngine change: trim_history and handle_discard_document pass the stored load data through Self::without_javascript_result, so a history entry that eviction or discard closes keeps no js_eval_result and no Content-Type request header. Back to such an entry then reaches the NeedsToReload::Yes arm of activate_history_entry_in_browsing_context with load data whose URL is the result's URL (the source document's URL), so the script thread fetches that URL instead of building the result.\n\n1. javascript-url-evicted-entry with EVICTED_RESULT_RENDERS_AGAIN = false passes in both modes with the step-6 scratch trial's observation: back to the evicted entry shows the marker /js-evict-source, the state 3|https://bulwark.invalid/js-evict-source|/js-evict-source|false, the evict request list source, image, second, third, source (five requests, none with a Content-Type header), and one console message in the whole case (no second image request, no second message).\n\n2. New case, frame layout in frame-paths, last after frame-sandboxed-discarded-entry, shared only, a view of its own. A cross-site frame (frame site, no sandbox attribute) at /frame-javascript-url-discard-first navigates itself to a javascript: URL when the parent posts navigate. The result replaces the first entry (history length 1), posts js-discard-result once, requests its image once, and has an unload listener that posts unload to the parent. The live result's load data (frame load data probe) holds the result and a Content-Type header. The host sets the iframe's src to /frame-javascript-url-discard-second: history length 2, the result's listener posts unload once, and the engine discards the result (DiscardDocument). After back, the frame has a new pipeline (not the result's), the rebuilt page is the frame's first page fetched again: the parent's view reads /frame-javascript-url-discard-first|3|2|SecurityError|1|1 (no load event at the iframe on back, as in step 16; one result message; one unload), the frame site's requests are first, image, second, first, all without a Content-Type header, and the load data probe reads the first page's URL with no result and no Content-Type header. No notice, crash, or engine error.\n\n3. Control (a), the patch without the trim_history line: javascript-url-evicted-entry fails at its named assertion \"Back to the evicted entry did not behave as recorded (renders the result again: false)\", printing the marker js-evict-result, the state 3|https://bulwark.invalid/js-evict-source|js-evict-result|true, a second image request, and two console messages (the step-6 baseline observation). The new discard case passes under it.\n\n4. Control (b), the patch without the handle_discard_document line: the new case fails at its named assertion for the rebuilt entry, because back renders the result again from the stored load data: a second result message (jsResults 2), no new request for the first page, and the load data probe shows the result and the Content-Type header. A second image request is likely but not certain (image cache). javascript-url-evicted-entry passes under it.\n\n5. No other case's observation changes. No other fixture entry that eviction or discard closes holds a javascript: URL result (the inherited sandbox evicted entries and the sandboxed discard entry hold ordinary loads).\n",
+    "sha256_of_scratch_file": "5db14743c8f9d6610af3538db1bb39d7f83e9543ebc2cbc42d8c9b065fc23f8b",
+    "held": true,
+    "note": "Every predicted value held, in every run of both modes: the evicted entry case with the step-6 trial values, the discard case's views, requests, and load data, control (a) at the evicted entry assertion with the step-6 baseline values, and control (b) at the discard assertion. Under control (b) the image was requested a second time (the prediction called that likely, not certain). No other case's PASS detail changed."
+  },
+  "trigger": "The page action of step 16: the result's own markup adds an unload listener, so the result document is not salvageable. When the host sets the iframe's src, change_session_history sends UnloadDocument, Document::unload fires unload, and unloading_cleanup_steps sends DiscardDocument. handle_discard_document stores NeedsToReload::Yes with the result's load data, now without the result, and closes the pipeline. The case waits for the listener's message and settles 100 ms before back.",
+  "new_cases": {
+    "frame-paths": [
+      "frame-javascript-url-discarded-entry"
+    ],
+    "frames": [],
+    "processes": [],
+    "documents": [],
+    "changed_cases": {
+      "javascript-url-evicted-entry": "EVICTED_RESULT_RENDERS_AGAIN is false: back must fetch the source page and must not render the result again. Its PASS detail now begins 'required by the owner's 2026-12-06 decision that eviction drops a javascript: URL result' instead of 'recorded baseline of the unchanged patch, not a requirement (...)'. The case name, markers, and failure text are unchanged."
+    },
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 22,
+        "frame-paths": 20,
+        "total": 112,
+        "was": 111
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 22,
+        "frame-paths": 20,
+        "processes": 81,
+        "total": 193,
+        "was": 192
+      }
+    }
+  },
+  "placement": "A frame layout in frame-paths, last after frame-sandboxed-discarded-entry, shared only, no exit or kill variants. At the previous checkpoint frame-paths had the most headroom (multiprocess 52.5 to 52.6 of 80 s, about 27 s), against frames about 24, processes about 21, and documents about 20. The frame layout also lets the frame load data probe read the rebuilt entry's load data, which the top-level evicted case cannot.",
+  "layout": "A fresh view at https://bulwark.invalid/frame-javascript-url-discard-parent with <iframe onload=... src='https://frame-site.invalid/frame-javascript-url-discard-first'> (no sandbox attribute). The first page navigates itself to a javascript: URL when the parent posts navigate. The result has <h1>JS discard result</h1>, an image /js-discard-result-image of the frame site, a script that sets window.marker and posts js-discard-result, and an unload listener that posts unload. The parent counts result messages (jsResults) and unload messages (frameUnloads) apart from the frame's state. The host sets the iframe's src to /frame-javascript-url-discard-second, then goes back. A guard checks that the result's markup, the image path, and the parent's listener agree.",
+  "observation": {
+    "first_page": "/frame-javascript-url-discard-first|1|1|SecurityError|undefined|undefined",
+    "result": "/frame-javascript-url-discard-first|2|1|SecurityError|1|undefined. The result is a new pipeline, live; its image was requested once; the load data probe reads the result and a Content-Type header.",
+    "second_page": "/frame-javascript-url-discard-second|3|2|SecurityError|1|1: the result's unload listener posted once.",
+    "after_back": "The frame's pipeline is new (not the result's), live, no crash, no pending pipeline. View /frame-javascript-url-discard-first|3|2|SecurityError|1|1 (back fires no load event at the iframe). Frame site requests: first, image, second, first, none with a Content-Type header. The load data probe reads https://frame-site.invalid/frame-javascript-url-discard-first with no result and no Content-Type header. No notice, crash, or engine error.",
+    "evicted_entry": "Back to the evicted entry: marker /js-evict-source, state 3|https://bulwark.invalid/js-evict-source|/js-evict-source|false, requests source, image, second, third, source (none with a Content-Type header), one console message. The step-6 scratch trial recorded the same values.",
+    "both_modes": "The same values in single-process and multiprocess mode, in every run."
+  },
+  "controls": [
+    {
+      "name": "(a) the patch without the trim_history line",
+      "edit": "In a scratch preparation of the changed patch (target/scratch-ctl17a, not checked in), trim_history's line restored to NeedsToReload::Yes(evicted_id, load_data) in the copied constellation.rs.",
+      "diff": "6686c6686\n<             dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, Self::without_javascript_result(load_data))));\n---\n>             dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, load_data)));\n",
+      "diff_sha256": "cfada38bd201cd4922842a110c50369cc35768c338dab4d5252d35207ff9173a",
+      "edited_file_sha256": "883b1357f9bcfe4f660da4b75cd436b59f91b4d2b619c01c6e9140437e55056f",
+      "control_binary_sha256": "ec5feea774da6418d6adb0c9efc99f215c8a6a65aea5b18d1c915e08828e3f1a",
+      "direct_runs": "Six direct runs of frames (three single-process, 10 to 15 s wall; three multiprocess, 33 s wall), each exit 1 after 13 passing cases. One direct run of frame-paths in each mode, exit 0, 20 cases: the discard case passes under this control.",
+      "result": "DETECTED in all six runs at the named assertion of javascript-url-evicted-entry, with the step-6 baseline values: Error: Back to the evicted entry did not behave as recorded (renders the result again: false): \"js-evict-result\" \"3|https://bulwark.invalid/js-evict-source|js-evict-result|true\" [(\"/js-evict-source\", false), (\"/js-evict-result-image\", false), (\"/js-evict-second\", false), (\"/js-evict-third\", false), (\"/js-evict-result-image\", false)] [\"js-evict-result-ran\", \"js-evict-result-ran\"]"
+    },
+    {
+      "name": "(b) the patch without the handle_discard_document line",
+      "edit": "In a scratch preparation of the changed patch (target/scratch-ctl17b, not checked in), handle_discard_document's line restored to NeedsToReload::Yes(pipeline_id, load_data) in the copied constellation.rs.",
+      "diff": "7102c7102\n<                     NeedsToReload::Yes(pipeline_id, Self::without_javascript_result(load_data)),\n---\n>                     NeedsToReload::Yes(pipeline_id, load_data),\n",
+      "diff_sha256": "17c5d585f1c6b99746a2cc5f56d600873ff0643a32bff4899d42084ce9e0be53",
+      "edited_file_sha256": "6c38b6321b3cf9eeff5a25840ff7685d32457d76174d8d4ec83290d054b971f6",
+      "control_binary_sha256": "7bb4900798b9c6585348ffbce537e9fc5e26e4ffab77e20cb49ffbdc06ffdcf2",
+      "direct_runs": "Six direct runs of frame-paths (three single-process, 15 to 18 s wall; three multiprocess, 54 s wall), each exit 1 after 19 passing cases. One direct run of frames in each mode, exit 0, 22 cases: the evicted entry case passes under this control.",
+      "result": "DETECTED in all six runs at the named assertion of frame-javascript-url-discarded-entry: back made a new pipeline (so the engine discarded the result), and the rebuilt document rendered the result again: a second result message (jsResults 2, the frame state stays the second page's path), a second image request, no fetch of the first page, and load data that holds the result and the Content-Type header. The pipeline id in the message varies between runs; otherwise the text is the same in all six: Error: The rebuilt discarded entry rendered the javascript: URL result again: expected \"/frame-javascript-url-discard-first|3|2|SecurityError|1|1\", got String(\"/frame-javascript-url-discard-second|3|2|SecurityError|2|1\"), requests [(\"/frame-javascript-url-discard-first\", false), (\"/js-discard-result-image\", false), (\"/frame-javascript-url-discard-second\", false), (\"/js-discard-result-image\", false)], load data ((1,102), \"https://frame-site.invalid/frame-javascript-url-discard-first\", Some(\"<h1>JS discard result</h1><img src=/js-discard-result-image><script>window.marker=\\\"js-discard-result\\\";parent.postMessage(\\\"js-discard-result\\\",\\\"*\\\");addEventListener(\\\"unload\\\",()=>parent.postMessage(\\\"unload\\\",\\\"*\\\"))</script>\"), Some(\"text/html; charset=utf-8\"))"
+    }
+  ],
+  "observation_changes": {
+    "method": "The PASS markers of every case in the three repeats of each mode against the step-16 runner results of the same host (binary 3dd153ee...), with timing values (us, ms) normalized.",
+    "result": "Only javascript-url-evicted-entry (the flipped constant and its PASS detail), the new case, and the frame-paths summary count differ. No other case's observation changed in either mode.",
+    "reason": "No other fixture entry that eviction or discard closes holds a javascript: URL result. The inherited sandbox evicted entries and the sandboxed discard entry hold ordinary loads, for which without_javascript_result changes nothing."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "634d371ee14efaf2d1583008aadf7a930c88f149cd9456e9f5b00166ddeb8470",
+    "previous_fixture_sha256": "a2fc957dac56611d00706f9de0cab554dd510aa732c3e897ab8366eafda84809",
+    "runner_sha256": "54def3f6b36c2f833d3444799b3f5416933083f98cd1aebf83d178ea8ffcb45b",
+    "runner_tests_sha256": "578e42d3cd99cc2b685ba8aac66cb6f78d359bc6d28a71ad31cdabebfdaa44ad",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "note": "One build and one set of files for every recorded run of the changed build, clippy, and the unit tests."
+  },
+  "native_runs": {
+    "binary_sha256": "908ffdc79432c759ecf42a11af86c25262fb7899c9d1b1a1fd733ca9d63d19a5",
+    "binary_note": "Build 49 s (servo crates rebuilt for the new preparation path), exit 0. Copied to target/bulwark-experiment-e4-step17 before the control builds, and restored to target/debug afterwards (hash checked).",
+    "preparation": "target/phase3-document-backend",
+    "direct_runs": "Before the runner: one direct run each of frame-paths and frames in each mode (exit 0; single-process 18 s and 16 s wall, multiprocess 52 s and 55 s wall, 20 and 22 cases). Both cases passed on their first run.",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        112,
+        112,
+        112
+      ],
+      "wall_time": "2:09",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          11.5,
+          8.9,
+          8.9
+        ],
+        "frames": [
+          15.5,
+          15.5,
+          15.6
+        ],
+        "frame-paths": [
+          15.1,
+          15.1,
+          15.0
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        193,
+        193,
+        193
+      ],
+      "wall_time": "11:24",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          59.7,
+          59.7,
+          59.7
+        ],
+        "frames": [
+          54.6,
+          54.5,
+          54.5
+        ],
+        "frame-paths": [
+          52.7,
+          52.8,
+          52.8
+        ],
+        "processes": [
+          58.3,
+          58.2,
+          58.3
+        ]
+      }
+    },
+    "results_sha256": {
+      "single": "90c92d4d66d360e745015c1c0b77f8b8e16bc029292efd9e742cb897959803ed",
+      "multiprocess": "f15702cc1506b927cd5042ed1b0600179b34971fb6c1ef7f224b631c05bce565"
+    },
+    "previous_part_seconds_runner_elapsed": {
+      "single_process_frame_paths": 14.8,
+      "multiprocess_frame_paths": "52.5 to 52.6",
+      "multiprocess_frames": "54.3 to 55.8",
+      "multiprocess_documents": "58.8 to 60.2",
+      "multiprocess_processes": "58.0 to 58.7"
+    },
+    "timing_note": "The new case added about 0.2 s to multiprocess frame-paths and about 0.3 s to single-process frame-paths. frame-paths has about 27 s of headroom in multiprocess mode, frames about 25, processes about 22, and documents about 20. The first single-process documents repeat was slow again (11.5 against 8.9). No deadline changed and no part was split. Log spans were not computed."
+  },
+  "local_checks": {
+    "runner_tests": "12 tests passed (121 seconds, with -v, exit 0)",
+    "cargo_fmt_check": "cargo fmt --check at the repository root, exit 0 (after one cargo fmt pass before the first build)",
+    "python_syntax": "py_compile of the runner and its tests, exit 0",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate, exit 0 (31 s). The E4 crate had no warning; servo and servo-script printed their existing warnings.",
+    "git_diff_check": "passed (exit 0)",
+    "not_run": "The Markdown link check (a local script, not a repository file), the portable tests, and portable Clippy. The controls were not run through the runner."
+  },
+  "what_remains": "A discarded top-level javascript: URL result, a frame's evicted result, a discard inside a nested frame, and a same-site frame have no fixture. The controls are direct runs of private binaries, not control-mode runs (next step 20). The popup crash origin decision is next step 18."
+}

@@ -2159,6 +2159,15 @@
          self.send_message_to_pipeline(
              pipeline_id,
              ScriptThreadMessage::Reload(pipeline_id),
+@@ -5698,7 +6683,7 @@
+                 continue;
+             };
+
+-            dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, load_data)));
++            dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, Self::without_javascript_result(load_data))));
+             self.close_pipeline(
+                 evicted_id,
+                 DiscardBrowsingContext::No,
 @@ -5840,10 +6825,65 @@
          }
      }
@@ -2225,6 +2234,15 @@
      }
 
      /// Handle updating the size of a browsing context.
+@@ -6059,7 +7099,7 @@
+             Some(webview) => {
+                 webview.session_history.replace_reloader(
+                     NeedsToReload::No(pipeline_id),
+-                    NeedsToReload::Yes(pipeline_id, load_data),
++                    NeedsToReload::Yes(pipeline_id, Self::without_javascript_result(load_data)),
+                 );
+             },
+             None => {
 --- a/servo-constellation/constellation_webview.rs
 +++ b/servo-constellation/constellation_webview.rs
 @@ -5,6 +5,7 @@

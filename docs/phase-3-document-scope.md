@@ -1969,14 +1969,14 @@ The controls show that the removal and the reload-data fallback are each detecte
 ### Evicted JavaScript URL entry
 
 The owner's 2026-11-24 decision on the `javascript:` URL crash rule and the history drop covers crash recovery only.
-History eviction is a second way to close an entry's pipeline. The patch does not change it.
-The source reading found where the result survives:
+History eviction is a second way to close an entry's pipeline. Until the 2026-12-06 decision the patch did not change it.
+The source reading at the evicted entry checkpoint (patch `8e266d89…`) found where the result survives:
 
 - `trim_history` closes the pipelines of the entries beyond `session_history_max_length`. For each one, `refresh_load_data` copies the pipeline's load data, with its `js_eval_result`, and the entry becomes `NeedsToReload::Yes` with that copy.
 - Back to the entry reaches `activate_history_entry_in_browsing_context`. It passes the stored load data to `new_pipeline` as it is. The script thread builds the document from `js_eval_result` and fetches nothing.
 - `handle_discard_document` keeps the load data in the same way. It has no fixture.
 
-The patch drops the result only in `without_javascript_result`, which the crash load, `drop_javascript_url_entry`, and the history list in `contained_failed_frames` use. Eviction and discard do not.
+The patch dropped the result only in `without_javascript_result`, which the crash load, `drop_javascript_url_entry`, and the history list in `contained_failed_frames` use. Eviction and discard did not. They do now (see below).
 The fixture was written to observe this first.
 
 `javascript-url-evicted-entry` runs in `frames`, in a fresh view of its own, after the frame history cases. It uses the setup of `inherited-sandbox-evicted-entry`.
@@ -1995,9 +1995,7 @@ Observed with the unchanged patch (hash `8e266d89…`): back to the evicted entr
 - No crash notification or frame notice follows, and an independent view stays usable.
 
 This is the defect that the crash rule removed from recovery. A top-level result renders again, with its script and its requests, after back.
-The owner has not decided whether eviction must also drop the result, so the patch is unchanged and the case does not require a drop.
-The checked-in case asserts the current behavior as a recorded baseline. The constant `EVICTED_RESULT_RENDERS_AGAIN` is `true`, the PASS detail says that the baseline is not a requirement, and the failure text prints what the constant expects.
-If the owner decides that eviction drops the result, the patch change flips the constant and the case then requires the fetch instead.
+At that checkpoint the owner had not decided whether eviction must also drop the result, so the patch was unchanged and the case asserted the observed behavior as a recorded baseline, with the constant `EVICTED_RESULT_RENDERS_AGAIN` `true`.
 
 The proposed patch change is one line in each of two places in `servo-constellation/constellation.rs`. `trim_history` passes the evicted load data through `Self::without_javascript_result`, and `handle_discard_document` does the same.
 The rebuilt entry then fetches the entry's own URL without the result and without its `Content-Type` header, as the first-entry fallback does after recovery.
@@ -2009,6 +2007,37 @@ That edit is also the control of the checked-in baseline. The checked-in fixture
 Each run named the assertion: back to the evicted entry did not behave as recorded, and it printed the observed marker `/js-evict-source`, the state `3|https://bulwark.invalid/js-evict-source|/js-evict-source|false`, five requests ending with a second request for the source page, and one console message.
 No diagnostic copy was needed, because the case reports its observations.
 The [evidence](../experiments/phase3/document-evicted-javascript-url-evidence-2026-12-03.json) has the diffs, the hashes, and the runs.
+
+The owner decided on 2026-12-06 that eviction and document discard must drop the result, as crash recovery does (see the [Phase 3 plan](phase-3-plan.md#recorded-decisions-2026-12-06)). The patch now has the proposed change: `trim_history` and `handle_discard_document` pass the load data through `Self::without_javascript_result`, one line each.
+The constant `EVICTED_RESULT_RENDERS_AGAIN` is `false`, so the case now requires that back to the evicted entry does not render the result again. Back must show the marker `/js-evict-source`, the state `3|https://bulwark.invalid/js-evict-source|/js-evict-source|false`, a fifth request that fetches the source page again without a `Content-Type` header, no second image request, and one console message in the whole case. The PASS detail names the decision. The case name, its markers, and its failure text are unchanged.
+The changed build observed exactly what the step-6 scratch trial recorded, in every run of both modes. The control is the patch without the `trim_history` line: see [Discarded JavaScript URL entry](#discarded-javascript-url-entry), which also covers the discard.
+
+### Discarded JavaScript URL entry
+
+Document discard is a third way to close an entry's pipeline. `handle_discard_document` replaces the entry's `NeedsToReload::No` with `NeedsToReload::Yes` and the pipeline's load data, as eviction does, and closes the pipeline. Before the 2026-12-06 change that load data kept the result and its `Content-Type` header. The patch now drops both there too.
+The trigger is the page action of [Discarded sandboxed frame entry](#discarded-sandboxed-frame-entry): a document with an `unload` listener is not salvageable, so its script thread sends `DiscardDocument` when the frame navigates on.
+
+The prediction was written before the first run. With the change, back fetches the frame's first page again, without the result and its header, in a new pipeline, and the result does not render again. The evicted entry case passes with the step-6 trial's values. Under the patch without the `trim_history` line, the evicted entry case fails at its named assertion with the step-6 baseline values. Under the patch without the `handle_discard_document` line, the new case fails at its named assertion, because back renders the result again. No other case changes. **The prediction held.**
+
+`frame-javascript-url-discarded-entry` runs last in `frame-paths` in both modes, after `frame-sandboxed-discarded-entry`. It is a shared case only, with no exit or kill variant, because no failure takes part. It uses a view of its own. `frame-paths` had the most headroom of the parts (about 27 seconds in multiprocess mode), and a frame layout lets the load data probe read the rebuilt entry.
+The parent's markup is `<iframe src=...>` for `/frame-javascript-url-discard-first` of the frame site, with no sandbox attribute. When the parent posts `navigate`, that page navigates itself to a `javascript:` URL, because the host has no evaluation path into the frame. The result has a marker, an image of the frame's site (`/js-discard-result-image`), a script that posts `js-discard-result` to the parent, and an `unload` listener that posts `unload`. The parent counts the result's messages and the `unload` messages apart from the frame's state. The fixture checks that the result's markup and the parent's listener agree.
+
+- Before the navigation, the parent's view reads `/frame-javascript-url-discard-first|1|1|SecurityError|undefined|undefined`.
+- After it, the view reads `/frame-javascript-url-discard-first|2|1|SecurityError|1|undefined`: the result replaced the first entry in a new pipeline, posted once, and requested its image once. The load data probe reads the result and a `Content-Type` header in the live result's load data.
+- The host sets the frame's `src` to `/frame-javascript-url-discard-second`. The view reads `/frame-javascript-url-discard-second|3|2|SecurityError|1|1`: the result's listener posted once, and the engine discarded the result.
+- After back, the frame's pipeline is new (not the result's), live, with no crash and no pending pipeline. The view reads `/frame-javascript-url-discard-first|3|2|SecurityError|1|1`: the rebuilt document is the frame's first page, and the result posted no second message. Back fires no load event at the iframe. The frame site's requests are the first page, the image, the second page, and the first page again, none with a `Content-Type` header. The load data probe reads the first page's URL, with no result and no `Content-Type` header.
+- The parent keeps its document and scope, with no notice, crash, or engine error.
+
+Each check after back is one named assertion, "The rebuilt discarded entry rendered the javascript: URL result again", which prints the view, the requests, and the load data.
+
+Two controls, each in a scratch preparation of the changed patch with one line of the copied `constellation.rs` restored (`target/scratch-ctl17a` and `target/scratch-ctl17b`, not checked in), as direct runs of private binaries.
+The patch without the `trim_history` line failed `javascript-url-evicted-entry` in all six direct runs of `frames` (three in each mode), after 13 passing cases, at its named assertion, "Back to the evicted entry did not behave as recorded (renders the result again: false)". It printed the step-6 baseline: the marker `js-evict-result`, the state `3|https://bulwark.invalid/js-evict-source|js-evict-result|true`, a second image request, and two console messages. `frame-paths` passed under it once in each mode.
+The patch without the `handle_discard_document` line failed `frame-javascript-url-discarded-entry` in all six direct runs of `frame-paths`, after 19 passing cases, at its named assertion. Back made a new pipeline, so the engine discarded the result, and the rebuilt document rendered the result again: the view read `/frame-javascript-url-discard-second|3|2|SecurityError|2|1` (a second result message, and no report from the first page), the requests ended with a second image request and no request for the first page, and the load data held the result and its `Content-Type` header. `frames` passed under it once in each mode.
+
+Every part ran in both modes with the changed patch, three repeats each, and every case passed. Against the previous checkpoint's runner results on the same host, only the evicted entry case's PASS detail, the new case, and the `frame-paths` count changed. No other fixture entry that eviction or discard closes holds a `javascript:` URL result.
+
+The case does not cover a discarded top-level result, a result in a frame's history that eviction closes, a discard inside a nested frame, or a same-site frame. The discard wait is the listener's message and a 100-millisecond settle, as in the sandboxed layout, and the case checks that back made a new pipeline. The result's `unload` listener is in the result's own markup, so a result without one is not discarded and stays live in history.
+The [evidence](../experiments/phase3/document-frame-javascript-url-discard-evidence-2026-12-06.json) has the prediction, the observations, the controls, the hashes, and the runs.
 
 ### JavaScript URL document at about:blank
 
@@ -2436,7 +2465,7 @@ Back reaches the start page with a fresh identity, the real origin, and no resul
 Forward restores the crash page with the failure reason, and back reaches the start page again.
 Every earlier identity is stale. A new URL recovers, and an independent view stays usable.
 The [frame history cases](#frame-history-with-a-javascript-url-entry) cover a `javascript:` URL entry in a frame's history, both an entry that a diff enters and a first entry that none enters.
-A [shared case](#evicted-javascript-url-entry) covers an entry that history eviction closed. Back renders the result again, and the owner has not decided whether eviction must drop it. Document discard has no fixture.
+A [shared case](#evicted-javascript-url-entry) covers an entry that history eviction closed, and [another](#discarded-javascript-url-entry) a frame's entry that document discard closed. Since the owner's 2026-12-06 decision both drop the result, and back fetches the entry's own URL.
 The third negative control in the [local evidence](#local-evidence) removes the top-level drop. Back then renders the result again.
 
 ## Pending process and recovery audit
@@ -2508,7 +2537,7 @@ The flags now travel in the load data that history keeps.
 A new case loads a page after a first failure, fails again, and goes back to the closed crash entry.
 It requires a rebuilt error page with the first failure reason. Reload must then restore the real origin and run the page's scripts.
 The previous patch is its negative control. It passes twenty-nine cases in each mode, and then reload from the rebuilt page has the origin `null`.
-History eviction and document discard keep load data in the same way. The [evicted entry case](#evicted-javascript-url-entry) covers eviction for a `javascript:` URL result. Document discard has no fixture.
+History eviction and document discard keep load data in the same way, but drop a `javascript:` URL result from it since the 2026-12-06 decision. The [evicted entry case](#evicted-javascript-url-entry) covers eviction for a top-level result, and the [discarded entry case](#discarded-javascript-url-entry) covers discard for a frame's result.
 
 ## Inherited sandboxing audit
 
@@ -2826,7 +2855,8 @@ Fixture markers establish test order, without authentication claims.
 | Frame history with a `javascript:` URL entry | A frame's `javascript:` URL result replaces its second history entry, so a diff enters it, and the host navigates the frame on. The frame's event loop fails with the result as an inactive entry. The parent keeps its document and scope, and one notice names the last document's pipeline. The error page replaces the last entry, and recovery removes the result's entry, so the history is one entry shorter. Back rebuilds the first document with no result image request and no new result message. Forward restores the error page. |
 | Frame history with a first `javascript:` URL entry | The result replaces the frame's first entry, so no diff enters it, and the host navigates the frame on. After the same failure the entry stays, with its reload data free of the result. Back fetches the frame's own source, with no result image request and no new result message. Forward restores the error page. |
 | Frame history `javascript:` URL entry process exit and kill (multiprocess only) | The same two cases end the frame's process. The parent's process stays alive, and the same checks pass. |
-| Evicted `javascript:` URL entry (recorded baseline) | A `javascript:` URL result replaces a view's first entry. With a session history limit of one, a second and a third page load, and the third page's activation closes the result's pipeline without a failure. Back to the live second entry fetches nothing. Back to the evicted entry renders the result again from its stored load data: a second image request, a second console message, the result's marker and text, and no fetch of the entry's URL. The case asserts this current behavior. The owner has not decided whether eviction must drop the result. |
+| Evicted `javascript:` URL entry | A `javascript:` URL result replaces a view's first entry. With a session history limit of one, a second and a third page load, and the third page's activation closes the result's pipeline without a failure. Back to the live second entry fetches nothing. Back to the evicted entry must not render the result again: it fetches the entry's own URL without the result's `Content-Type` header, with no second image request or console message. Until the owner's 2026-12-06 decision the case recorded that back rendered the result again. |
+| Discarded `javascript:` URL entry in a frame | A cross-site frame's `javascript:` URL result has an `unload` listener, so the engine discards it when the host navigates the frame on. Back rebuilds the entry in a new pipeline by fetching the frame's first page again, without the result's `Content-Type` header. The load data probe reads no result and no header, and no second image request or result message follows. |
 | Child-started frame navigation process exit and kill (multiprocess only) | The same two cases end the child's process. In the same-site case, the probe shows the pending pipeline in the failed process. |
 | Pending traversal inside a frame | Back inside a frame starts a traversal whose new pipeline waits alone in a new event loop, after an earlier failure. That event loop fails. The parent keeps its document and receives a second notice, the host receives the traversal's completion, and a second error page replaces the first. |
 | Pending traversal process exit and kill (multiprocess only) | Both failures end the frame's process and then the pending pipeline's process. The same checks pass. |
@@ -2853,11 +2883,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (70 cases), `frames` (22 cases), and `frame-paths` (19 cases), in that order.
+Both modes run `documents` (70 cases), `frames` (22 cases), and `frame-paths` (20 cases), in that order.
 Multiprocess mode then runs `processes` (81 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 111 cases. Multiprocess mode runs 192 cases.
+Each repeat must cover each case once. Single-process mode runs 112 cases. Multiprocess mode runs 193 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2995,6 +3025,12 @@ The case does not read the error page in a frame, a discarded entry that crash r
 The [evidence](../experiments/phase3/document-frame-sandboxed-discard-evidence-2026-12-06.json) has the prediction, the observations, the control, the hashes, and the runs.
 
 ## Local evidence
+
+The [frame javascript: URL discard evidence](../experiments/phase3/document-frame-javascript-url-discard-evidence-2026-12-06.json) records this checkpoint, from `82c34c6`. The engine patch changed (hash `e52b0070…`, was `d96a08f5…`): history eviction and document discard drop a `javascript:` URL result from the entry's load data. The fixture, the runner, and its tests changed.
+`javascript-url-evicted-entry` now requires that back does not render the result again (`EVICTED_RESULT_RENDERS_AGAIN` is `false`), and one shared case in `frame-paths`, `frame-javascript-url-discarded-entry`, covers a discarded result in a cross-site frame. Two controls are recorded. See [Evicted JavaScript URL entry](#evicted-javascript-url-entry) and [Discarded JavaScript URL entry](#discarded-javascript-url-entry). The runner expects 20 cases in `frame-paths` (was 19), 112 in single-process mode (was 111), and 193 in multiprocess mode (was 192).
+The native runs passed on the host in three repeats of each mode, with 112 and 193 cases, on one build (binary `908ffdc7…`, fixture `634d371e…`). The build used the worktree's own target directory.
+Part times in seconds by runner elapsed time: single-process `documents` 8.9 to 11.5, `frames` 15.5 to 15.6, `frame-paths` 15.0 to 15.1 (was 14.8). Multiprocess `documents` 59.7, `frames` 54.5 to 54.6, `frame-paths` 52.7 to 52.8 (was 52.5 to 52.6), `processes` 58.2 to 58.3, each against an 80-second fixture deadline (30 in single-process mode). The new case added about 0.2 seconds to multiprocess `frame-paths` and about 0.3 to single-process `frame-paths`.
+All 12 runner tests passed.
 
 The [frame sandboxed discard evidence](../experiments/phase3/document-frame-sandboxed-discard-evidence-2026-12-06.json) records this checkpoint, from `dd45f40`. The engine patch changed (hash `d96a08f5…`, was `8e266d89…`): a rebuilt frame history entry keeps its stored sandboxing flags. The fixture, the runner, and its tests changed.
 It adds one shared case in `frame-paths`, `frame-sandboxed-discarded-entry`, for a sandboxed frame's page that the engine discards because of an `unload` listener, and records one control. See [Discarded sandboxed frame entry](#discarded-sandboxed-frame-entry). The runner expects 19 cases in `frame-paths` (was 18), 111 in single-process mode (was 110), and 192 in multiprocess mode (was 191).
@@ -3520,7 +3556,7 @@ Script-thread unwinds now also cover `about:blank`, a same-thread `srcdoc` child
 A crash of a `javascript:` URL document now shows Servo's error page, and reload fetches the document's URL.
 A `javascript:` URL document in a cross-site frame now has evidence: the frame's error page does not render the result again, and reload of the view loads the frame's original source.
 A `javascript:` URL document at a popup's `about:blank` now has evidence: its crash document is blank and does not render the result again, and reload, back, and forward keep that. A frame's `javascript:` URL result at its initial `about:blank` has a shared case in `frames`, and so does a result at a same-site frame's navigated `about:blank` that is an inactive history entry. The unchanged patch passed both: the whole view fails with its frame, and no traversal renders the result.
-Crash recovery now removes an inactive `javascript:` URL history entry, at the top level and in a frame's history. History eviction does not: back to an evicted result renders it again. A shared case records that baseline, and the owner has not decided whether eviction must drop the result. Document discard has no fixture.
+Crash recovery now removes an inactive `javascript:` URL history entry, at the top level and in a frame's history. History eviction and document discard now drop the result from the entry's load data, as the owner decided on 2026-12-06, so back fetches the entry's own URL. A shared case covers an evicted top-level result and another a discarded result in a cross-site frame. A discarded top-level result and a frame's evicted result have no fixture.
 Failed `about:blank` views rely on the product's native error state.
 Shared-process views now have exit, kill, close, and one ordered close-kill race. Other teardown orders remain untested.
 The owner decided on 2026-11-30 that work which an interrupted script scheduled may still run. Two fixtures cover the decision. A page timer's call to a host callback of the evaluation has no fixture. See [Interruption of host-bound work](#interruption-of-host-bound-work).

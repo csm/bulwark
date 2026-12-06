@@ -352,6 +352,11 @@ impl WebViewDelegate for Delegate {
                 SANDBOX_DISCARD_FIRST => format!(
                     "{SANDBOX_REPORT}<script>addEventListener('unload', () => parent.postMessage('unload', '*'))</script>"
                 ),
+                // The discarded result layout's first page navigates itself to a `javascript:` URL
+                // whose result has an `unload` listener, when its parent asks.
+                JS_DISCARD_FIRST => format!(
+                    "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_DISCARD_URL:?} }})</script>"
+                ),
                 _ => String::new(),
             };
             intercepted.send_body_data(
@@ -1658,10 +1663,10 @@ fn javascript_url_history_failure(
 
 // A `javascript:` URL result that history eviction closes, outside crash recovery. The result
 // replaces the first entry. A session history limit of one closes the oldest entry's pipeline
-// when a third page loads, and back rebuilds it from the load data that eviction stored. That
-// load data keeps the result, as the crash load data did before the experimental patch dropped
-// it. The result's markup has a marker, an image of the fixture's site, and a console message.
-// A new image request, marker, or message shows that the result rendered again.
+// when a third page loads, and back rebuilds it from the load data that eviction stored. The
+// experimental patch drops the result from that load data, as it does for the crash load. The
+// result's markup has a marker, an image of the fixture's site, and a console message. A new
+// image request, marker, or message shows that the result rendered again.
 const JS_EVICT_SOURCE: &str = "/js-evict-source";
 const JS_EVICT_SECOND: &str = "/js-evict-second";
 const JS_EVICT_THIRD: &str = "/js-evict-third";
@@ -1669,10 +1674,11 @@ const JS_EVICT_IMAGE: &str = "/js-evict-result-image";
 const JS_EVICT_RESULT: &str = "js-evict-result";
 const JS_EVICT_MESSAGE: &str = "js-evict-result-ran";
 const JS_EVICT_TEXT: &str = "JS evict result";
-// The recorded behavior of the unchanged engine patch: eviction stores the result in the entry's
-// load data, so back renders the result again. The owner's 2026-11-24 decision drops the result
-// only in crash recovery. A patch that also drops it on eviction flips this value.
-const EVICTED_RESULT_RENDERS_AGAIN: bool = true;
+// Whether back to the evicted entry renders the result again. The patch without the eviction drop
+// stores the result in the entry's load data, and back renders it again (the recorded baseline of
+// 2026-12-03). The owner decided on 2026-12-06 that eviction and discard drop the result, as
+// crash recovery does, so the patch drops it and back fetches the entry's own URL.
+const EVICTED_RESULT_RENDERS_AGAIN: bool = false;
 const JS_EVICT_URL: &str = r#"javascript:'<h1>JS evict result</h1><img src=/js-evict-result-image><script>window.marker="js-evict-result";console.log("js-evict-result-ran")<\/script>'"#;
 
 fn javascript_url_evicted_entry(
@@ -1838,7 +1844,7 @@ fn javascript_url_evicted_entry(
         "javascript-url-evicted-survivor",
     )?;
     Ok(format!(
-        "recorded baseline of the unchanged patch, not a requirement (see the owner decision on evicted javascript: URL entries): the result replaced the first entry and rendered once, a session history limit of one closed its pipeline when a third page loaded without a failure, back kept the live second entry, back to the evicted entry {}, no crash notification or frame notice, limit restored, survivor usable",
+        "required by the owner's 2026-12-06 decision that eviction drops a javascript: URL result: the result replaced the first entry and rendered once, a session history limit of one closed its pipeline when a third page loaded without a failure, back kept the live second entry, back to the evicted entry {}, no crash notification or frame notice, limit restored, survivor usable",
         if again {
             "rendered the result again from the stored load data (the result's image requested a second time, its script logged a second time, no fetch of the entry's URL)"
         } else {
@@ -5920,6 +5926,24 @@ const SANDBOX_LISTENER: &str = "<script>addEventListener('message', event => { c
 const SANDBOX_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.frameOrigin)";
 // `SANDBOX_VIEW`, then the count of the first page's `unload` messages.
 const SANDBOX_DISCARD_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.frameOrigin) + '|' + String(window.frameUnloads)";
+// The discarded result layout: a cross-site frame without a sandbox attribute navigates itself
+// to a `javascript:` URL when its parent posts `navigate`. The result replaces the first entry.
+// Its markup has a marker, an image of the frame's site, a script that posts one message to the
+// parent, and an `unload` listener that posts `unload`. The listener makes the result
+// unsalvageable, so the engine discards it when the host navigates the frame to its second page.
+// History keeps the entry with the result's load data, and back rebuilds it in a new pipeline.
+// The script escapes its closing tag, so the first page's own inline script stays intact.
+const JS_DISCARD_PARENT: &str = "/frame-javascript-url-discard-parent";
+const JS_DISCARD_FIRST: &str = "/frame-javascript-url-discard-first";
+const JS_DISCARD_SECOND: &str = "/frame-javascript-url-discard-second";
+const JS_DISCARD_IMAGE: &str = "/js-discard-result-image";
+const JS_DISCARD_RESULT: &str = "js-discard-result";
+const JS_DISCARD_URL: &str = r#"javascript:'<h1>JS discard result</h1><img src=/js-discard-result-image><script>window.marker="js-discard-result";parent.postMessage("js-discard-result","*");addEventListener("unload",()=>parent.postMessage("unload","*"))<\/script>'"#;
+// The parent counts the result's messages and the `unload` messages apart, and keeps every other
+// message as the frame's state.
+const JS_DISCARD_LISTENER: &str = "<script>addEventListener('message', event => { const data = String(event.data); if (data === 'unload') window.frameUnloads = (window.frameUnloads || 0) + 1; else if (data === 'js-discard-result') window.jsResults = (window.jsResults || 0) + 1; else window.frameState = data })</script>";
+// `FRAME_VIEW`, then the count of result messages and of `unload` messages.
+const JS_DISCARD_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.jsResults) + '|' + String(window.frameUnloads)";
 // Cross-site children that start their own navigation when their parent posts `navigate`.
 // The target of the first is a third site, and the target of the second is the child's site.
 const CHILD_NAV_CROSS: &str = "/frame-child-nav-cross";
@@ -8043,6 +8067,208 @@ fn frame_sandboxed_discarded_entry(
         "frame-path-survivor",
     )?;
     Ok("the sandboxed frame's first page ran its script with the origin null, its unload listener posted once when the frame navigated to the second page in an event loop of its own, the engine discarded the first page, back rebuilt it in a new pipeline with one new request, and the rebuilt page kept its stored sandboxing flags: it ran its script and reported the origin null, in an event loop apart from the second page's, with no notice, crash, or engine error".to_owned())
+}
+
+// A `javascript:` URL result in a frame's closed history entry, rebuilt outside crash recovery.
+// The result's `unload` listener makes it unsalvageable, so when the host navigates the frame to
+// its second page the engine discards the result (`DiscardDocument`): history keeps the entry
+// with the result's load data and closes its pipeline. The owner decided on 2026-12-06 that
+// discard drops the result, as crash recovery does. Back must then fetch the entry's own URL, the
+// frame's first page, without the result and its `Content-Type` header, and not render the
+// result again.
+fn frame_javascript_url_discarded_entry(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    (survivor, survivor_document): (&WebView, DocumentIdentity),
+) -> Result<String> {
+    // The listener and the request list match the result's markup.
+    ensure!(
+        JS_DISCARD_URL.contains(&format!("src={JS_DISCARD_IMAGE}>"))
+            && JS_DISCARD_URL.contains(&format!("parent.postMessage(\"{JS_DISCARD_RESULT}\""))
+            && JS_DISCARD_LISTENER.contains(&format!("'{JS_DISCARD_RESULT}'")),
+        "The discarded result layout's constants disagree"
+    );
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        JS_DISCARD_PARENT.into(),
+        format!(
+            "{JS_DISCARD_LISTENER}<iframe {FRAME_LOADS} src='{FRAME_ORIGIN}{JS_DISCARD_FIRST}'></iframe>"
+        ),
+    ));
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(&format!("{ORIGIN}{JS_DISCARD_PARENT}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &view, deadline, JS_DISCARD_PARENT)?;
+    let parent = identity(servo, &view, deadline)?;
+    let errors_before = engine_errors.0.borrow().len();
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        JS_DISCARD_VIEW,
+        &format!("{JS_DISCARD_FIRST}|1|1|SecurityError|undefined|undefined"),
+    )?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, parent).contains(&"load-complete")
+    })?;
+    let first = frame_state(&view)?;
+    ensure!(
+        first.1 && first.2.is_none() && !first.3,
+        "Unexpected frame state at the first page: {first:?}"
+    );
+    // The first page's own script navigates it. The host never evaluates in the frame.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            "frames[0].postMessage('navigate', '*'); 'posted'",
+        )?,
+        parent,
+        "posted",
+    )?;
+    // The result replaced the first entry, posted once, and fired a second load event.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        JS_DISCARD_VIEW,
+        &format!("{JS_DISCARD_FIRST}|2|1|SecurityError|1|undefined"),
+    )?;
+    // The result rendered once: its image was requested once.
+    drive_until(servo, deadline, || {
+        delegate
+            .frame_requests
+            .borrow()
+            .iter()
+            .any(|(path, _)| path == JS_DISCARD_IMAGE)
+    })?;
+    let result = frame_state(&view)?;
+    ensure!(
+        result.0 != first.0 && result.1 && result.2.is_none() && !result.3,
+        "The javascript: URL result did not replace the frame's page in a new pipeline: result={result:?}, first={first:?}"
+    );
+    // The probe sees a result when the load data holds one: the live result's load data has the
+    // result and the `Content-Type` header that the evaluation stored.
+    let live = frame_load_data(&view)?;
+    ensure!(
+        live.0 == result.0
+            && live
+                .2
+                .as_deref()
+                .is_some_and(|result| result.contains("JS discard result"))
+            && live.3.is_some(),
+        "The probe did not read the result's load data: {live:?}"
+    );
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &format!(
+                "document.querySelector('iframe').src = '{FRAME_ORIGIN}{JS_DISCARD_SECOND}'; 'navigating'"
+            ),
+        )?,
+        parent,
+        "navigating",
+    )?;
+    // The second page reported itself, and the result's `unload` listener posted once. The script
+    // thread sends `DiscardDocument` after that listener, on the same channel to the
+    // constellation as the message.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        JS_DISCARD_VIEW,
+        &format!("{JS_DISCARD_SECOND}|3|2|SecurityError|1|1"),
+    )?;
+    let second = frame_state(&view)?;
+    ensure!(
+        second.0 != result.0 && second.1 && second.2.is_none() && !second.3,
+        "Unexpected frame state at the second page: {second:?}"
+    );
+    // Let the discard reach the constellation before the traversal.
+    settle(servo, deadline, 100)?;
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    drive_until(servo, deadline, || {
+        frame_state(&view).is_ok_and(|state| state.0 != second.0)
+    })?;
+    let back = frame_state(&view)?;
+    ensure!(
+        back.0 != result.0,
+        "Back reactivated the javascript: URL result's pipeline, so the engine did not discard it: back={back:?}, result={result:?}"
+    );
+    ensure!(
+        back.1 && back.2.is_none() && !back.3,
+        "Unexpected frame state after back: {back:?}"
+    );
+    // Wait for the rebuilt document's script, whichever document it is: the first page reports its
+    // path, and the result posts its message again.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        &format!("String(window.frameState === {JS_DISCARD_FIRST:?} || window.jsResults > 1)"),
+        "true",
+    )?;
+    settle(servo, deadline, 100)?;
+    let state = scoped(servo, &view, deadline, parent, JS_DISCARD_VIEW)?
+        .map_err(|error| anyhow::anyhow!("Scoped evaluation: {error:?}"))?;
+    ensure!(state.document == parent, "Result changed document identity");
+    let rebuilt = frame_load_data(&view)?;
+    let requests = delegate.frame_requests.borrow().clone();
+    let expected = format!("{JS_DISCARD_FIRST}|3|2|SecurityError|1|1");
+    ensure!(
+        state.value == JSValue::String(expected.clone())
+            && requests
+                == [
+                    (JS_DISCARD_FIRST.to_owned(), false),
+                    (JS_DISCARD_IMAGE.to_owned(), false),
+                    (JS_DISCARD_SECOND.to_owned(), false),
+                    (JS_DISCARD_FIRST.to_owned(), false),
+                ]
+            && rebuilt.0 == back.0
+            && rebuilt.1 == format!("{FRAME_ORIGIN}{JS_DISCARD_FIRST}")
+            && rebuilt.2.is_none()
+            && rebuilt.3.is_none(),
+        "The rebuilt discarded entry rendered the javascript: URL result again: expected {expected:?}, got {:?}, requests {requests:?}, load data {rebuilt:?}",
+        state.value
+    );
+    ensure!(
+        delegate.active.get() == Some(parent) && !delegate.crashed.get(),
+        "The frame's discard and traversal changed the parent's scope"
+    );
+    no_frame_notice("discarded result parent", &delegate)?;
+    let late_errors = engine_errors.0.borrow()[errors_before..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "The discarded result reported engine errors: {late_errors:?}"
+    );
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'frame-path-survivor'",
+        )?,
+        survivor_document,
+        "frame-path-survivor",
+    )?;
+    Ok("the cross-site frame's javascript: URL result replaced its first entry and rendered once (one image request, one message), its load data held the result and its Content-Type header, its unload listener posted once when the frame navigated to the second page, the engine discarded it, and back rebuilt the entry in a new pipeline by fetching the frame's first page again without the result and its Content-Type header (load data without either), with no second image request or result message, and no notice, crash, or engine error".to_owned())
 }
 
 // A sibling frame whose pending navigation runs in the failed frame's event loop. The failed
@@ -15433,6 +15659,16 @@ fn frame_path_cases(
         (failure, recovered),
     )?;
     println!("S1 frame-sandboxed-discarded-entry: PASS ({detail})");
+    // A frame's `javascript:` URL result outside crash recovery: the engine discards it, and back
+    // rebuilds its entry from load data without the result.
+    let detail = frame_javascript_url_discarded_entry(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        (failure, recovered),
+    )?;
+    println!("S1 frame-javascript-url-discarded-entry: PASS ({detail})");
     Ok(())
 }
 
@@ -16213,7 +16449,7 @@ fn process_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 70;
 const FRAME_CASES: usize = 22;
-const FRAME_PATH_CASES: usize = 19;
+const FRAME_PATH_CASES: usize = 20;
 const PROCESS_CASES: usize = 81;
 
 enum ScopePart {
