@@ -2096,24 +2096,23 @@
 
          // Inherit the opener's theme, which is also what script does. This
          // ensures that the two states are in sync.
-@@ -4739,6 +5684,16 @@
+@@ -4739,6 +5684,15 @@
                      Some(pipeline) => pipeline.opener,
                      None => None,
                  };
-+                // Experimental S1: crash recovery closes every pipeline of a failed view, so the
-+                // rebuilt top-level entry must keep its own sandboxing, such as a popup's inherited
-+                // flags. A frame's entry keeps the upstream default.
++                // Experimental S1: crash recovery and document discard close a pipeline that
++                // history keeps, so the rebuilt entry must keep its own sandboxing: a popup's
++                // inherited flags, or the flags of a frame's sandbox attribute.
 +                let target_snapshot_params = TargetSnapshotParams {
 +                    sandboxing_flags: load_data
 +                        .target_snapshot_sandboxing_flag_set
-+                        .filter(|_| parent_pipeline_id.is_none())
 +                        .unwrap_or(SandboxingFlagSet::empty()),
 +                    ..TargetSnapshotParams::default()
 +                };
                  let new_pipeline_id = PipelineId::new();
                  self.new_pipeline(
                      new_pipeline_id,
-@@ -4752,7 +5707,7 @@
+@@ -4752,7 +5706,7 @@
                      // TODO(jdm): We need to store the original target snapshot params
                      // with the pipeline when it's created, so we can support reloading
                      // a discarded document properly.
@@ -2122,7 +2121,7 @@
                      None,
                  );
 
-@@ -4947,6 +5902,37 @@
+@@ -4947,6 +5901,37 @@
                  return warn!("{}: Got reload event after closure", browsing_context_id);
              },
          };
@@ -2160,7 +2159,7 @@
          self.send_message_to_pipeline(
              pipeline_id,
              ScriptThreadMessage::Reload(pipeline_id),
-@@ -5840,10 +6826,65 @@
+@@ -5840,10 +6825,65 @@
          }
      }
 

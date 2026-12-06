@@ -2531,9 +2531,9 @@ Before recovery, back would reactivate the live page with its flags. Recovery cl
 The patch now stores the target snapshot sandboxing flags in a new load data field when the constellation creates a pipeline.
 A crash load keeps the field of the load that it replaced, and history keeps the load data.
 The reload replacement uses those flags as its target snapshot flags. A load without the field uses its restored creation flags.
-A rebuilt top-level history entry also uses the stored flags. A frame's rebuilt entry keeps the upstream default.
-The rebuild change applies to any closed top-level entry, including one that history eviction or document discard closed outside crash recovery.
-A [shared case](#embedder-load-and-evicted-entry) covers an entry that history eviction closed. Document discard has no fixture.
+A rebuilt top-level history entry also uses the stored flags. Since the 2026-12-06 decision, a frame's rebuilt entry uses them too (see [Discarded sandboxed frame entry](#discarded-sandboxed-frame-entry)).
+The rebuild change applies to any closed entry, including one that history eviction or document discard closed outside crash recovery.
+A [shared case](#embedder-load-and-evicted-entry) covers a top-level entry that history eviction closed. A top-level discarded document has no fixture. A frame's discarded entry has one.
 A view without sandboxing stores empty flags, so the earlier cases see no change.
 
 `inherited-sandbox-crash-reload` runs in `documents`. `inherited-sandbox-process-exit` and `inherited-sandbox-process-kill` run in `processes`.
@@ -2593,7 +2593,7 @@ The first restores the default parameters for the embedder load. It fails `inher
 The second restores the default parameters in the history rebuild. The embedder load case passes, and `inherited-sandbox-evicted-entry` fails at the rebuilt first entry, with the origin `https://bulwark.invalid`.
 
 The cases cover three sources of inherited flags, with a set that allows scripts. The [link and CSP sources](#link-and-content-security-policy-sources) have their own cases. No fixture checks an inherited set that blocks scripts, because each opener needs scripts to open the popup.
-A rebuilt frame entry and a discarded document have no fixture.
+A rebuilt frame entry has a fixture for a sandboxed frame's discarded entry (see [Discarded sandboxed frame entry](#discarded-sandboxed-frame-entry)). A top-level discarded document has no fixture.
 
 ### Link and Content-Security-Policy sources
 
@@ -2853,11 +2853,11 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (70 cases), `frames` (22 cases), and `frame-paths` (18 cases), in that order.
+Both modes run `documents` (70 cases), `frames` (22 cases), and `frame-paths` (19 cases), in that order.
 Multiprocess mode then runs `processes` (81 cases).
 The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 110 cases. Multiprocess mode runs 191 cases.
+Each repeat must cover each case once. Single-process mode runs 111 cases. Multiprocess mode runs 192 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -2945,7 +2945,7 @@ The frame has no sandbox attribute in this fixture, so the frame's own sandboxin
 
 ## Sandboxed frame after crash recovery
 
-Crash recovery rebuilds a closed history entry from its stored load data. The patch restores the stored target snapshot sandboxing flags only for a top-level entry, and a frame's entry keeps the upstream default (`TargetSnapshotParams::default()`, because `activate_history_entry_in_browsing_context` filters on `parent_pipeline_id.is_none()`). The question was whether back inside a sandboxed frame, after the frame's event loop failed, rebuilds the frame's first document without the iframe's sandboxing flags. That would give it the frame site's origin, not `null`, and that is security-relevant.
+Crash recovery rebuilds a closed history entry from its stored load data. At this checkpoint (patch `8e266d89…`) the patch restored the stored target snapshot sandboxing flags only for a top-level entry, and a frame's entry kept the upstream default (`TargetSnapshotParams::default()`, because `activate_history_entry_in_browsing_context` filtered on `parent_pipeline_id.is_none()`). The question was whether back inside a sandboxed frame, after the frame's event loop failed, rebuilds the frame's first document without the iframe's sandboxing flags. That would give it the frame site's origin, not `null`, and that is security-relevant.
 
 The source reading, before the first run: `ParserContext::process_response` (`servo-script/dom/servoparser/mod.rs`) takes the final sandboxing flags from the CSP flags and `target_snapshot_params.sandboxing_flags`, and `determine_the_origin` (`servo-script/navigation.rs`) gives an opaque origin only when those flags have the sandboxed origin flag. A rebuilt frame entry gets an empty target snapshot, so the prediction was that the rebuilt first document reports the frame site's origin and runs its script. The prediction also said that reload of the view rebuilds the frame from the parent's markup, so the origin is `null` again, and that the case needs a named baseline constant, a proposed change, and a security-relevant owner decision.
 
@@ -2968,10 +2968,39 @@ Control and trial, in a scratch preparation of the unchanged patch (`target/scra
 The case failed in all six runs (three in each mode) at its named assertion, "The sandboxed frame's pages did not run in separate event loops", so the case detects a regression of the rule. No build with the hook and no edit was run for the final fixture.
 A relaxed copy of the fixture in the same preparation then went on past that assertion, with the first and second pages in one event loop. The failure closed both pages, and back rebuilt the first page through the `NeedsToReload::Yes` arm. **The rebuilt page reported the origin `https://frame-site.invalid`, not `null`, and its script ran.** The sandbox was dropped, as the prediction said. A second edit, in the same arm, deleted `.filter(|_| parent_pipeline_id.is_none())`, so that a frame's entry takes its stored target snapshot flags. With both edits the rebuilt first page reported the origin `null` and ran its script. Each trial ran once in each mode, with the same values, and only this case was run, so the effect of the second edit on other rebuilt frame entries is unknown. The edits are not checked in, and nothing of the patch changed.
 
-The rebuild path for a sandboxed frame's closed entry is not reached by any checked-in fixture. The path can be reached by a discarded document (`handle_discard_document` marks a pipeline as needing a reload, and the 2026-11-30 decision left it without a fixture) or by a later change that lets sandboxed loads share an event loop. The latent drop was a security-relevant owner decision. On 2026-12-06 the owner decided that a rebuilt frame entry must keep its stored flags (see the [Phase 3 plan](phase-3-plan.md#recorded-decisions-2026-12-06)), and a later round applies the change. The error page's own origin in the frame is not read, because no host evaluation reaches a frame.
+At that checkpoint, the rebuild path for a sandboxed frame's closed entry was not reached by any checked-in fixture. The path can be reached by a discarded document (`handle_discard_document` marks a pipeline as needing a reload, and the 2026-11-30 decision left it without a fixture) or by a later change that lets sandboxed loads share an event loop. The latent drop was a security-relevant owner decision. On 2026-12-06 the owner decided that a rebuilt frame entry must keep its stored flags (see the [Phase 3 plan](phase-3-plan.md#recorded-decisions-2026-12-06)). The next checkpoint applies the change and reaches the path through a discard (see [Discarded sandboxed frame entry](#discarded-sandboxed-frame-entry)). The error page's own origin in the frame is not read, because no host evaluation reaches a frame.
 The [evidence](../experiments/phase3/document-frame-sandboxed-history-evidence-2026-12-06.json) has the observations, the hashes, the trial values, and the runs.
 
+### Discarded sandboxed frame entry
+
+The patch now restores the stored target snapshot sandboxing flags for every rebuilt history entry, a frame's too, as the owner decided on 2026-12-06. The change deletes `.filter(|_| parent_pipeline_id.is_none())` in the `NeedsToReload::Yes` arm of `activate_history_entry_in_browsing_context` (`servo-constellation/constellation.rs`) and updates the comment above it. The patch hash is `d96a08f5…` (was `8e266d89…`).
+
+The trigger is a page action, not a probe. A document with an `unload` listener is not salvageable. `Document::unload` fires `unload`, and `unloading_cleanup_steps` (`servo-script/dom/document/document.rs`) then sends `DiscardDocument` to the constellation. `handle_discard_document` replaces the entry's `NeedsToReload::No` with `NeedsToReload::Yes` and the pipeline's load data, and closes the pipeline. That load data keeps the target snapshot flags that `new_pipeline` stored. Back then rebuilds the page through the `NeedsToReload::Yes` arm. The script thread sends `DiscardDocument` after the `unload` listener, on the same channel to the constellation as the listener's message to the parent.
+
+The prediction was written before the first run. With the change, the rebuilt first page has the origin `null` and runs its script, in a new pipeline, with a new request for the page and an event loop apart from the second page's. With the patch without the change, it has the frame site's origin, and the case fails at its named assertion. No other case changes. **The prediction held.**
+
+`frame-sandboxed-discarded-entry` runs last in `frame-paths` in both modes, after `frame-sandboxed-history-failure`. It is a shared case only, with no exit or kill variant, because no failure takes part. It uses a view of its own.
+The parent's markup is `<iframe sandbox='allow-scripts' src=...>` for a first page of the frame site, `/frame-sandbox-discard-first`. The page has the report script of the sandboxed layout and an `unload` listener that posts `unload` to the parent. The parent counts those messages apart from the frame's state. The host sets the frame's `src` to `/frame-sandbox-second`.
+
+- Before the navigation, the parent's view reads `/frame-sandbox-discard-first|1|1|SecurityError|/frame-sandbox-discard-first|null|0|undefined`.
+- After it, the view reads `/frame-sandbox-second|2|2|SecurityError|/frame-sandbox-second|null|0|1`: the second page runs its script with the origin `null`, and the first page's listener posted once. The child frames probe shows the two pages in different event loops.
+- After back, the frame's pipeline is new (not the first page's), live, with no crash and no pending pipeline. The rebuilt page reports `/frame-sandbox-discard-first|null|0`: it kept its stored flags, and its script ran. The view reads `/frame-sandbox-discard-first|2|2|SecurityError|/frame-sandbox-discard-first|null|0|1`. Back fires no load event at the iframe, as in the unsandboxed `History` layout.
+- The frame site's requests are the first page, the second page, and the first page again. The rebuilt page runs in an event loop apart from the second page's. The parent keeps its document and scope, with no notice, crash, or engine error.
+
+The control is the patch without the change: the filter restored in a copy of `constellation.rs` in a scratch preparation (`target/scratch-ctl16`, not checked in). The case failed in all six direct runs of `frame-paths` (three in each mode) at its named assertion, "The rebuilt sandboxed frame entry did not keep its sandboxing flags", with the origin `https://frame-site.invalid`. The script of the rebuilt page ran. The other 18 cases of `frame-paths` passed under the control, with the same PASS details as the changed build.
+
+Every part ran in both modes with the changed patch, three repeats each, and every case passed. No case's observation changed. One runner repeat of the control binary in each mode passed every part but `frame-paths`, and the PASS details of all 110 and 191 common cases equal those of the changed build, apart from timing values. Other rebuilt frame entries in the fixture are entries of frames without a sandbox attribute in parents without sandboxing, so their stored flags are empty, the same as the upstream default.
+
+The case does not read the error page in a frame, a discarded entry that crash recovery or eviction closes, a sandboxed frame inside a frame, a token other than `allow-scripts`, or a discarded top-level entry. The discard wait is the listener's message and a 100-millisecond settle, because no probe reads a closed pipeline in history. The case checks that back made a new pipeline, so a missed discard fails at its own named assertion.
+The [evidence](../experiments/phase3/document-frame-sandboxed-discard-evidence-2026-12-06.json) has the prediction, the observations, the control, the hashes, and the runs.
+
 ## Local evidence
+
+The [frame sandboxed discard evidence](../experiments/phase3/document-frame-sandboxed-discard-evidence-2026-12-06.json) records this checkpoint, from `dd45f40`. The engine patch changed (hash `d96a08f5…`, was `8e266d89…`): a rebuilt frame history entry keeps its stored sandboxing flags. The fixture, the runner, and its tests changed.
+It adds one shared case in `frame-paths`, `frame-sandboxed-discarded-entry`, for a sandboxed frame's page that the engine discards because of an `unload` listener, and records one control. See [Discarded sandboxed frame entry](#discarded-sandboxed-frame-entry). The runner expects 19 cases in `frame-paths` (was 18), 111 in single-process mode (was 110), and 192 in multiprocess mode (was 191).
+The native runs passed on the host in three repeats of each mode, with 111 and 192 cases, on one build (binary `3dd153ee…`, fixture `a2fc957d…`). The build used the worktree's own target directory.
+Part times in seconds by runner elapsed time: single-process `documents` 8.8 to 11.7, `frames` 15.5, `frame-paths` 14.8 (was 15.1). Multiprocess `documents` 58.8 to 60.2, `frames` 54.3 to 55.8, `frame-paths` 52.5 to 52.6 (was 54.2), `processes` 58.0 to 58.7, each against an 80-second fixture deadline (30 in single-process mode). Every part was faster than at the previous checkpoint, so the case's own cost is not separable from host variation. The runner took 2:08 and 11:25 of wall time.
+All 12 runner tests passed.
 
 The [frame sandboxed history evidence](../experiments/phase3/document-frame-sandboxed-history-evidence-2026-12-06.json) records this checkpoint, from `2d04c3f`. The engine patch is unchanged (hash `8e266d89…`). The fixture, the runner, and its tests changed.
 It adds one shared case in `frame-paths`, `frame-sandboxed-history-failure`, for a cross-site frame with `sandbox='allow-scripts'` after its second page's event loop failed, and records one control and one trial. See [Sandboxed frame after crash recovery](#sandboxed-frame-after-crash-recovery). The runner expects 18 cases in `frame-paths` (was 17), 110 in single-process mode (was 109), and 191 in multiprocess mode (was 190).
@@ -3485,7 +3514,7 @@ A whole-view crash with a cross-site frame in history now has evidence too: the 
 Embedder interception no longer replaces crash error pages. Crash pages for `about:blank` documents remain blank. They have the origin `null` and run inserted scripts.
 Reload from a crash page and back to a closed top-level entry now keep sandboxing that a popup inherited from a sandboxed frame.
 An embedder load in such a popup keeps those flags too, and so does back to an entry that history eviction closed.
-A rebuilt frame entry keeps the upstream default target snapshot, and other ways to inherit sandboxing have no fixture.
+A rebuilt frame entry now keeps the sandboxing flags stored with its load, and a sandboxed frame's discarded entry has a fixture. Other ways to inherit sandboxing have no fixture.
 Script-thread unwinds after response headers now cover a top-level document before its DOM exists and while its parser is blocked.
 Script-thread unwinds now also cover `about:blank`, a same-thread `srcdoc` child, `document.write`, `document.open()`, and `javascript:` URL construction.
 A crash of a `javascript:` URL document now shows Servo's error page, and reload fetches the document's URL.

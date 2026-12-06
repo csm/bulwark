@@ -345,7 +345,13 @@ impl WebViewDelegate for Delegate {
                 ),
                 // A sandboxed frame's pages also report their origin and the number of pings that
                 // they answered, in a second message, and again for each `ping` of the parent.
-                SANDBOX_FIRST | SANDBOX_SECOND => "<script>window.pings = 0; const report = () => parent.postMessage('origin:' + location.pathname + '|' + window.origin + '|' + window.pings, '*'); report(); addEventListener('message', event => { if (event.data === 'ping') { window.pings += 1; report() } })</script>".to_owned(),
+                SANDBOX_FIRST | SANDBOX_SECOND => SANDBOX_REPORT.to_owned(),
+                // The discarded entry layout's first page also posts `unload` to its parent from
+                // an `unload` listener. The listener makes the document unsalvageable, so the
+                // engine discards it when the frame navigates on.
+                SANDBOX_DISCARD_FIRST => format!(
+                    "{SANDBOX_REPORT}<script>addEventListener('unload', () => parent.postMessage('unload', '*'))</script>"
+                ),
                 _ => String::new(),
             };
             intercepted.send_body_data(
@@ -5898,10 +5904,22 @@ const FRAME_SEND_CHILD: &str = "/frame-send-child";
 // alive in history.
 const SANDBOX_FIRST: &str = "/frame-sandbox-first";
 const SANDBOX_SECOND: &str = "/frame-sandbox-second";
+// The script of a sandboxed frame's page: it reports its path, `window.origin`, and the number of
+// pings that it answered, and reports again for each `ping` of its parent.
+const SANDBOX_REPORT: &str = "<script>window.pings = 0; const report = () => parent.postMessage('origin:' + location.pathname + '|' + window.origin + '|' + window.pings, '*'); report(); addEventListener('message', event => { if (event.data === 'ping') { window.pings += 1; report() } })</script>";
+// The discarded entry layout: the sandboxed frame's first page has an `unload` listener, so the
+// engine discards it when the frame navigates to `SANDBOX_SECOND`. History keeps the entry with
+// the page's load data, and back rebuilds the page in a new pipeline. The parent also counts the
+// `unload` messages, apart from the frame's state.
+const SANDBOX_DISCARD_PARENT: &str = "/frame-sandboxed-discard-parent";
+const SANDBOX_DISCARD_FIRST: &str = "/frame-sandbox-discard-first";
+const SANDBOX_DISCARD_LISTENER: &str = "<script>addEventListener('message', event => { const data = String(event.data); if (data === 'unload') window.frameUnloads = (window.frameUnloads || 0) + 1; else if (data.startsWith('origin:')) window.frameOrigin = data.slice(7); else window.frameState = data })</script>";
 const SANDBOX_LISTENER: &str = "<script>addEventListener('message', event => { const data = String(event.data); if (data.startsWith('origin:')) window.frameOrigin = data.slice(7); else window.frameState = data })</script>";
 // The parent's view of the frame as `FRAME_VIEW` reads it, then the last reported path, origin,
 // and ping count.
 const SANDBOX_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.frameOrigin)";
+// `SANDBOX_VIEW`, then the count of the first page's `unload` messages.
+const SANDBOX_DISCARD_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.frameOrigin) + '|' + String(window.frameUnloads)";
 // Cross-site children that start their own navigation when their parent posts `navigate`.
 // The target of the first is a third site, and the target of the second is the child's site.
 const CHILD_NAV_CROSS: &str = "/frame-child-nav-cross";
@@ -7848,6 +7866,183 @@ fn frame_path_failure(
         "{}, parent kept its document, scope, and retained reply, one frame notice ({notice:?}), 8 held parent callbacks completed, parent-loop popup kept scope, {detail}, survivor usable",
         failure.how()
     ))
+}
+
+// A sandboxed frame's closed history entry, rebuilt outside crash recovery. The frame's first page
+// has an `unload` listener, so when the frame navigates to its second page the engine discards
+// the first page (`DiscardDocument`): history keeps the entry with the page's load data and closes
+// its pipeline. Back then rebuilds the page in a new pipeline, which must keep the sandboxing
+// flags stored with its load: the origin `null`, and scripts run (`allow-scripts`).
+fn frame_sandboxed_discarded_entry(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    (survivor, survivor_document): (&WebView, DocumentIdentity),
+) -> Result<String> {
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        SANDBOX_DISCARD_PARENT.into(),
+        format!(
+            "{SANDBOX_DISCARD_LISTENER}<iframe sandbox='allow-scripts' {FRAME_LOADS} src='{FRAME_ORIGIN}{SANDBOX_DISCARD_FIRST}'></iframe>"
+        ),
+    ));
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(&format!(
+            "{ORIGIN}{SANDBOX_DISCARD_PARENT}"
+        ))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &view, deadline, SANDBOX_DISCARD_PARENT)?;
+    let parent = identity(servo, &view, deadline)?;
+    let errors_before = engine_errors.0.borrow().len();
+    // The first page ran its script with the origin `null`.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        SANDBOX_DISCARD_VIEW,
+        &format!(
+            "{SANDBOX_DISCARD_FIRST}|1|1|SecurityError|{SANDBOX_DISCARD_FIRST}|null|0|undefined"
+        ),
+    )?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, parent).contains(&"load-complete")
+    })?;
+    let first = frame_state(&view)?;
+    ensure!(
+        first.1 && first.2.is_none() && !first.3,
+        "Unexpected sandboxed frame state at the first page: {first:?}"
+    );
+    let first_loop = child_frames(&view)
+        .first()
+        .and_then(|frame| frame.event_loop.clone());
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &format!(
+                "document.querySelector('iframe').src = '{FRAME_ORIGIN}{SANDBOX_SECOND}'; 'navigating'"
+            ),
+        )?,
+        parent,
+        "navigating",
+    )?;
+    // The second page ran its script with the origin `null`, and the first page's `unload`
+    // listener posted once. The script thread sends `DiscardDocument` after that listener, on the
+    // same channel to the constellation as the message.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        SANDBOX_DISCARD_VIEW,
+        &format!("{SANDBOX_SECOND}|2|2|SecurityError|{SANDBOX_SECOND}|null|0|1"),
+    )?;
+    let second = frame_state(&view)?;
+    ensure!(
+        second.0 != first.0 && second.1 && second.2.is_none() && !second.3,
+        "Unexpected sandboxed frame state at the second page: {second:?}"
+    );
+    let frames = child_frames(&view);
+    ensure!(
+        frames.len() == 1
+            && first_loop.is_some()
+            && frames[0].event_loop.is_some()
+            && frames[0].event_loop != first_loop,
+        "The sandboxed frame's pages did not run in separate event loops: first={first_loop:?}, frames={frames:?}"
+    );
+    let second_loop = frames[0].event_loop.clone();
+    // Let the discard reach the constellation before the traversal.
+    settle(servo, deadline, 100)?;
+    // Back rebuilds the discarded first page in a new pipeline, with a new request.
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    drive_until(servo, deadline, || {
+        frame_state(&view).is_ok_and(|state| state.0 != second.0)
+    })?;
+    let back = frame_state(&view)?;
+    ensure!(
+        back.0 != first.0,
+        "Back reactivated the sandboxed frame's first page, so the engine did not discard it: back={back:?}, first={first:?}"
+    );
+    ensure!(
+        back.1 && back.2.is_none() && !back.3,
+        "Unexpected sandboxed frame state after back: {back:?}"
+    );
+    // Wait for the rebuilt page's own reports, whatever origin they carry.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        "String(window.frameState) + '|' + String(window.frameOrigin).split('|')[0]",
+        &format!("{SANDBOX_DISCARD_FIRST}|{SANDBOX_DISCARD_FIRST}"),
+    )?;
+    let reply = scoped(servo, &view, deadline, parent, "String(window.frameOrigin)")?
+        .map_err(|error| anyhow::anyhow!("Scoped evaluation: {error:?}"))?;
+    ensure!(reply.document == parent, "Result changed document identity");
+    // The rebuilt page ran its script (it reported), and its origin must be `null`.
+    let expected = format!("{SANDBOX_DISCARD_FIRST}|null|0");
+    ensure!(
+        reply.value == JSValue::String(expected.clone()),
+        "The rebuilt sandboxed frame entry did not keep its sandboxing flags: expected {expected:?}, got {:?}",
+        reply.value
+    );
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        SANDBOX_DISCARD_VIEW,
+        &format!("{SANDBOX_DISCARD_FIRST}|2|2|SecurityError|{SANDBOX_DISCARD_FIRST}|null|0|1"),
+    )?;
+    ensure!(
+        *delegate.frame_requests.borrow()
+            == [
+                (SANDBOX_DISCARD_FIRST.to_owned(), false),
+                (SANDBOX_SECOND.to_owned(), false),
+                (SANDBOX_DISCARD_FIRST.to_owned(), false),
+            ],
+        "Back did not request the discarded first page once again: {:?}",
+        delegate.frame_requests.borrow()
+    );
+    let frames = child_frames(&view);
+    ensure!(
+        frames.len() == 1
+            && frames[0].pipeline == back.0
+            && frames[0].event_loop.is_some()
+            && frames[0].event_loop != second_loop,
+        "The rebuilt first page did not run in an event loop of its own: second={second_loop:?}, frames={frames:?}"
+    );
+    ensure!(
+        delegate.active.get() == Some(parent) && !delegate.crashed.get(),
+        "The frame's discard and traversal changed the parent's scope"
+    );
+    no_frame_notice("sandboxed discard parent", &delegate)?;
+    let late_errors = engine_errors.0.borrow()[errors_before..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "The sandboxed discard reported engine errors: {late_errors:?}"
+    );
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'frame-path-survivor'",
+        )?,
+        survivor_document,
+        "frame-path-survivor",
+    )?;
+    Ok("the sandboxed frame's first page ran its script with the origin null, its unload listener posted once when the frame navigated to the second page in an event loop of its own, the engine discarded the first page, back rebuilt it in a new pipeline with one new request, and the rebuilt page kept its stored sandboxing flags: it ran its script and reported the origin null, in an event loop apart from the second page's, with no notice, crash, or engine error".to_owned())
 }
 
 // A sibling frame whose pending navigation runs in the failed frame's event loop. The failed
@@ -15228,6 +15423,16 @@ fn frame_path_cases(
         ParseFailure::ScriptThread,
     )?;
     println!("S1 frame-sandboxed-history-failure: PASS ({detail})");
+    // The same sandboxed frame outside crash recovery: the engine discards its first page, and back
+    // rebuilds that page from history with the flags stored with its load.
+    let detail = frame_sandboxed_discarded_entry(
+        servo,
+        context.clone(),
+        deadline,
+        engine_errors,
+        (failure, recovered),
+    )?;
+    println!("S1 frame-sandboxed-discarded-entry: PASS ({detail})");
     Ok(())
 }
 
@@ -16008,7 +16213,7 @@ fn process_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_CASES: usize = 70;
 const FRAME_CASES: usize = 22;
-const FRAME_PATH_CASES: usize = 18;
+const FRAME_PATH_CASES: usize = 19;
 const PROCESS_CASES: usize = 81;
 
 enum ScopePart {

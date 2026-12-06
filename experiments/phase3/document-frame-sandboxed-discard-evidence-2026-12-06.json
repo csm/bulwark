@@ -1,0 +1,183 @@
+{
+  "recorded_utc": "2026-12-06",
+  "scope": "Next step 16 of the handoff: apply the 2026-12-06 owner decision that a rebuilt frame history entry keeps the sandboxing flags stored with its load (security-relevant), add a shared frame-paths case that reaches the rebuild path for a sandboxed frame's closed entry, run the control, and run every part in both modes.",
+  "baseline": {
+    "head": "dd45f40"
+  },
+  "engine_patch": {
+    "patch_sha256": "d96a08f50be7af00b28725f8a602e29b41ad29876c347a507cff18aa328a310d",
+    "previous_patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": true,
+    "change": "servo-constellation/constellation.rs, activate_history_entry_in_browsing_context, NeedsToReload::Yes arm: the line .filter(|_| parent_pipeline_id.is_none()) is deleted, so a rebuilt frame entry takes the target snapshot sandboxing flags stored with its load, as a top-level entry does. The comment above it now names crash recovery and document discard, and a frame's sandbox attribute. The hunk header changed from +5684,16 to +5684,15, and the new-file start lines of the three later hunks of that file moved by one (5706, 5901, 6825).",
+    "patched_constellation_sha256": "de74c2c669e8b909b9e70665ef974bb1211a2e2cb448c2258eb1e23e201e19d6",
+    "preparation": "A fresh preparation (target/phase3-document-backend) applied the changed patch with patch -F 0, exit 0, with no fuzz or offset messages. The previous target/phase3-document-backend, a copy cloned from a sibling worktree's cache, was moved to target/phase3-document-backend-sibling-old first."
+  },
+  "trigger": {
+    "kind": "page action (no probe added)",
+    "description": "A document with an unload listener is not salvageable. Document::unload (servo-script/dom/document/document.rs) fires unload, has_listeners sets salvageable false, and unloading_cleanup_steps then sends ScriptToConstellationMessage::DiscardDocument. Constellation::handle_discard_document replaces NeedsToReload::No(pipeline) with NeedsToReload::Yes(pipeline, load_data) in the session history and closes the pipeline. That load data keeps target_snapshot_sandboxing_flag_set, which new_pipeline stored when the page was created. Back then rebuilds the page through the NeedsToReload::Yes arm with parent_pipeline_id set.",
+    "ordering": "change_session_history pushes the history diff in the same constellation step that sends UnloadDocument, so the discard always finds the entry. The script thread sends DiscardDocument after the unload listener, on the same channel to the constellation as the listener's postMessage. The case waits for the parent to receive that message and then settles 100 ms before back. No probe reads a closed pipeline in history, so the case requires that back made a new pipeline, with a named assertion if it did not."
+  },
+  "prediction": {
+    "written_before_first_run": true,
+    "text": "Step 16 prediction, written before the first run (2026-12-06, before any build of the changed patch).\n\nTrigger: a page action, no probe. The sandboxed frame's first page registers an `unload` listener.\nWhen the frame navigates to its second page, change_session_history sends UnloadDocument to the\nfirst page's event loop. Document::unload fires `unload`, the listener makes the document\nunsalvageable, and unloading_cleanup_steps sends ScriptToConstellationMessage::DiscardDocument.\nhandle_discard_document replaces NeedsToReload::No(first) with NeedsToReload::Yes(first, load_data)\nin the session history and closes the first pipeline. The stored load data keeps\ntarget_snapshot_sandboxing_flag_set (the iframe's sandbox flags, allow-scripts), because\nnew_pipeline stored it when the first page was created. Back then rebuilds the first page through\nthe NeedsToReload::Yes arm of activate_history_entry_in_browsing_context, with parent_pipeline_id\nset (a frame).\n\nWith the change (the filter deleted): the rebuilt first page gets the stored target snapshot flags,\nso its origin is `null` and its script runs (allow-scripts): it posts its path and reports\n`<first>|null|0`. It is a new pipeline (not the first page's), the frame site sees a new request for\nthe first page (list: first, second, first), the parent's history length stays 2, and no notice or\ncrash occurs. The rebuilt page runs in an event loop other than the second page's (its creation\nflags still carry the sandboxed origin flag, so the event-loop rule applies).\n\nControl (the patch without the change): the same flow, but the rebuilt page reports the origin\n`https://frame-site.invalid` and its script runs. The case fails at its named assertion on the\nrebuilt page's origin.\n\nOther cases: no observation changes in any part in either mode. Every other rebuilt frame entry\n(crash recovery of an unsandboxed cross-site frame's history in frame-paths, frames, processes) has\nan empty stored target snapshot set (an unsandboxed frame of an unsandboxed parent), so the change\ngives the same empty set as the upstream default. Top-level rebuilds are unchanged. A frame's crash\npage rebuilt by traversal keeps the failed load's (empty) stored set, and in\nframe-sandboxed-history-failure the error page and parent stay live, so the arm is not reached.\n\nTime: one shared case adds about 2 to 3 seconds to multiprocess frame-paths (54.2 -> about 57).\n",
+    "sha256_of_scratch_file": "bdcc943bd0dd9d08dca4b7fc2e14db3b33e6f59911896191279c9ffb9a71c62e",
+    "held": true,
+    "note": "Every predicted value held: origin null and a running script with the change, the frame site's origin under the control, a new pipeline and one new request, an event loop apart from the second page's, and no other case changed. The prediction did not state the iframe load count after back; the observed count is 2 (back fires no load event at the iframe, as in the unsandboxed History layout)."
+  },
+  "new_cases": {
+    "frame-paths": [
+      "frame-sandboxed-discarded-entry"
+    ],
+    "frames": [],
+    "processes": [],
+    "documents": [],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 22,
+        "frame-paths": 19,
+        "total": 111,
+        "was": 110
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 22,
+        "frame-paths": 19,
+        "processes": 81,
+        "total": 192,
+        "was": 191
+      }
+    }
+  },
+  "layout": "A fresh view at https://bulwark.invalid/frame-sandboxed-discard-parent with <iframe sandbox='allow-scripts' onload=... src='https://frame-site.invalid/frame-sandbox-discard-first'>. The first page has the sandboxed report script and an unload listener that posts 'unload' to the parent. The parent's listener counts 'unload' messages apart from the frame's state (window.frameUnloads). The host sets the iframe's src to /frame-sandbox-second, then goes back. Shared case only, last in frame-paths after frame-sandboxed-history-failure. No exit or kill variant.",
+  "observation": {
+    "first_page": "/frame-sandbox-discard-first|1|1|SecurityError|/frame-sandbox-discard-first|null|0|undefined",
+    "second_page": "/frame-sandbox-second|2|2|SecurityError|/frame-sandbox-second|null|0|1. The child frames probe shows the first and second pages in different event loops.",
+    "after_back": "The frame's pipeline is new (not the first page's), live, no crash, no pending pipeline. The rebuilt page reported /frame-sandbox-discard-first|null|0. View: /frame-sandbox-discard-first|2|2|SecurityError|/frame-sandbox-discard-first|null|0|1. Frame site requests: first, second, first (no Content-Type header). The rebuilt page runs in an event loop apart from the second page's. The parent keeps its document and scope, with no frame notice, no crash, and no engine error.",
+    "both_modes": "The same values in single-process and multiprocess mode, in every run."
+  },
+  "control": {
+    "edit": "The patch without the change: in a scratch preparation of the changed patch (target/scratch-ctl16, not checked in), the line .filter(|_| parent_pipeline_id.is_none()) restored in the copied servo-constellation/constellation.rs. The code then equals the arm of patch 8e266d89; only the comment differs.",
+    "diff": "@@ -5690,6 +5690,7 @@ ... .target_snapshot_sandboxing_flag_set\n+                        .filter(|_| parent_pipeline_id.is_none())\n                         .unwrap_or(SandboxingFlagSet::empty()),",
+    "diff_sha256": "aac33cfa8924cd3f7045c1b41db0f3e04f44a30ac07951b2ce8e5aebd16b1b3f",
+    "edited_file_sha256": "54999152b859d54a53f8230955a32384aef62f69f07f2c7be892328660768289",
+    "control_binary_sha256": "f192c65ada0692123d3813f8965e348529cabc8b7f16f3efeeaf47ed043c4af2",
+    "direct_runs": "Six direct runs of frame-paths (three single-process, three multiprocess), each exit 1, 18 cases passed before the new case, wall 15 to 17 s and 54 to 55 s.",
+    "result": "DETECTED in all six runs at the named assertion: 'The rebuilt sandboxed frame entry did not keep its sandboxing flags: expected \"/frame-sandbox-discard-first|null|0\", got String(\"/frame-sandbox-discard-first|https://frame-site.invalid|0\")'. The rebuilt page reported, so its script ran with the frame site's origin: the dropped sandbox of step 15's scratch trial, now reached by a page action in the checked-in engine layout.",
+    "runner_runs": "One runner repeat of the control binary in each mode (--repeat 1, outputs under target/scratch-ctl16/runner-single and runner-multiprocess): every part exited 0 except frame-paths (exit 1, assertions incomplete, at the same named assertion). Runner exit 1 in both modes, as expected."
+  },
+  "observation_changes": {
+    "method": "The PASS markers of every case of the changed build's runner runs (three repeats each mode) against those of the control binary's runner runs (one repeat each mode), with timing values (us, ms) normalized.",
+    "result": "No case's observation changed in either mode. The only difference is the new case, which only the changed build passes. 110 common cases in single-process mode and 191 in multiprocess mode have identical PASS details. The changed build's own repeats differ only in timing values of active-engine-interruption, serialization-interruption, interruption-spares-sibling-evaluations, and uninterrupted-long-evaluation.",
+    "reason": "Other rebuilt frame entries in the fixture belong to frames without a sandbox attribute in parents without sandboxing, so their stored flags are empty, the same as the upstream default."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target (seeded by an APFS copy-on-write clone of a sibling worktree's target)"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "a2fc957dac56611d00706f9de0cab554dd510aa732c3e897ab8366eafda84809",
+    "previous_fixture_sha256": "73e7cfbc24fbbbbc71e76af4fb2018753f7f96959f83b7983343757516a8ccdb",
+    "runner_sha256": "1beec0d7b24be047cd13a9cd8096b44f010afca637832e369739058fb3ffffff",
+    "runner_tests_sha256": "76d82f2dd8e753261da2d498e4fea20b03d24af990ff3a4a43f1cf209f3a3f1d",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "note": "One build and one set of files for every recorded run of the changed build, clippy, and the unit tests."
+  },
+  "native_runs": {
+    "binary_sha256": "3dd153ee5dee23e4992fd819a75a05603a6b522da006e24a4b68e2f32ab9765b",
+    "binary_note": "Copied to target/bulwark-experiment-e4-step16 before the control build, and restored to target/debug afterwards (hash checked). Build 57 s (servo crates rebuilt from the new preparation path), exit 0.",
+    "preparation": "target/phase3-document-backend",
+    "direct_runs": "Before the runner: one direct multiprocess frame-paths run (exit 0, 19 cases, 54 s wall) and one single-process (exit 0, 19 cases, 15 s wall). The new case passed on its first run.",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        111,
+        111,
+        111
+      ],
+      "wall_time": "2:08",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          11.7,
+          8.9,
+          8.8
+        ],
+        "frames": [
+          15.5,
+          15.5,
+          15.5
+        ],
+        "frame-paths": [
+          14.8,
+          14.8,
+          14.8
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        192,
+        192,
+        192
+      ],
+      "wall_time": "11:25",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          58.8,
+          60.0,
+          60.2
+        ],
+        "frames": [
+          54.3,
+          55.8,
+          54.8
+        ],
+        "frame-paths": [
+          52.6,
+          52.6,
+          52.5
+        ],
+        "processes": [
+          58.0,
+          58.4,
+          58.7
+        ]
+      }
+    },
+    "results_sha256": {
+      "single": "e94e23b98b870fee35341c64576c0893b6ff89e4da7287bd714e9dc742a03fe6",
+      "multiprocess": "1accde0ac3c309c13b445ca77a700d9b9516df01cccd7b78fd481776f26824d6"
+    },
+    "previous_part_seconds_runner_elapsed": {
+      "single_process_frame_paths": 15.1,
+      "multiprocess_frame_paths": 54.2,
+      "multiprocess_frames": "56.7 to 56.9",
+      "multiprocess_documents": "61.3 to 62.0",
+      "multiprocess_processes": "58.8 to 59.0"
+    },
+    "timing_note": "Every part ran faster than at the previous checkpoint on this host, including parts with no new case (multiprocess frames 54.3 to 55.8 against 56.7 to 56.9), so the case's own cost is not separable from host variation by these numbers. frame-paths took 52.5 to 52.6 s (was 54.2) with one more case. frame-paths has about 27 s of headroom in multiprocess mode. The first single-process documents repeat was slow again (11.7 against 8.8 to 8.9). Log spans were not computed."
+  },
+  "local_checks": {
+    "runner_tests": "12 tests passed (119 seconds, with -v, exit 0)",
+    "cargo_fmt_check": "cargo fmt --check at the repository root, exit 0 (after one cargo fmt pass before the first build)",
+    "python_syntax": "py_compile of the runner and its tests, exit 0",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate, exit 0 (33 s). The E4 crate had no warning; servo and servo-script printed their existing warnings.",
+    "git_diff_check": "passed (exit 0)",
+    "not_run": "The Markdown link check (a local script, not a repository file), the portable tests, and portable Clippy."
+  },
+  "what_remains": "A discarded top-level entry, a discard inside a nested frame, a sandboxed frame entry closed by eviction, tokens other than allow-scripts, and the error page's origin inside a frame have no fixture. The control is a direct run and a runner run of a private binary, not a control-mode run (next step 20). The unload trigger is available for next step 17's discard fixture of a javascript: URL result."
+}
