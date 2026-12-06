@@ -1,0 +1,209 @@
+{
+  "recorded_utc": "2026-12-05",
+  "scope": "Next step 11 of the handoff: a crash fixture for a javascript: URL result at a frame's initial about:blank. The case passed with the unchanged patch on its first run, so it is checked in as a shared case in frames, in a view of its own, with no exit or kill variants.",
+  "baseline": {
+    "head": "c48bc60"
+  },
+  "engine_patch": {
+    "patch_sha256": "8e266d891934b864c311f186b55156bac1960480f6861e337c03e3feb6cac674",
+    "changed": false,
+    "source_reading": "A frame with no src has an initial about:blank that runs in its parent's event loop. contained_failed_frames skips a frame whose parent pipeline is in the failed document's event loop (a frame inside a failed document closes with that document), so no frame notice is built and handle_panic_in_webview takes the whole view. The parent's own load data holds no javascript: URL result (the result is the frame's document), so without_javascript_result in the crash load has nothing to drop, and the crash load takes the fetch path for the parent's URL as for any ordinary page. The frame's result lives in a pipeline of the frame's browsing context, which close_browsing_context_children closes with the parent's pipelines. The script thread's synchronous about:blank branch (which aliased the creator's origin in the popup case) applies only to a load whose URL is about:blank, and the crash load here is the parent's source URL, so the branch does not matter for this case."
+  },
+  "new_cases": {
+    "frames": [
+      "javascript-url-frame-blank-failure"
+    ],
+    "frame-paths": [],
+    "processes": [],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 20,
+        "frame-paths": 16,
+        "total": 106,
+        "was": 105
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 20,
+        "frame-paths": 16,
+        "processes": 81,
+        "total": 187,
+        "was": 186
+      }
+    }
+  },
+  "layout": "A view of its own loads /js-frame-blank-source, whose markup is an <iframe> with no src (served through the delegate's per-path markup). The request prefix /js-frame-blank-, with its own delegate list, matches only the source page and the result's image (/js-frame-blank-image); the later page is /frame-blank-next-page. A host evaluation in the parent sets frames[0].location.href to a javascript: URL whose result has an <h1>, an image of the parent's site, a marker, and one console.log. The frame is same-origin with its parent, so the evaluation may navigate it. The parent's view of the frame is history.length, frames.length, frames[0].location.href, frames[0].marker, and whether the frame shows the result's text. The failure is the parent's script-thread unwind through crash_script_thread_for_document_scope_probe, with eight queued callbacks.",
+  "observation": {
+    "before_failure": "The initial frame read 1|1|about:blank|undefined|false (history length, frame count, URL, marker, result text). The child frames probe listed one live frame, not pending, with a parent browsing context; in multiprocess mode the frame's process was the parent's process. After the evaluation the frame read 1|1|about:blank|js-frame-blank-result|true: the result kept the URL about:blank, and the parent's history length stayed 1 (no entry added, as predicted). The parent's document identity and delegate scope were unchanged, and the frame was the same browsing context, live, not pending, in the same event loop. The host saw exactly the source page and one image request, in that order, and one console message.",
+    "failure": "One crash notification with the failure reason, no frame notice, eight callbacks released, the retained reply delivered to the host's rejection, and no pending evaluation. This is the whole-view failure that the step predicted. The old scope of the parent was stale afterwards.",
+    "crash_document": "Servo's error page with the failure reason, URL /js-frame-blank-source, origin null, no marker, no result text, no iframe, and no running inserted script. History length 1. The child frames probe listed no frame. The crash fetch skips interception, so the host saw no new request. This differs from the popup's blank crash document (step 7), which keeps the opener's origin: here the crash load is the parent's source URL on the fetch path.",
+    "recovery": "Reload fetched the source page once more (requests: source, image, source, none with the result's image again), with the real origin, its own marker, a frame at about:blank with no marker and no result text, and history length 1. A later page made the history length 2. Back reached the reloaded source page with a frame at about:blank, no result, and history length 2. Forward reached the later page. The image count stayed 1 and the console list stayed at the one message throughout. The servo delegate reported no engine error from the settled crash document to the end of the case, so no traversal named a closed pipeline. The view then recovered with a new URL and the independent view stayed usable.",
+    "summary": "No observation differed from the step's expectation, so no baseline constant exists and the proposed patch change is empty."
+  },
+  "controls": {
+    "note": "No control was run. The one edit that earlier cases use, keeping the result in the top-level crash load (..Self::without_javascript_result(old_load_data.clone()) becomes ..old_load_data.clone()), cannot be detected here, because the failed document is the parent's source page, whose load data holds no result. The frame's result closes with its browsing context. The edit is detected first by earlier cases of documents and frames, which stop their parts before this case, so only an isolation hook would reach this case, and it is expected to pass. That expectation was not run. No other plausible one-line edit was found."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "ea137299a9b0d556f7b2660811e2fa207ed9cc0af87d0de4fec00c1b4c5b1980",
+    "runner_sha256": "d7c8c365a3029d235f42ff54f69def5ce2e36db4e80f21b42165d9214769763f",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "45c97a67d19a2f7db190a1e421947ecad00a2b0ee3e15e9d75ca103b0e3fbdea",
+    "note": "The native runs and the runner tests used these files; the runner's results record the same fixture hash. A first run of an earlier, unformatted copy of the fixture (before rustfmt, same logic) also passed single-process once; the recorded runs are of the formatted file in a fresh preparation."
+  },
+  "native_runs": {
+    "binary_sha256": "b3e671cf02cc3f21e945b0f7719d652a89b8a1bbdc224778215fee9004491b5c",
+    "binary_note": "The baseline build of the unchanged patch. No control build was made at this checkpoint, so it is the last build. A copy is kept at target/bulwark-experiment-e4-baseline-step11.",
+    "preparation": "target/phase3-document-backend",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 106,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 106,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 106,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "2:01",
+      "part_seconds_log_span": {
+        "documents": [
+          9,
+          9,
+          9
+        ],
+        "frames": [
+          13,
+          13,
+          13
+        ],
+        "frame-paths": [
+          13,
+          12,
+          13
+        ]
+      },
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          12.0,
+          9.2,
+          9.1
+        ],
+        "frames": [
+          13.9,
+          13.9,
+          13.9
+        ],
+        "frame-paths": [
+          13.7,
+          13.8,
+          13.7
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        {
+          "repeat": 1,
+          "cases": 187,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 2,
+          "cases": 187,
+          "assertions_complete": true
+        },
+        {
+          "repeat": 3,
+          "cases": 187,
+          "assertions_complete": true
+        }
+      ],
+      "wall_time": "10:55",
+      "part_seconds_log_span": {
+        "documents": [
+          60,
+          60,
+          59
+        ],
+        "frames": [
+          48,
+          48,
+          48
+        ],
+        "frame-paths": [
+          46,
+          46,
+          46
+        ],
+        "processes": [
+          59,
+          59,
+          58
+        ]
+      },
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          59.8,
+          60.0,
+          60.0
+        ],
+        "frames": [
+          48.9,
+          48.9,
+          48.9
+        ],
+        "frame-paths": [
+          47.1,
+          47.1,
+          47.1
+        ],
+        "processes": [
+          59.7,
+          59.7,
+          59.6
+        ]
+      }
+    },
+    "previous_part_seconds_log_span": {
+      "frames": 45,
+      "processes": 58,
+      "documents": 60,
+      "frame_paths": 46
+    }
+  },
+  "local_checks": {
+    "runner_tests": "12 tests passed (113 seconds, with -v, with the final runner and test files)",
+    "cargo_fmt_check": "passed (rustfmt --edition 2024 --check of document_scope.rs)",
+    "python_syntax": "passed (py_compile of the runner and its tests)",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate passed; the E4 crate had no warning",
+    "git_diff_check": "passed"
+  }
+}
