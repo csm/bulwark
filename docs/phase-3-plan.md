@@ -356,5 +356,20 @@ The review needs these decisions:
 - Inherited sandboxing needs fixtures for two more sources: a popup from a `target=_blank` link in a sandboxed frame, and a popup from a document whose flags come from a Content-Security-Policy `sandbox` directive.
 - After that work, the next development rounds add fixtures for the [2026-11-30 interruption decision](#recorded-decisions-2026-11-30) before other P3.1 work.
 
+### Recorded decisions, 2026-12-06
+
+- A rebuilt frame history entry must keep the sandboxing flags stored with its load, as a top-level entry does since the 2026-11-30 decision.
+  This is security-relevant. The proposed change deletes `.filter(|_| parent_pipeline_id.is_none())` in the `NeedsToReload::Yes` arm of `activate_history_entry_in_browsing_context`.
+  A round applies it, runs every part, and adds a fixture that reaches the rebuild path for a sandboxed frame's closed entry, through a discard probe or an isolated build.
+- Eviction and document discard must drop a `javascript:` URL result, as crash recovery does since the 2026-11-24 decision. Back to such an entry must not render the result again.
+  The proposed change is one line in `trim_history` and one in `handle_discard_document` (`Self::without_javascript_result`).
+  A round applies it, flips `EVICTED_RESULT_RENDERS_AGAIN` to `false`, and adds a discard fixture.
+- A popup's crash document at `about:blank` must have an opaque origin, like the crash document of `about-blank-failure`. It must not keep the origin that the popup inherited from its opener.
+  It may run scripts, as the `about-blank-failure` crash document does. The product's native error state still applies to failed views at `about:blank`.
+  The proposed change is one edit in `script_thread.rs`, `pre_page_load`: a crash load takes `None` as its source origin in the synchronous branch. A round applies it and flips `BLANK_CRASH_KEEPS_OPENER_ORIGIN` to `false`.
+- The multiprocess `processes` and `documents` parts are split into smaller parts. The 80-second deadline for each part stays, so a hang is still detected quickly. New exit and kill variants go into the split parts.
+- The runner gets a mode for negative controls. The mode applies a control's edit to an isolated copy of the prepared candidate, runs the control's case alone, and requires that the case fails at its named assertion. The recorded controls since 2026-12-01 move to this mode.
+- The next development rounds implement these decisions in this order before other P3.1 work: the frame sandboxing rebuild, the eviction and discard drop, the popup's opaque crash origin, the part split, and the control mode.
+
 The contract review produces concrete ADRs and bounded schemas in P3.1.
 No new extension trust claim, engine pin, display scope, or failed acceptance criterion changes without a recorded decision.
