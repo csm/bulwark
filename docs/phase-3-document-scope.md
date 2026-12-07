@@ -2906,9 +2906,15 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents` (70 cases), `frames` (22 cases), and `frame-paths` (20 cases), in that order.
-Multiprocess mode then runs `processes` (81 cases).
-The `frames`, `frame-paths`, and `processes` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
+Both modes run `documents-lifecycle` (48 cases), `documents-failures` (22), `frames` (22), and `frame-paths` (20), in that order.
+Multiprocess mode then runs `processes-core` (34) and `processes-nested` (47).
+The 2026-12-06 part split divided two parts that had reached about 59 and 62 seconds of their 80-second multiprocess deadline.
+`documents-lifecycle` holds the cases through `inherited-sandbox-csp-crash-reload`: lifecycle, host gate, cancellation, interruption, history, parser open, crash recovery history, and inherited sandboxing.
+`documents-failures` holds the cases from `headers-before-parse-failure` on: failure after response headers and in documents that Servo constructs, `javascript:` URL crash recovery, release, callback and delegate panics, and explicit shutdown.
+`processes-core` holds the process, pending navigation, cross-site parsing, sandboxed srcdoc, and first frame exit and kill cases, through `frame-nested-cross-process-kill`.
+`processes-nested` holds the exit and kill cases under healthy ancestor frames, inactive and future parents, pending frame navigation, `javascript:` URL results, frame history, and inherited sandboxing, and `frame-send-dead-process`.
+Earlier sections of this document name the single `documents` and `processes` parts that existed when they were written.
+The `frames`, `frame-paths`, `processes-core`, `processes-nested`, and `documents-failures` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
 Each repeat must cover each case once. Single-process mode runs 112 cases. Multiprocess mode runs 193 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
@@ -3633,7 +3639,8 @@ python3 experiments/run_document_scope.py \
 ```
 
 Run the multiprocess cases with independent 90-second process deadlines.
-Each repeat starts a separate process for `documents`, `frames`, `frame-paths`, and `processes`, in that order.
+Each repeat starts a separate process for `documents-lifecycle`, `documents-failures`, `frames`, `frame-paths`, `processes-core`, and `processes-nested`, in that order.
+Single-process mode runs the first four.
 
 ```sh
 python3 experiments/run_document_scope.py \
@@ -3650,6 +3657,6 @@ Only candidate manifests reference the copied packages.
 The runner records the binary hash, probe hashes, case markers, each part's summary marker, exit statuses, and log hashes.
 It also records each repeat's total case count across its parts.
 A single part runs directly, for example `target/debug/bulwark-experiment-e4 --document-scope-multiprocess frames`.
-The fixture rejects a missing part and the processes part in single-process mode.
+The fixture rejects a missing part and the two processes parts in single-process mode.
 Both document-scope features require the patched candidate and cannot compile against the product engine.
 The normal E4 feature and the portable workspace retain their existing build commands.

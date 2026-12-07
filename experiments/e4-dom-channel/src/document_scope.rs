@@ -12990,9 +12990,9 @@ fn parser_child_open_reset(
     Ok(tail_delivered)
 }
 
-// The documents part: lifecycle, host gate, cancellation, interruption, unwinds of top-level
-// documents, release, callback and delegate panics, and explicit shutdown.
-fn run_documents(multiprocess: bool) -> Result<()> {
+// The documents-lifecycle part: lifecycle, host gate, cancellation, interruption, unwinds of
+// top-level documents, crash recovery history, and inherited sandboxing flags.
+fn run_documents_lifecycle(multiprocess: bool) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(if multiprocess { 80 } else { 30 });
     let (context, servo) = start(multiprocess)?;
     // Engine errors are observations only. A case asserts on them only where it says so.
@@ -14697,6 +14697,39 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         println!("S1 inherited-sandbox-{name}-crash-reload: PASS ({detail})");
     }
 
+    // The later cases run in the failures part. Check that the recovered view survived this one.
+    ensure!(
+        failure_delegate.active.get() == Some(recovered),
+        "The documents-lifecycle part revoked the recovered view"
+    );
+    servo.start_shutdown_for_document_scope_probe();
+    drive_until(&servo, deadline, || {
+        servo.shutdown_complete_for_document_scope_probe()
+    })?;
+    println!(
+        "S1 document-scope documents-lifecycle: PASS ({DOCUMENT_LIFECYCLE_CASES} cases; experimental lifecycle and host gate)"
+    );
+    Ok(())
+}
+
+// The documents-failures part: script-thread failure after response headers and in documents that
+// Servo constructs without a fetch, release, callback and delegate panics, and explicit shutdown.
+// A fresh view at the fixture origin is the survivor that each case checks.
+fn run_documents_failures(multiprocess: bool) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(if multiprocess { 80 } else { 30 });
+    let (context, servo) = start(multiprocess)?;
+    // Engine errors are observations only. A case asserts on them only where it says so.
+    let engine_errors = Rc::new(BackendErrors::default());
+    servo.set_delegate(engine_errors.clone());
+    let failure_delegate = Rc::new(Delegate::default());
+    let failure = WebViewBuilder::new(&servo, context.clone())
+        .url(url::Url::parse(&format!("{ORIGIN}/independent-survivor"))?)
+        .delegate(failure_delegate.clone())
+        .build();
+    failure.show();
+    drive_until(&servo, deadline, || failure_delegate.loads.get() > 0)?;
+    let recovered = identity(&servo, &failure, deadline)?;
+
     // Fail the script thread after response headers. First the body is shorter than Servo's
     // MIME-sniffing buffer, so the active document has no DOM. Then the parser of an active
     // document waits for a withheld classic script. The main response stays open in both.
@@ -15203,7 +15236,7 @@ fn run_documents(multiprocess: bool) -> Result<()> {
         "S1 shutdown-delegate-panics: PASS (both views revoked, delegate panic preferred, shutdown complete)"
     );
     println!(
-        "S1 document-scope documents: PASS ({DOCUMENT_CASES} cases; experimental lifecycle and host gate)"
+        "S1 document-scope documents-failures: PASS ({DOCUMENT_FAILURE_CASES} cases; experimental lifecycle and host gate)"
     );
     Ok(())
 }
@@ -15671,8 +15704,9 @@ fn frame_path_cases(
     Ok(())
 }
 
-// The processes part: content-process exit and kill. It runs only in multiprocess mode.
-fn process_cases(
+// The processes-core part: content-process exit and kill of top-level documents and of the first
+// frame cases. It runs only in multiprocess mode.
+fn process_core_cases(
     servo: &Servo,
     context: Rc<dyn RenderingContext>,
     deadline: Instant,
@@ -16222,6 +16256,20 @@ fn process_cases(
             println!("S1 {name}-process-{kind}: PASS ({detail})");
         }
     }
+    Ok(())
+}
+
+// The processes-nested part: content process exit or kill under healthy ancestor frames, an inactive
+// or future parent, pending frame navigation, history, javascript: URL results, and inherited
+// sandboxing flags, and a send that reaches a killed content process.
+fn process_nested_cases(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    (failure, recovered): (&WebView, DocumentIdentity),
+) -> Result<()> {
+    let multiprocess = true;
     // A child exits or is killed inside one or two healthy ancestor frames, while its frame's
     // parent is inactive, while its own navigation is pending (alone, or in the top-level
     // document's event loop), or while a history traversal inside the frame is pending.
@@ -16446,27 +16494,37 @@ fn process_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_CASES: usize = 70;
+const DOCUMENT_LIFECYCLE_CASES: usize = 48;
+const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 22;
 const FRAME_PATH_CASES: usize = 20;
-const PROCESS_CASES: usize = 81;
+const PROCESS_CORE_CASES: usize = 34;
+const PROCESS_NESTED_CASES: usize = 47;
 
 enum ScopePart {
     Frames,
     FramePaths,
-    Processes,
+    ProcessesCore,
+    ProcessesNested,
 }
 
 // Each part runs in its own engine process, so each part has its own deadline.
 pub(super) fn run(multiprocess: bool, part: Option<&str>) -> Result<()> {
     match part {
-        Some("documents") => run_documents(multiprocess),
+        Some("documents-lifecycle") => run_documents_lifecycle(multiprocess),
+        Some("documents-failures") => run_documents_failures(multiprocess),
         Some("frames") => run_part(multiprocess, ScopePart::Frames),
         Some("frame-paths") => run_part(multiprocess, ScopePart::FramePaths),
-        Some("processes") if multiprocess => run_part(multiprocess, ScopePart::Processes),
-        Some("processes") => anyhow::bail!("The processes part requires multiprocess mode"),
+        Some("processes-core") if multiprocess => run_part(multiprocess, ScopePart::ProcessesCore),
+        Some("processes-nested") if multiprocess => {
+            run_part(multiprocess, ScopePart::ProcessesNested)
+        }
+        Some("processes-core" | "processes-nested") => {
+            anyhow::bail!("The processes parts require multiprocess mode")
+        }
         _ => anyhow::bail!(
-            "Select a document-scope part: documents, frames, frame-paths, or processes"
+            "Select a document-scope part: documents-lifecycle, documents-failures, frames, \
+             frame-paths, processes-core, or processes-nested"
         ),
     }
 }
@@ -16509,15 +16567,25 @@ fn run_part(multiprocess: bool, part: ScopePart) -> Result<()> {
             )?;
             ("frame-paths", FRAME_PATH_CASES)
         }
-        ScopePart::Processes => {
-            process_cases(
+        ScopePart::ProcessesCore => {
+            process_core_cases(
                 &servo,
                 context,
                 deadline,
                 &engine_errors,
                 (&survivor, &survivor_delegate, survivor_document),
             )?;
-            ("processes", PROCESS_CASES)
+            ("processes-core", PROCESS_CORE_CASES)
+        }
+        ScopePart::ProcessesNested => {
+            process_nested_cases(
+                &servo,
+                context,
+                deadline,
+                &engine_errors,
+                (&survivor, survivor_document),
+            )?;
+            ("processes-nested", PROCESS_NESTED_CASES)
         }
     };
     ensure!(
