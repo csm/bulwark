@@ -371,5 +371,9 @@ The review needs these decisions:
 - The runner gets a mode for negative controls. The mode applies a control's edit to an isolated copy of the prepared candidate, runs the control's case alone, and requires that the case fails at its named assertion. The recorded controls since 2026-12-01 move to this mode.
 - The next development rounds implement these decisions in this order before other P3.1 work: the frame sandboxing rebuild, the eviction and discard drop, the popup's opaque crash origin, the part split, and the control mode.
 
+### Recorded decisions, 2026-12-07
+
+- The multiprocess `frames` and `frame-paths` parts are not split for now. They took about 56 and 57 of their 80 seconds after the third-site frame case, and the 80-second deadline stays.
+
 The contract review produces concrete ADRs and bounded schemas in P3.1.
 No new extension trust claim, engine pin, display scope, or failed acceptance criterion changes without a recorded decision.
