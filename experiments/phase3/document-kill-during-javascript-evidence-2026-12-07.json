@@ -1,0 +1,168 @@
+{
+  "recorded_utc": "2026-12-07",
+  "scope": "Next step 22 of the handoff: a forced kill of a fixture-owned content process while it executes JavaScript (a host evaluation's loop), not while it waits at a script-thread barrier. Observation first. The case passed with the unchanged patch on its first run, so it is checked in as one multiprocess case in processes-core, with no exit variant. IPC writes are out of scope and have no fixture.",
+  "baseline": {
+    "head": "b6ff81f"
+  },
+  "engine_patch": {
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "changed": false,
+    "source_reading": "Read before the first run. handle_content_process_disconnected (constellation) takes the pipelines of the closed script event loop, treats them as live when a browsing context still holds them or a view holds them as pending, and then calls handle_panic with the reason 'Content process disconnected'; otherwise it finishes normal teardown without crash recovery. The host's evaluator holds every pending callback, including a running evaluation's, and revocation (deliver_revoked) gives each one StaleDocument after the lifecycle delegate saw Active(None). Nothing in these paths reads what the child was doing, so a child in a loop and a child at a barrier take the same host path. The child's active-evaluation watcher dies with the process.",
+    "prediction": "Formed before the first run, after reading handle_content_process_disconnected, handle_panic, deliver_revoked, the evaluator's pending table, and the barrier kill cases. A SIGKILL of the content process while its script thread spins in a host evaluation reaches the host as the same lifeline closure as the barrier kill, because the host side never reads the child's state. The process manager's lifeline closes, handle_content_process_disconnected finds the opener's and the popup's pipelines live in a browsing context, and handle_panic recovers both views once each with the reason 'Content process disconnected'. Both views receive Active(None) before any callback. The running evaluation's callback and the 8 + 8 queued callbacks each receive StaleDocument exactly once, after revocation, and release their captures. The running evaluation never gets a success reply, because its loop ends 30 seconds after its start and the lifeline wait is five seconds. Before the kill, the console marker arrives from inside the loop, nothing queued behind the loop is answered in 300 ms, and the host's pending counts are 9 (the loop and eight) for the opener and 8 for the popup. After recovery: the opener's crash document names the reason, the popup's crash document is blank (about:blank, without the reason), a new load recovers each view, each failed identity is stale, and the independent survivor keeps its scope. No engine change, no baseline constant, and no owner decision. Not predicted and not asserted: background hang monitor reports of the spinning script thread. Assumed from the active interruption cases: a console message from a running script reaches the host while the script runs.",
+    "prediction_held": true,
+    "prediction_provenance": "Provenance: the prediction was formed before the first run from reading the code named above. It was not written to a file before the run, and it was transcribed into this file after the runs."
+  },
+  "new_cases": {
+    "processes-core": [
+      "content-process-kill-during-javascript"
+    ],
+    "frames": [],
+    "frame-paths": [],
+    "processes-nested": [],
+    "case_counts": {
+      "single_process": {
+        "documents-lifecycle": 48,
+        "documents-failures": 22,
+        "frames": 22,
+        "frame-paths": 21,
+        "total": 113,
+        "was": 113
+      },
+      "multiprocess": {
+        "documents-lifecycle": 48,
+        "documents-failures": 22,
+        "frames": 22,
+        "frame-paths": 21,
+        "processes-core": 35,
+        "processes-nested": 47,
+        "total": 195,
+        "was": 194
+      }
+    }
+  },
+  "layout": "process_core_cases, after the exit and kill loop (the last case of that loop is shared-process-close-kill-race) and before the loops for a child that hosts only a pending pipeline. A view at /process-kill-js and one popup that shares its content process. The host reads the process id at a barrier before the loop (content_process_id_for_document_scope_probe, for the opener and for the popup; both must be equal and differ from the host's), because a barrier message cannot reach a script thread that spins. Then it queues one evaluation in the opener: (() => { const start = Date.now(); const end = start + 30000; let logged = false; while (Date.now() < end) { if (!logged && Date.now() - start >= 300) { console.log('s1-kill-spinning'); logged = true; } } return 'loop-finished'; })(). It waits (at most 10 seconds) for the delegate's console message s1-kill-spinning, then queues two CleanupAudit groups of eight callbacks (opener scoped and legacy, popup scoped and legacy) behind the loop, drives the engine for 300 ms, checks the state below, and runs kill -KILL on the recorded id. It sends no further work and waits at most five seconds for both views' crash notifications. The case is not gated by case_selected, because processes-core has no gates.",
+  "ordering_argument": "The loop logs the marker only after 300 ms of its own spinning, so the script thread was inside the loop when the host received the console message. The loop ends 30 seconds after its start, so at least 29.7 seconds remained at that moment. The host then waited 300 ms and required: no reply to the running evaluation, no call of any queued callback (the script thread did not answer queued work), 9 pending evaluations for the opener and 8 for the popup, exactly one console message, no crash notification, and both scopes active. Only then did it send the signal. After the signal the fixture requires lifeline recovery within five seconds, and within 20 seconds of the marker, and a StaleDocument reply for the running evaluation, so the loop cannot have ended first and no 'loop-finished' result can arrive. The console message is page-written and grants no host authority; it orders the fixture, as in the active interruption cases. The process id comes from the engine's barrier, not from page JavaScript.",
+  "observation": {
+    "before_kill": "The marker arrived from inside the loop. In the 300 ms that followed, the running evaluation's receiver stayed empty, none of the 16 queued callbacks was called, the opener had 9 pending evaluations and the popup 8, the delegate's console held exactly ['s1-kill-spinning'], both scopes were active, and neither view had a crash notification.",
+    "after_kill": "Both views reported the single crash reason 'Content process disconnected'. All 16 queued callbacks received StaleDocument once after revocation (the host's active document was None at delivery) and released their captures. The running evaluation's callback received StaleDocument once, and its reply was rejected before host allocation. Both views had no pending evaluation afterwards. The console still held only the marker. The opener's crash document named the reason; the popup's was blank (about:blank, without the reason). A new load recovered each view, the old identities were stale, and the independent survivor kept its scope and answered.",
+    "recovery_time": "Lifeline revocation took 335 to 338 ms from the marker in the five direct and runner runs of the processes-core part. That includes the 300 ms wait before the signal, so the lifeline needed about 35 ms.",
+    "summary": "The prediction held in every point. No observation differed. The case passed on its first native run, so no baseline constant, no patch change, and no owner decision."
+  },
+  "signal_trial": {
+    "what": "Scratch edit of the case (not checked in): the kill command sent signal 0 instead of KILL, so the child kept spinning.",
+    "result": "processes-core failed the case at 'Lifeline recovery after a kill during JavaScript failed: E4 process deadline exceeded; active=Some(DocumentIdentity { pipeline_id: (1,16), incarnation: 1 }), pending=9, calls=0' after 11 seconds. So the case depends on the signal, and the child was still running the loop with nine pending evaluations and no callback called when the wait ended."
+  },
+  "controls": {
+    "decision": "None recorded.",
+    "reason": "No one-line regression edit was found that this case alone detects. After the signal, the host path is the same as for a kill at a barrier: the lifeline closes, handle_content_process_disconnected runs, and handle_panic and deliver_revoked do the rest. Any edit of those paths fails the barrier kill cases of processes-core first, and the host reads nothing of the child's state. The difference between this case and those is in the child (a spinning script thread and its watcher), and that part dies with the process. The only edit that changed this case's outcome is the fixture edit of the signal trial above, which is a change of the fixture, not of the engine. Processes-core also has no case gate, so a control would run the whole part.",
+    "existing_controls": "The control mode over all 17 controls passed with the changed fixture (70 runs). No control diff edits the fixture, so none needed a refresh, and none names a processes-core case."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "93d4dcb65b46d2ff5e4cf39f6622f72b3a1bb7d89ae0df2d0311524cd0f5074a",
+    "runner_sha256": "f454616a8fc0841104d6d8fdad6152104f95a61b78d20b73daffe8ed40ca120e",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "runner_tests_sha256": "d916622f713866b445d412abd963950ed14a0b751b36fb9342c9bc2701189331",
+    "manifest_sha256_prefix": "e7c40238823e",
+    "note": "Every recorded run after the first observation runs used these files. The first observation build's fixture differed from the final one only by rustfmt line breaks in one ensure! (the first full runner runs were stopped, and the runs recorded here were repeated after the formatting and a fresh preparation)."
+  },
+  "native_runs": {
+    "binary_sha256": "6375fbed89d9d6afe63570293336aac139beb3a73ab5d0b0375151560d9acf16",
+    "binary_copy": "target/bulwark-experiment-e4-step22",
+    "preparation": "target/phase3-document-backend (fresh, from the unchanged patch)",
+    "commands": {
+      "prepare": "exit 0 (patch applied without fuzz)",
+      "build": "exit 0 (46.6 s for the final build; 1 m 22 s for the first build of a fresh target directory)",
+      "cargo_fmt_check": "exit 0 (rustfmt --edition 2024 --check of document_scope.rs, after one formatting fix of the new case)",
+      "clippy": "exit 0, read explicitly (cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate, repeated with `echo exit=$?`; the servo crate printed its existing warning)",
+      "py_compile": "exit 0",
+      "runner_tests": "exit 0, 26 tests, 157 s (the first run failed one test, test_documented_case_counts, which still expected 81 process cases; the count was updated to 82)",
+      "git_diff_check": "exit 0",
+      "direct_processes_core_multiprocess": "exit 0 in each of three runs (about 20 to 24 s of wall time)",
+      "runner_single": "exit 0, 3 repeats, 113 cases each, 140 s wall",
+      "runner_multiprocess": "exit 0, 3 repeats, 195 cases each, 705 s wall",
+      "controls": "exit 0, 17 of 17 controls, 70 runs, 1180 s wall"
+    },
+    "part_seconds_runner_elapsed": {
+      "single_process": {
+        "documents-lifecycle": [
+          8.3,
+          5.4,
+          5.4
+        ],
+        "documents-failures": [
+          5.6,
+          5.6,
+          5.6
+        ],
+        "frames": [
+          16.1,
+          16.0,
+          16.0
+        ],
+        "frame-paths": [
+          16.2,
+          16.1,
+          16.2
+        ]
+      },
+      "multiprocess": {
+        "documents-lifecycle": [
+          35.3,
+          35.6,
+          35.6
+        ],
+        "documents-failures": [
+          25.6,
+          25.7,
+          25.7
+        ],
+        "frames": [
+          55.0,
+          55.2,
+          55.2
+        ],
+        "frame-paths": [
+          55.9,
+          56.1,
+          56.1
+        ],
+        "processes-core": [
+          20.6,
+          20.6,
+          20.6
+        ],
+        "processes-nested": [
+          39.3,
+          39.3,
+          39.3
+        ]
+      },
+      "processes_core_before": "20.1 to 20.2 (step 21), so the case adds about 0.4 to 0.5 seconds of the 80-second deadline, and the part has about 59 seconds of headroom",
+      "note": "The first single-process repeat of documents-lifecycle took 8.3 seconds, the others 5.4. The other parts read about 1 second lower than at step 21, which is host variation."
+    }
+  },
+  "limits": [
+    "No exit variant. A child that spins cannot read the barrier message that asks it to exit, and page JavaScript has no way to end its own process.",
+    "IPC writes are not covered. The case kills a child in a JavaScript loop of a host evaluation, the one place where the host controls where the script thread is.",
+    "A kill while page-owned script runs (a page timer, an event handler, or parser-run script) is untested, as are other positions of the script thread, such as a kill during result serialization or a layout.",
+    "The loop spins in the opener's event loop. The popup shares that event loop, so the case does not show a kill with a healthy other event loop in the same process.",
+    "Background hang monitor reports are not asserted. The console output of the runs holds the usual teardown errors of killed children and no engine error was checked by this case."
+  ]
+}

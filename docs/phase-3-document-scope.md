@@ -483,6 +483,39 @@ The negative control removes only that guard. It fails the race with the exact c
 The ordinary close, shared exit, and shared kill cases still pass with that control.
 This race orders close before kill at a barrier. Other orders and timing remain untested.
 
+## Kill during JavaScript execution
+
+The kill fixtures above end a child that waits at a script-thread barrier. This case ends a child that runs JavaScript.
+`content-process-kill-during-javascript` is a multiprocess case in `processes-core`. It has no exit variant, because the barrier message that asks a child to exit cannot reach a script thread that spins. IPC writes are not covered.
+
+The source reading, before the first run: the lifeline path does not read the child's state. `handle_content_process_disconnected` looks for pipelines of the closed event loop that still belong to a browsing context or a pending change. It then calls `handle_panic` with the reason `Content process disconnected`. The host's pending callbacks are held by the host's evaluator, not by the child. `deliver_revoked` gives each one `StaleDocument` after `Active(None)`. A running evaluation is one more pending callback. The prediction, in full, is in the [evidence](../experiments/phase3/document-kill-during-javascript-evidence-2026-12-07.json). In short: the same outcome as the barrier kill, with nine callbacks for the opener (the running evaluation and eight queued ones) and eight for the popup, and no success reply for the running evaluation.
+
+The fixture opens a view and a popup that shares its content process. It reads the process id at a barrier, before the loop, because a barrier message cannot reach a script thread that spins. The popup's id must equal the opener's and differ from the host's.
+The host then queues one evaluation in the opener. The script spins in a loop that ends 30 seconds after it starts. After 300 ms of spinning, the loop logs `s1-kill-spinning` from inside itself. The host waits for that console message. A page console message grants no host authority, and the active interruption cases use the same ordering.
+The host then queues eight callbacks for the opener and eight for the popup, behind the loop. It drives the engine for 300 ms and requires:
+
+- no reply to the running evaluation, and no call of any of the 16 queued callbacks,
+- nine pending evaluations for the opener (the loop and the eight) and eight for the popup,
+- exactly one console message, the marker, and no crash notification,
+- the opener's and the popup's scope still active.
+
+Only then does the host run `kill -KILL` on the recorded process id. It sends no further work.
+
+The ordering argument: the loop logs the marker only after 300 ms of its own spinning, so the script thread was inside the loop when the host received it. The loop ends 30 seconds after its start, so it had at least 29.7 seconds left at that moment. The host waited 300 ms more and sent the signal. The checks above show that the thread did not answer queued work in that time, so it still spun. The fixture then requires lifeline recovery within five seconds and from the marker within 20 seconds, so the loop cannot have ended first. The running evaluation's reply must be `StaleDocument`, and no `loop-finished` result can arrive. A trial that sends signal 0 in place of `KILL` (scratch, not checked in) fails the case with "Lifeline recovery after a kill during JavaScript failed: E4 process deadline exceeded", with the opener's scope still active, nine pending evaluations, and no callback called. So the case depends on the signal.
+
+After the signal the fixture requires, as the barrier kill cases do:
+
+- the opener and the popup each report the single crash reason `Content process disconnected`,
+- the host's revocation precedes every terminal callback, and each of the 16 queued callbacks gets `StaleDocument` once and releases its captures,
+- the running evaluation's callback gets `StaleDocument` once, its reply is rejected before host allocation, and both views hold no pending evaluation,
+- the opener's crash document names the reason, and the popup's is blank (`about:blank`, without the reason, as in the shared-process case),
+- a new load recovers each view, each failed identity is stale, and the independent survivor keeps its scope.
+
+The case passed with the unchanged patch on its first native run. The prediction held, so no baseline constant, no patch change, and no owner decision follows. Lifeline recovery took 337 ms from the marker, which includes the 300 ms wait.
+The background hang monitor may report a hang of the spinning script thread. The fixture does not assert on it.
+
+No negative control is recorded. The host path after the lifeline closes is the same as in the barrier kill cases, so every edit of that path fails those cases first. No one-line edit was found that only this case detects, because the child's state is not read after the signal. The case runs as part of `processes-core`, which has no case gate.
+
 ## Construction failure audit
 
 The script thread constructs a document only after the navigation response headers arrive.
@@ -2795,7 +2828,7 @@ Ordinary close and shutdown can complete teardown without crash recovery.
 For each view that loses its top-level scope, the host receives `Active(None)` before pending callbacks for that view receive `StaleDocument`.
 One child can affect several views.
 The host must preserve scope for independent views and for any view that receives only a contained frame notice.
-Local multiprocess fixtures cover exit and forced termination at a barrier, plus one ordered close before termination. [Content-process failure audit](#content-process-failure-audit) [Shared-process audit](#shared-process-audit) [Frame failure containment](#frame-failure-containment)
+Local multiprocess fixtures cover exit and forced termination at a barrier, forced termination during a host evaluation's loop, and one ordered close before termination. [Content-process failure audit](#content-process-failure-audit) [Shared-process audit](#shared-process-audit) [Kill during JavaScript execution](#kill-during-javascript-execution) [Frame failure containment](#frame-failure-containment)
 
 **Constellation loss.** The host must drive the embedder event loop even without new requests, because loss detection runs during that drain.
 The engine drains queued constellation messages before it handles loss.
@@ -2813,7 +2846,7 @@ Upstream review must settle permit allocation and watcher startup failures, plus
 The patch completes shutdown before it propagates a panic during revocation, which can bypass the loss report. [Engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch) [S1 integration contract](phase-3-mechanisms.md#s1-engine-document-identity-and-scoped-evaluation)
 
 The backend fixture polls the event loop and leaves idle wakeup and the failed-send signal without direct evidence.
-Lifecycle revocation of a running evaluation, termination during execution or IPC writes, other teardown orders, and backend child cleanup also lack fixtures. [Fixture](../experiments/e4-dom-channel/src/document_scope.rs) [Polling loop](../experiments/e4-dom-channel/src/main.rs) [Remaining requirements](#remaining-requirements)
+Lifecycle revocation of a running evaluation, termination during IPC writes, other teardown orders, and backend child cleanup also lack fixtures. [Fixture](../experiments/e4-dom-channel/src/document_scope.rs) [Polling loop](../experiments/e4-dom-channel/src/main.rs) [Remaining requirements](#remaining-requirements)
 
 ## Regression scope
 
@@ -2938,12 +2971,12 @@ Multiprocess mode then runs `processes-core` (34) and `processes-nested` (47).
 The 2026-12-06 part split divided two parts that had reached about 59 and 62 seconds of their 80-second multiprocess deadline.
 `documents-lifecycle` holds the cases through `inherited-sandbox-csp-crash-reload`: lifecycle, host gate, cancellation, interruption, history, parser open, crash recovery history, and inherited sandboxing.
 `documents-failures` holds the cases from `headers-before-parse-failure` on: failure after response headers and in documents that Servo constructs, `javascript:` URL crash recovery, release, callback and delegate panics, and explicit shutdown.
-`processes-core` holds the process, pending navigation, cross-site parsing, sandboxed srcdoc, and first frame exit and kill cases, through `frame-nested-cross-process-kill`.
+`processes-core` holds the process, pending navigation, cross-site parsing, sandboxed srcdoc, and first frame exit and kill cases, through `frame-nested-cross-process-kill`, and `content-process-kill-during-javascript`.
 `processes-nested` holds the exit and kill cases under healthy ancestor frames, inactive and future parents, pending frame navigation, `javascript:` URL results, frame history, and inherited sandboxing, and `frame-send-dead-process`.
 Earlier sections of this document name the single `documents` and `processes` parts that existed when they were written.
 The `frames`, `frame-paths`, `processes-core`, `processes-nested`, and `documents-failures` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 113 cases. Multiprocess mode runs 194 cases.
+Each repeat must cover each case once. Single-process mode runs 113 cases. Multiprocess mode runs 195 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -3081,6 +3114,11 @@ The case does not read the error page in a frame, a discarded entry that crash r
 The [evidence](../experiments/phase3/document-frame-sandboxed-discard-evidence-2026-12-06.json) has the prediction, the observations, the control, the hashes, and the runs.
 
 ## Local evidence
+
+The [kill during JavaScript evidence](../experiments/phase3/document-kill-during-javascript-evidence-2026-12-07.json) records this checkpoint, from `b6ff81f`. The engine patch is unchanged (hash `bb0ebd07…`). The fixture, the runner, and its tests changed.
+It adds one multiprocess case in `processes-core`, `content-process-kill-during-javascript`, for a forced kill of a content process while it runs a host evaluation's loop, and records no control. See [Kill during JavaScript execution](#kill-during-javascript-execution). The runner expects 35 cases in `processes-core` (was 34), 113 in single-process mode (unchanged), and 195 in multiprocess mode (was 194).
+The native runs passed on the host in three repeats of each mode, on one build (binary `6375fbed…`, fixture `93d4dcb6…`). The control mode passed over all 17 controls (70 runs) with the changed fixture.
+Part times in seconds by runner elapsed time: multiprocess `documents-lifecycle` 35.3 to 35.6, `documents-failures` 25.6 to 25.7, `frames` 55.0 to 55.2, `frame-paths` 55.9 to 56.1, `processes-core` 20.6 (was 20.1 to 20.2, so the case added about 0.4 to 0.5), and `processes-nested` 39.3, each against an 80-second fixture deadline. Single-process `documents-lifecycle` 5.4 to 8.3, `documents-failures` 5.6, `frames` 16.0 to 16.1, and `frame-paths` 16.1 to 16.2, each against 30. The runner took 2:20 and 11:45 of wall time, and the control mode 19:40. All 26 runner tests passed.
 
 The [frame third-site result evidence](../experiments/phase3/document-frame-nested-third-javascript-url-evidence-2026-12-06.json) records this checkpoint, from `f978b30`. The engine patch is unchanged (hash `bb0ebd07…`). The fixture, the runner, and its tests changed.
 It adds one shared case in `frame-paths`, `frame-javascript-url-nested-third-failure`, for a `javascript:` URL result in a cross-site frame, where the result has a frame of its own whose navigation goes to a third site, and records no control. See [JavaScript URL result in a frame whose own frame navigates to a third site](#javascript-url-result-in-a-frame-whose-own-frame-navigates-to-a-third-site). The runner expects 21 cases in `frame-paths` (was 20), 113 in single-process mode (was 112), and 194 in multiprocess mode (was 193).
@@ -3592,8 +3630,8 @@ No remote CI, physical input, Linux, or release latency result applies to this c
 This prototype does not close S1 or permit a restricted DOM API.
 Unexpected content-process exit, forced termination of a fixture-owned child process, queued cancellation, and active interruption now have multiprocess evidence from the local fixture configuration.
 Their contracts still need upstream review.
-The kill fixture covers only a child blocked at a barrier.
-Kills during JavaScript execution or IPC writes remain untested.
+The kill fixtures cover a child blocked at a barrier, and one case covers a child that runs a host evaluation's loop. [Kill during JavaScript execution](#kill-during-javascript-execution)
+Kills during IPC writes remain untested. A kill while page-owned script (a page timer, a page event handler, or parser-run script) runs, and an exit of a spinning child, also remain untested.
 Script-thread unwinds, child exit, and child kill before construction now have evidence for a new view and a pending cross-site navigation.
 Script-thread unwinds, child exit, and child kill now also cover a parsing cross-site document and a parsing cross-site subframe.
 Script-thread unwinds, child exit, and child kill also cover a parsing sandboxed `srcdoc` child in its own event loop.

@@ -16156,6 +16156,241 @@ fn process_core_cases(
         }
     }
 
+    // The host kills the content process while it runs JavaScript, not at a barrier. A host
+    // evaluation spins in a loop that ends 30 seconds after it starts. After 300 ms of spinning,
+    // the loop logs `s1-kill-spinning` from inside itself, and the console message reaches the
+    // host while the loop runs. The host reads the process id earlier, at a barrier, because a
+    // barrier message cannot reach a script thread that spins. It queues two groups of
+    // callbacks behind the loop, shows that no reply arrives in 300 ms, and only then sends
+    // SIGKILL. The kill follows the marker by about 300 ms, and the loop ends 29.7 seconds after
+    // the marker at the earliest, so the kill lands inside the loop. The loop's own reply is
+    // never a success, and recovery comes from the lifeline well before the loop could end.
+    // The child has no exit path of its own in the loop, so no exit variant exists: the barrier
+    // message that asks a child to exit cannot reach a script thread that spins.
+    {
+        const SPIN: &str = "(() => { const start = Date.now(); const end = start + 30000; let logged = false; \
+             while (Date.now() < end) { if (!logged && Date.now() - start >= 300) { console.log('s1-kill-spinning'); logged = true; } } \
+             return 'loop-finished'; })()";
+        let path = "process-kill-js";
+        let process_delegate = Rc::new(Delegate::default());
+        let process_view = WebViewBuilder::new(servo, context.clone())
+            .url(url::Url::parse(&format!("{ORIGIN}/{path}"))?)
+            .delegate(process_delegate.clone())
+            .build();
+        drive_until(servo, deadline, || process_delegate.loads.get() > 0)?;
+        let process_document = identity(servo, &process_view, deadline)?;
+        let process_ticket = process_delegate.ticket(process_document)?;
+        text(
+            scoped(
+                servo,
+                &process_view,
+                deadline,
+                process_document,
+                "'before-js-kill'",
+            )?,
+            process_document,
+            "before-js-kill",
+        )?;
+        let (shared, shared_delegate, shared_document) = open_popup(
+            servo,
+            &process_view,
+            &process_delegate,
+            context.clone(),
+            deadline,
+            process_document,
+        )?;
+        // Read the process id at a barrier, before the loop starts. The child resumes.
+        let process_id = process_view.content_process_id_for_document_scope_probe();
+        ensure!(
+            process_id != std::process::id()
+                && shared.content_process_id_for_document_scope_probe() == process_id,
+            "Popup did not share the opener's content process"
+        );
+        ensure!(
+            process_delegate.console.borrow().is_empty(),
+            "A console message preceded the loop"
+        );
+        let loop_reply = queue(&process_view, process_document, SPIN);
+        // The marker is logged inside the loop, after 300 ms of spinning.
+        wait_console(
+            servo,
+            &process_delegate,
+            deadline.min(Instant::now() + Duration::from_secs(10)),
+            "s1-kill-spinning",
+        )?;
+        let spinning_seen = Instant::now();
+        let process_audit = CleanupAudit::queue(
+            &process_view,
+            Some(process_document),
+            &process_delegate,
+            true,
+        );
+        let shared_audit =
+            CleanupAudit::queue(&shared, Some(shared_document), &shared_delegate, true);
+        // The script thread is busy: nothing queued behind the loop is answered.
+        settle(servo, deadline, 300)?;
+        ensure!(
+            matches!(loop_reply.try_recv(), Err(mpsc::TryRecvError::Empty))
+                && process_audit.calls.get() == 0
+                && shared_audit.calls.get() == 0
+                && process_view.pending_evaluations_for_document_scope_probe() == 9
+                && shared.pending_evaluations_for_document_scope_probe() == 8
+                && process_delegate.console.borrow().as_slice() == ["s1-kill-spinning"]
+                && process_delegate.active.get() == Some(process_document)
+                && shared_delegate.active.get() == Some(shared_document)
+                && !process_delegate.crashed.get()
+                && !shared_delegate.crashed.get(),
+            "The child did not spin before the kill: console={:?}, pending={}",
+            process_delegate.console.borrow(),
+            process_view.pending_evaluations_for_document_scope_probe()
+        );
+        let status = std::process::Command::new("kill")
+            .args(["-KILL", &process_id.to_string()])
+            .status();
+        ensure!(
+            status.is_ok_and(|status| status.success()),
+            "Could not kill content process {process_id}"
+        );
+        // Do not send work to the dead process. Only its lifeline can trigger recovery.
+        drive_until(
+            servo,
+            deadline.min(Instant::now() + Duration::from_secs(5)),
+            || process_delegate.crashed.get() && shared_delegate.crashed.get(),
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "Lifeline recovery after a kill during JavaScript failed: {error}; active={:?}, pending={}, calls={}",
+                process_delegate.active.get(),
+                process_view.pending_evaluations_for_document_scope_probe(),
+                process_audit.calls.get()
+            )
+        })?;
+        let recovery = spinning_seen.elapsed();
+        ensure!(
+            recovery < Duration::from_secs(20),
+            "Recovery took as long as the loop: {recovery:?}"
+        );
+        ensure!(
+            process_delegate.crash_reasons.borrow().as_slice() == ["Content process disconnected"]
+                && shared_delegate.crash_reasons.borrow().as_slice()
+                    == ["Content process disconnected"],
+            "A kill during JavaScript did not use lifeline recovery: {:?}",
+            process_delegate.crash_reasons.borrow()
+        );
+        // The loop never completed. Its console and its reply show no end.
+        ensure!(
+            process_delegate.console.borrow().as_slice() == ["s1-kill-spinning"],
+            "The loop reported more than its entry"
+        );
+        process_audit.check()?;
+        shared_audit.check()?;
+        let loop_result = loop_reply.try_recv();
+        ensure!(
+            matches!(
+                loop_result,
+                Ok(Err(JavaScriptEvaluationError::StaleDocument))
+            ),
+            "The running evaluation's reply was not a stale-document rejection: {loop_result:?}"
+        );
+        process_delegate.reject(process_ticket, loop_result.unwrap())?;
+        ensure!(
+            matches!(loop_reply.try_recv(), Err(mpsc::TryRecvError::Disconnected))
+                && process_view.pending_evaluations_for_document_scope_probe() == 0
+                && shared.pending_evaluations_for_document_scope_probe() == 0,
+            "A kill during JavaScript retained or repeated callbacks"
+        );
+        drive_until(servo, deadline, || {
+            process_delegate
+                .active
+                .get()
+                .is_some_and(|id| id != process_document)
+        })?;
+        let crash_document = identity(servo, &process_view, deadline)?;
+        crash_page(
+            servo,
+            &process_view,
+            deadline,
+            crash_document,
+            "Content process disconnected",
+        )?;
+        load(servo, &process_view, deadline, &format!("/after-{path}"))?;
+        let process_recovered = identity(servo, &process_view, deadline)?;
+        ensure!(
+            process_recovered != process_document,
+            "Recovery after a kill during JavaScript revived old scope"
+        );
+        stale(scoped(
+            servo,
+            &process_view,
+            deadline,
+            process_document,
+            "'obsolete'",
+        )?)?;
+        text(
+            scoped(
+                servo,
+                &process_view,
+                deadline,
+                process_recovered,
+                "'recovered'",
+            )?,
+            process_recovered,
+            "recovered",
+        )?;
+        drive_until(servo, deadline, || {
+            shared_delegate
+                .active
+                .get()
+                .is_some_and(|id| id != shared_document)
+        })?;
+        let shared_crash_document = identity(servo, &shared, deadline)?;
+        text(
+            scoped(
+                servo,
+                &shared,
+                deadline,
+                shared_crash_document,
+                "location.href + ' ' + document.documentElement.textContent.includes('Content process disconnected')",
+            )?,
+            shared_crash_document,
+            "about:blank false",
+        )?;
+        load(servo, &shared, deadline, &format!("/shared-after-{path}"))?;
+        let shared_recovered = identity(servo, &shared, deadline)?;
+        ensure!(
+            shared_recovered != shared_document,
+            "Shared recovery after a kill during JavaScript revived old scope"
+        );
+        text(
+            scoped(
+                servo,
+                &shared,
+                deadline,
+                shared_recovered,
+                "'shared-recovered'",
+            )?,
+            shared_recovered,
+            "shared-recovered",
+        )?;
+        ensure!(
+            failure_delegate.active.get() == Some(recovered),
+            "A kill during JavaScript revoked an independent view"
+        );
+        text(
+            scoped(servo, failure, deadline, recovered, "'survivor'")?,
+            recovered,
+            "survivor",
+        )?;
+        ensure!(
+            process_audit.calls.get() == 8 && shared_audit.calls.get() == 8,
+            "Recovery after a kill during JavaScript repeated callbacks"
+        );
+        println!(
+            "S1 content-process-kill-during-javascript: PASS (SIGKILL after the loop logged from inside, no reply to nine and eight queued callbacks before it, lifeline revocation in {} ms, 17 callbacks released, both views recovered, independent survivor)",
+            recovery.as_millis()
+        );
+    }
+
     // A child that hosts only a pending pipeline fails before any document exists.
     for (kill, kind) in [(false, "exit"), (true, "kill")] {
         let terminate = |view: &WebView| {
@@ -16678,7 +16913,7 @@ const DOCUMENT_LIFECYCLE_CASES: usize = 48;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 22;
 const FRAME_PATH_CASES: usize = 21;
-const PROCESS_CORE_CASES: usize = 34;
+const PROCESS_CORE_CASES: usize = 35;
 const PROCESS_NESTED_CASES: usize = 47;
 
 // A negative control runs one case alone (`run_document_scope.py --controls`). It names the case in
