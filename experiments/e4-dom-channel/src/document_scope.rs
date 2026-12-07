@@ -1867,16 +1867,15 @@ const JS_BLANK_IMAGE: &str = "/js-blank-result-image";
 const JS_BLANK_RESULT: &str = "js-blank-result";
 const JS_BLANK_MESSAGE: &str = "js-blank-result-ran";
 const JS_BLANK_TEXT: &str = "JS blank result";
-// The recorded behavior of the unchanged engine patch: a popup's blank crash document keeps the
-// origin that the popup inherited from its opener, and an inserted script runs. A crash load at
-// `about:blank` takes the script thread's synchronous load, which aliases the creator's origin.
-// This differs from the view's own `about:blank` crash document in `about-blank-failure`, whose
-// origin is `null`. The owner's 2026-11-24 decision relies on the native error state for views at
-// `about:blank` and does not cover this origin. A patch that gives a crash load a null source
-// origin flips this value to `false`, and the crash document then has the origin `null`. The
-// documents that reload and back give are ordinary `about:blank` loads and keep the opener's
-// origin either way.
-const BLANK_CRASH_KEEPS_OPENER_ORIGIN: bool = true;
+// Whether a popup's blank crash document keeps the origin that the popup inherited from its
+// opener. A crash load at `about:blank` takes the script thread's synchronous load. The patch
+// without the crash origin change aliases the creator's origin there, so the crash document has
+// the opener's origin (the recorded baseline of 2026-12-03). The owner decided on 2026-12-06 that
+// it must have an opaque origin, like the crash document of `about-blank-failure`, and that it may
+// run scripts. The patch gives a crash load no source origin, so the crash document has the origin
+// `null` and an inserted script still runs. The documents that reload and back give are ordinary
+// `about:blank` loads and keep the opener's origin either way.
+const BLANK_CRASH_KEEPS_OPENER_ORIGIN: bool = false;
 
 fn javascript_url_blank_failure(
     servo: &Servo,
@@ -2166,7 +2165,7 @@ fn javascript_url_blank_failure(
         "javascript-url-blank-survivor",
     )?;
     Ok(format!(
-        "a popup from window.open() with no URL navigated its initial about:blank to a javascript: URL that rendered once, the popup's {} took its opener too (one shared event loop), the popup's crash document {}, reload, back, and forward never rendered the result again (no second image request or message), the opener's error page showed the reason and recovered, survivor usable. The crash document's origin is a recorded baseline of the unchanged patch, not a requirement (see the owner decision on blank crash documents)",
+        "a popup from window.open() with no URL navigated its initial about:blank to a javascript: URL that rendered once, the popup's {} took its opener too (one shared event loop), the popup's crash document {}, reload, back, and forward never rendered the result again (no second image request or message), the opener's error page showed the reason and recovered, survivor usable. The crash document's opaque origin is required by the owner's 2026-12-06 decision on blank crash documents, which lets it run scripts",
         failure.how(),
         if kept {
             "was blank at about:blank with the opener's origin and a running inserted script, and had no result, marker, or failure text"

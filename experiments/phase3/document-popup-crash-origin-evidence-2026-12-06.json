@@ -1,0 +1,217 @@
+{
+  "recorded_utc": "2026-12-06",
+  "scope": "Next step 18 of the handoff: apply the 2026-12-06 owner decision that a popup's crash document at about:blank has an opaque origin (it may still run scripts). Flip BLANK_CRASH_KEEPS_OPENER_ORIGIN to false, run the control (the patch without the edit), run every part in both modes, record reload and back after the crash, and observe whether the crash document can reach its opener through window.opener.",
+  "baseline": {
+    "head": "8bf9dc4"
+  },
+  "engine_patch": {
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "previous_patch_sha256": "e52b0070fa41f644ec585e03fd8c3e02dea2ca459044222c1c5083edeeb0395f",
+    "changed": true,
+    "change": "servo-script/event_loop/script_thread.rs, pre_page_load, the synchronous branch for about:blank and javascript: URL loads (taken unless frame_crash): source_origin is None when incomplete.load_data.crash is set, and preserved_origin().or(origin_from_snapshot()) otherwise, with a two-line comment. This is the edit of step 7's scratch trial. The hunk @@ -4084,12 +4257,18 @@ became @@ -4084,12 +4257,24 @@ (one context line became a removed line, seven lines added), and the four later hunks of script_thread.rs moved by six new-file lines: +4701 to +4707, +4718 to +4724, +4762 to +4768, +4776 to +4782. No other file's hunks changed. No sandboxing change was added.",
+    "patched_script_thread_sha256": "5e6648b279056a787904e668711fe2dc7ad4ce508e1662d9715abe405b524e68",
+    "previous_patched_script_thread_sha256": "983b4a61e89d6c0df213018197d5d8dcec2a2c5484a8c7c8c5b708df4d2fc3e3",
+    "note_on_hashes": "The new patched script_thread.rs has the same content as step 7's scratch trial apart from the comment (the trial file was 8dee56b0..., without the comment). The previous patched file is 983b4a61..., the 'before' hash of step 7's trial.",
+    "preparation": "A dry run of patch -p1 -F 0 --dry-run on fresh copies of the registry packages printed only 'patching file' lines (no fuzz or offset), exit 0. The previous preparation was moved to target/phase3-document-backend-step17-old, and the step-17 runner outputs to target/step17-single-evidence-old and target/step17-multiprocess-evidence-old. A fresh preparation (target/phase3-document-backend) then applied the changed patch, exit 0."
+  },
+  "prediction": {
+    "written_before_first_run": true,
+    "text": "Step 18 prediction, written 2026-12-06 before the first build or run of this step.\n\nPatch reading (hash e52b0070...): a top-level crash load passes the failed document's load data\nthrough without_javascript_result, so it keeps creator_pipeline_id and the LoadOrigin::Script\nsnapshot. In script_thread.rs pre_page_load, a load at about:blank (or with js_eval_result) takes\nstart_synchronous_page_load unless frame_crash; source_origin is preserved_origin().or(origin_from_snapshot()).\nThe edit makes source_origin None when incomplete.load_data.crash is set.\nOnly top-level crash loads at about:blank reach the changed line: frame crash loads are excluded by\nframe_crash, and no crash load keeps js_eval_result.\n\n1. With the edit and BLANK_CRASH_KEEPS_OPENER_ORIGIN = false, javascript-url-blank-failure and its exit\n   and kill variants pass in every run. The popup's crash document reads\n   about:blank|null|undefined|false|false|true (origin null, an inserted script still runs, no result,\n   marker, or failure text), as in step 7's scratch trial.\n2. Reload and back after the crash give ordinary about:blank loads with the opener's origin\n   (about:blank|https://bulwark.invalid|undefined|false|false|true), unchanged; the case still asserts that.\n3. about-blank-failure (view's own about:blank: no creator, no snapshot, origin null already) and\n   javascript-url-frame-blank-failure (crash load is the parent's URL on the fetch path) are unchanged.\n   No other case's PASS detail changes apart from the blank cases' detail text and timing values.\n4. Control (the new patch with the edit reverted in a scratch copy of script_thread.rs, with the\n   checked-in fixture, constant false): fails javascript-url-blank-failure in every direct run of\n   frames (both modes) at the named assertion \"The popup's crash document\", which shows the origin\n   https://bulwark.invalid; processes fails at javascript-url-blank-process-exit; documents and\n   frame-paths pass.\n5. Case counts stay 112 (single) and 193 (multiprocess); part times change by well under a second.\n6. window.opener (observation only): with origin null, the crash document still has a non-null\n   window.opener (the crash load keeps the browsing context and its opener), but reading the\n   opener's location.href or document from it throws SecurityError once the opener is at a\n   same-site page. Without the edit (opener's origin), the crash document can read the opener's\n   same-site page (location.href and marker). Low confidence on whether window.opener is null.\n",
+    "sha256_of_scratch_file": "b76428697f19280007be07d97acb78b23aa09b1b0d920d2673fe1c097afd4518",
+    "held": "Items 1 to 5 held. Item 6 did not hold in one part: without the edit the crash document could not read its opener's page either.",
+    "note": "The blank result cases passed on their first run in both modes, with the crash document at about:blank|null|undefined|false|false|true and reload and back at the opener's origin. about-blank-failure and javascript-url-frame-blank-failure did not change. The control failed the popup case at its named assertion in every run, with the opener's origin. In the window.opener observation, window.opener was non-null in every document, and reading the opener's location.href, a window property, or origin threw SecurityError with and without the edit, also from the reload and back documents, which have the opener's origin."
+  },
+  "changed_cases": {
+    "javascript-url-blank-failure": "BLANK_CRASH_KEEPS_OPENER_ORIGIN is false: the popup's crash document must read about:blank|null|undefined|false|false|true (named assertion \"The popup's crash document\"). Its PASS detail now says 'the popup's crash document was blank at about:blank with the origin null and a running inserted script' and ends 'The crash document's opaque origin is required by the owner's 2026-12-06 decision on blank crash documents, which lets it run scripts' instead of 'The crash document's origin is a recorded baseline of the unchanged patch, not a requirement (see the owner decision on blank crash documents)'. The case name, markers, and failure text are unchanged.",
+    "javascript-url-blank-process-exit": "The same function and the same change, in processes.",
+    "javascript-url-blank-process-kill": "The same function and the same change, in processes.",
+    "new_cases": [],
+    "case_counts": {
+      "single_process": {
+        "documents": 70,
+        "frames": 22,
+        "frame-paths": 20,
+        "total": 112,
+        "was": 112
+      },
+      "multiprocess": {
+        "documents": 70,
+        "frames": 22,
+        "frame-paths": 20,
+        "processes": 81,
+        "total": 193,
+        "was": 193
+      }
+    }
+  },
+  "observation": {
+    "popup_crash_document": "about:blank|null|undefined|false|false|true (URL, origin, marker, result text present, failure text present, inserted script ran), in every run of the three blank cases in both modes.",
+    "reload_after_crash": "about:blank|https://bulwark.invalid|undefined|false|false|true: an ordinary about:blank load with the opener's origin and no result. The case asserts this. Unchanged from step 7; recorded, not changed.",
+    "back_after_crash": "about:blank|https://bulwark.invalid|undefined|false|false|true after a later page (history length 2): the same state as reload. The case asserts this. Unchanged from step 7; recorded, not changed.",
+    "forward": "The later page (/blank-next-page, history length 2), unchanged.",
+    "result_not_rendered": "One image request and one console message in the whole case, as before.",
+    "unchanged_cases": "about-blank-failure (a view's own about:blank crash document, origin null, scripts run) and javascript-url-frame-blank-failure (Servo's error page for the parent's source URL, origin null) have the same PASS detail as at step 17 in every repeat of both modes."
+  },
+  "window_opener_observation": {
+    "added_as_assertion": false,
+    "method": "Two private binaries from a scratch preparation of the changed patch (target/scratch-obs18, not checked in), with a scratch copy of the fixture: before the crash document's assertion, the opener loads the same-site page https://bulwark.invalid/opener-observe-page, and the host then evaluates in the popup's crash document, and later in the reloaded and back documents, a script that reads window.opener, then its location.href, its marker (a window property), and its origin, each in try/catch, and the document's own origin. The no-edit binary had script_thread.rs without the edit and the constant true in its fixture copy.",
+    "binaries": {
+      "with_edit": "e1cbc3563ca541d4e2bd0b45047e796d744c12d4311b0f8275070befabf9a2a3",
+      "without_edit": "00b106521b9856dabbf7b983d19c7ef5d514e76c39d3a885ec6d62e2a3dfe8a2"
+    },
+    "fixture_copy_diffs_sha256": {
+      "with_edit": "3deda55f931356704d14016bc25baa852b49e3b1792984d5cb850651a5950eac",
+      "without_edit": "65bf3a0e5a91be1663c6d22d1c85328e688448e23d694a15b0e53185b3615b1a"
+    },
+    "runs": "Each binary: one direct run of frames in each mode and one direct run of multiprocess processes, all exit 0 (script-thread unwind, child exit, and host SIGKILL).",
+    "result_with_edit": "Crash document: opener|SecurityError|SecurityError|SecurityError|null. Reloaded and back documents: opener|SecurityError|SecurityError|SecurityError|https://bulwark.invalid. The same in every run and every failure kind.",
+    "result_without_edit": "Crash document: opener|SecurityError|SecurityError|SecurityError|https://bulwark.invalid. Reloaded and back documents: the same. The same in every run and every failure kind.",
+    "reading": "window.opener is not null in any of these documents, but none of them can read the opener's recovered same-site page, whatever its own origin. So the edit changes no observed opener access in this layout. The cause of the SecurityError for a same-origin document was not read. The likely cause is that the opener's new page runs in another event loop, where Servo gives a cross-event-loop window proxy that denies access, but that is not established. Whether the crash document can navigate or post a message to the opener was not checked.",
+    "log_sha256_prefixes": {
+      "obs-edit-multi-frames.log": "1b017794d598b8ed",
+      "obs-edit-multi-processes.log": "02d207e43bacfaba",
+      "obs-edit-single-frames.log": "ff92a52a8d800b18",
+      "obs-noedit-multi-frames.log": "0a20bbb694878269",
+      "obs-noedit-multi-processes.log": "6e3e504eb2657f8b",
+      "obs-noedit-single-frames.log": "adb913b74b85f1ba"
+    }
+  },
+  "control": {
+    "name": "the patch without the edit",
+    "edit": "In a scratch preparation of the changed patch (target/scratch-ctl18, not checked in), the seven added lines restored to 'let source_origin = preserved_origin().or(origin_from_snapshot());' in the copied script_thread.rs. The edited file equals the step-17 patched file (983b4a61...). The fixture is the checked-in one (constant false).",
+    "diff": "4267,4273c4267\n<             // Experimental S1 change: a top-level crash load at `about:blank` has an opaque\n<             // origin. It must not take the failed document's creator or script-load origin.\n<             let source_origin = if incomplete.load_data.crash.is_some() {\n<                 None\n<             } else {\n<                 preserved_origin().or(origin_from_snapshot())\n<             };\n---\n>             let source_origin = preserved_origin().or(origin_from_snapshot());\n",
+    "diff_sha256": "b4aa7d9c597a117e3bc97988e8f2ceaec9d04b78f11dfdc97bde9f419ad13f34",
+    "edited_file_sha256": "983b4a61e89d6c0df213018197d5d8dcec2a2c5484a8c7c8c5b708df4d2fc3e3",
+    "control_binary_sha256": "e1552c33797ec0d0512f096b49ed4a477b2314fef6ab3c0702c896748444a294",
+    "binary_copy": "target/bulwark-experiment-e4-ctl18",
+    "direct_runs": "Six direct runs of frames (three single-process, 10 to 13 s wall; three multiprocess, 36 to 37 s wall), each exit 1 after 14 passing cases. Three direct runs of multiprocess processes, each exit 1 after 47 passing cases (30 to 31 s wall), at javascript-url-blank-process-exit; the kill variant is not reached in the full part. One direct run of documents and of frame-paths in each mode, exit 0 (70 and 20 cases): about-blank-failure passes under the control.",
+    "result": "DETECTED in all nine failing runs at the named assertion of the popup case: Error: The popup's crash document / Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: ..., incarnation: ... }, value: String(\"about:blank|https://bulwark.invalid|undefined|false|false|true\") }",
+    "logs": "target/scratch-ctl18/ctl-<mode>-<part>-<n>.log, with target/scratch-ctl18/ctl-summary.txt",
+    "log_sha256_prefixes": {
+      "ctl-multi-documents-1.log": "3de3b2b1c9f8e119",
+      "ctl-multi-frame-paths-1.log": "925e2f5c69c05bbd",
+      "ctl-multi-frames-1.log": "2773bc3c881472c9",
+      "ctl-multi-frames-2.log": "8082017e5b3f5cfe",
+      "ctl-multi-frames-3.log": "a1198d7ed1208886",
+      "ctl-multi-processes-1.log": "190033c5aa12f666",
+      "ctl-multi-processes-2.log": "319658a9b2ae2552",
+      "ctl-multi-processes-3.log": "8b8886a33dda01b6",
+      "ctl-single-documents-1.log": "ec41a141b84423b6",
+      "ctl-single-frame-paths-1.log": "02dc4363bcc9710e",
+      "ctl-single-frames-1.log": "4cd5512c2fcbd669",
+      "ctl-single-frames-2.log": "1d675ea040ac8751",
+      "ctl-single-frames-3.log": "0cb3f4aa4ec01bca"
+    }
+  },
+  "observation_changes": {
+    "method": "The PASS and summary markers of every case in the three repeats of each mode against the step-17 runner results of the same host (binary 908ffdc7..., moved to target/step17-*-evidence-old), with timing values (us, ms, s) normalized.",
+    "result": "Single-process: only javascript-url-blank-failure differs. Multiprocess: only javascript-url-blank-failure, javascript-url-blank-process-exit, and javascript-url-blank-process-kill differ. In each, the only differences are the two phrases of the PASS detail named under changed_cases. No other case's observation changed, and each case had one PASS text across the three repeats.",
+    "reason": "Only a top-level crash load at about:blank reaches the changed line: a frame's crash load is excluded by frame_crash, no crash load keeps js_eval_result, and a view's own about:blank crash load has no creator and no snapshot, so its source origin was already None."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "58fc5cbceeb4f155b03ffd11ba41e49ffc11742b2777d0f204474f405466bf75",
+    "previous_fixture_sha256": "634d371ee14efaf2d1583008aadf7a930c88f149cd9456e9f5b00166ddeb8470",
+    "runner_sha256": "54def3f6b36c2f833d3444799b3f5416933083f98cd1aebf83d178ea8ffcb45b",
+    "runner_tests_sha256": "578e42d3cd99cc2b685ba8aac66cb6f78d359bc6d28a71ad31cdabebfdaa44ad",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "note": "The runner, its tests, and the preparation script are unchanged. One build and one set of files for every recorded run of the changed build, clippy, and the unit tests."
+  },
+  "native_runs": {
+    "binary_sha256": "9f4adb2524c12f60a1408b16c71b91489519166690fdb23220b82b729e55c226",
+    "binary_note": "Build 50 s (servo crates rebuilt for the new preparation path), exit 0. Copied to target/bulwark-experiment-e4-step18 before the control and observation builds, and restored to target/debug afterwards (hash checked).",
+    "preparation": "target/phase3-document-backend",
+    "direct_runs": "Before the runner: one direct run of frames in each mode (exit 0; 20 s single-process and 55 s multiprocess wall, 22 cases). The blank case passed on its first run.",
+    "single_process": {
+      "exit_status": 0,
+      "repeats": [
+        112,
+        112,
+        112
+      ],
+      "wall_time": "2:10",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          11.6,
+          9.0,
+          8.9
+        ],
+        "frames": [
+          15.5,
+          15.4,
+          15.6
+        ],
+        "frame-paths": [
+          15.1,
+          15.2,
+          15.2
+        ]
+      }
+    },
+    "multiprocess": {
+      "exit_status": 0,
+      "repeats": [
+        193,
+        193,
+        193
+      ],
+      "wall_time": "11:20",
+      "part_seconds_runner_elapsed": {
+        "documents": [
+          59.4,
+          59.3,
+          59.2
+        ],
+        "frames": [
+          54.1,
+          54.1,
+          54.1
+        ],
+        "frame-paths": [
+          52.4,
+          52.2,
+          52.3
+        ],
+        "processes": [
+          58.5,
+          58.5,
+          58.6
+        ]
+      }
+    },
+    "results_sha256": {
+      "single": "068d960a7d898557633441490f559b4e6855b0307b1b590b9edd91eede1dcefe",
+      "multiprocess": "95cefade23b778b29f3df0043e886395677a516384d52d14cb96e061c9d43310"
+    },
+    "previous_part_seconds_runner_elapsed": {
+      "single_process": "documents 8.9 to 11.5, frames 15.5 to 15.6, frame-paths 15.0 to 15.1",
+      "multiprocess": "documents 59.7, frames 54.5 to 54.6, frame-paths 52.7 to 52.8, processes 58.2 to 58.3"
+    },
+    "timing_note": "No case was added. Every multiprocess part except processes (58.5 to 58.6, was 58.2 to 58.3) was 0.3 to 0.6 s faster than at step 17, within host variation. frame-paths has about 28 s of headroom in multiprocess mode, frames about 26, documents about 21, and processes about 21. The first single-process documents repeat was slow again (11.6 against 8.9 to 9.0). No deadline changed and no part was split. Log spans were not computed."
+  },
+  "local_checks": {
+    "runner_tests": "12 tests passed (with -v, in 120 seconds, exit 0)",
+    "cargo_fmt_check": "cargo fmt --check at the repository root, exit 0",
+    "python_syntax": "py_compile of the runner, its tests, and the preparation script, exit 0",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate, exit 0 (31 s). The E4 crate had no warning.",
+    "git_diff_check": "passed (exit 0)",
+    "not_run": "The Markdown link check (a local script, not a repository file), the portable tests, and portable Clippy. The control and the observation builds were not run through the runner."
+  },
+  "what_remains": "The control is a direct run of a private binary, not a control-mode run (next step 20). The kill variant is not reached under the control in the full processes part. The window.opener observation is a scratch observation, not an assertion; its SecurityError for same-origin documents is not explained, and posting a message or navigating the opener from the crash document was not checked. The crash document still runs scripts, as the decision allows. The product's native error state still applies to failed views at about:blank."
+}

@@ -3092,11 +3092,12 @@
              ))
              .unwrap();
 
-@@ -4084,12 +4257,18 @@
+@@ -4084,12 +4257,24 @@
          };
 
          let url_str = incomplete.load_data.url.as_str();
 -        if url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some() {
+-            let source_origin = preserved_origin().or(origin_from_snapshot());
 +        // Experimental S1 change: a child frame's crash load always fetches the error page.
 +        // The synchronous loads below would ignore the crash and render page content again.
 +        let frame_crash =
@@ -3104,7 +3105,13 @@
 +        if !frame_crash &&
 +            (url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some())
 +        {
-             let source_origin = preserved_origin().or(origin_from_snapshot());
++            // Experimental S1 change: a top-level crash load at `about:blank` has an opaque
++            // origin. It must not take the failed document's creator or script-load origin.
++            let source_origin = if incomplete.load_data.crash.is_some() {
++                None
++            } else {
++                preserved_origin().or(origin_from_snapshot())
++            };
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -3113,7 +3120,7 @@
              let source_origin = preserved_origin().or(origin_from_snapshot());
              self.page_load_about_srcdoc(cx, incomplete, source_origin);
              return;
-@@ -4522,6 +4701,8 @@
+@@ -4522,6 +4707,8 @@
          webview_id: WebViewId,
          pipeline_id: PipelineId,
          evaluation_id: JavaScriptEvaluationId,
@@ -3122,7 +3129,7 @@
          script: String,
          cx: &mut js::context::JSContext,
      ) {
-@@ -4537,10 +4718,42 @@
+@@ -4537,10 +4724,42 @@
              return;
          };
 
@@ -3165,7 +3172,7 @@
          rooted!(&in(cx) let mut return_value = UndefinedValue());
          if let Err(err) = global_scope.evaluate_js_on_global(
              cx,
-@@ -4549,6 +4762,11 @@
+@@ -4549,6 +4768,11 @@
              None, // No known `introductionType` for JS code from embedder
              Some(return_value.handle_mut()),
          ) {
@@ -3177,7 +3184,7 @@
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4558,6 +4776,19 @@
+@@ -4558,6 +4782,19 @@
          };
 
          let result = jsval_to_webdriver(cx, global_scope, return_value.handle());
