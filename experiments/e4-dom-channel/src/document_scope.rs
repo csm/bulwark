@@ -80,6 +80,10 @@ struct Delegate {
     // Only the second page of a `javascript:` URL result's frame, which navigates cross-site,
     // starts with that prefix.
     cross_requests: RefCell<Vec<String>>,
+    // The path of each intercepted request of the inner site (`INNER_ORIGIN`) that starts with
+    // `/js-third-`. Only the second page of a `javascript:` URL result's frame, which navigates
+    // to a third site, starts with that prefix.
+    third_requests: RefCell<Vec<String>>,
 }
 
 // Servo's request interceptor buffers a body until the load finishes, so it cannot stream.
@@ -290,6 +294,9 @@ impl WebViewDelegate for Delegate {
         if url.origin().ascii_serialization() == INNER_ORIGIN {
             // A frame inside a cross-site frame, on a site of its own. It runs in an event loop
             // other than its parent's.
+            if url.path().starts_with("/js-third-") {
+                self.third_requests.borrow_mut().push(url.path().to_owned());
+            }
             let mut response = WebResourceResponse::new(url.clone());
             response
                 .headers
@@ -341,7 +348,7 @@ impl WebViewDelegate for Delegate {
                     "<script>addEventListener('message', event => {{ if (event.data === 'next') location.href = {JS_ENTRY_SECOND:?} }})</script>"
                 ),
                 JS_ENTRY_SECOND => format!(
-                    "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_FRAME_URL:?}; if (event.data === 'navigate-nested') location.href = {JS_NESTED_URL:?}; if (event.data === 'navigate-cross') location.href = {JS_CROSS_URL:?} }})</script>"
+                    "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_FRAME_URL:?}; if (event.data === 'navigate-nested') location.href = {JS_NESTED_URL:?}; if (event.data === 'navigate-cross') location.href = {JS_CROSS_URL:?}; if (event.data === 'navigate-third') location.href = {JS_THIRD_URL:?} }})</script>"
                 ),
                 // A sandboxed frame's pages also report their origin and the number of pings that
                 // they answered, in a second message, and again for each `ping` of the parent.
@@ -5983,6 +5990,14 @@ const JS_GRAND_SECOND: &str = "/frame-javascript-url-grand-second";
 const JS_CROSS_SECOND: &str = "/js-cross-second";
 const JS_CROSS_TARGET: &str = "https://bulwark.invalid/js-cross-second";
 const JS_CROSS_URL: &str = r#"javascript:'<h1>JS frame result</h1><img src=/js-frame-result-image><iframe src=/frame-javascript-url-grand-first></iframe><script>window.marker="js-frame-result";parent.postMessage("js-frame-result","*");addEventListener("message",e=>{if(e.data==="grand-cross")document.querySelector("iframe").src="https://bulwark.invalid/js-cross-second"})<\/script>'"#;
+// The third-site layout: the result's frame navigates to a path of `INNER_ORIGIN`, a site that is
+// neither the child's nor the primary origin's, so the frame's current pipeline runs in an event
+// loop that is neither the failed one nor, by the same-site rule, the parent's. The request prefix
+// `/js-third-` matches only that page. The result's script sets the frame's `src` when its parent
+// posts `grand-third`, to an absolute URL, because the result's base URL is the child's.
+const JS_THIRD_SECOND: &str = "/js-third-second";
+const JS_THIRD_TARGET: &str = "https://inner-site.invalid/js-third-second";
+const JS_THIRD_URL: &str = r#"javascript:'<h1>JS frame result</h1><img src=/js-frame-result-image><iframe src=/frame-javascript-url-grand-first></iframe><script>window.marker="js-frame-result";parent.postMessage("js-frame-result","*");addEventListener("message",e=>{if(e.data==="grand-third")document.querySelector("iframe").src="https://inner-site.invalid/js-third-second"})<\/script>'"#;
 const JS_NESTED_URL: &str = r#"javascript:'<h1>JS frame result</h1><img src=/js-frame-result-image><iframe src=/frame-javascript-url-grand-first></iframe><script>window.marker="js-frame-result";parent.postMessage("js-frame-result","*");addEventListener("message",e=>{if(e.data==="grand")document.querySelector("iframe").src="/frame-javascript-url-grand-second"})<\/script>'"#;
 // The parent's view of its frame as `FRAME_VIEW` reads it, then the count of result messages.
 const JS_FRAME_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.jsResults)";
@@ -6043,6 +6058,9 @@ enum FramePath {
     // is cross-site from the child. Its current pipeline then runs in another event loop than the
     // failed one, while its first page and the result's pipelines run in the failed one.
     JavaScriptUrlNestedCross,
+    // The nested layout, but the result's frame navigates to a third site (`INNER_ORIGIN`). Its
+    // current pipeline runs in an event loop that is neither the failed one nor the child's.
+    JavaScriptUrlNestedThird,
     // The `History` layout, but the parent's iframe has `sandbox='allow-scripts'`, and the
     // frame's pages report their origin besides their path.
     SandboxedHistory,
@@ -6076,6 +6094,7 @@ impl FramePath {
                 | Self::JavaScriptUrlFirst
                 | Self::JavaScriptUrlNested
                 | Self::JavaScriptUrlNestedCross
+                | Self::JavaScriptUrlNestedThird
         )
     }
 
@@ -6083,7 +6102,9 @@ impl FramePath {
     fn nested(self) -> bool {
         matches!(
             self,
-            Self::JavaScriptUrlNested | Self::JavaScriptUrlNestedCross
+            Self::JavaScriptUrlNested
+                | Self::JavaScriptUrlNestedCross
+                | Self::JavaScriptUrlNestedThird
         )
     }
 
@@ -6095,6 +6116,7 @@ impl FramePath {
                 | Self::JavaScriptUrlFirst
                 | Self::JavaScriptUrlNested
                 | Self::JavaScriptUrlNestedCross
+                | Self::JavaScriptUrlNestedThird
         )
     }
 
@@ -6103,7 +6125,8 @@ impl FramePath {
         match self {
             Self::JavaScriptUrlEntry
             | Self::JavaScriptUrlNested
-            | Self::JavaScriptUrlNestedCross => JS_ENTRY_FIRST,
+            | Self::JavaScriptUrlNestedCross
+            | Self::JavaScriptUrlNestedThird => JS_ENTRY_FIRST,
             _ => JS_FRAME_CHILD,
         }
     }
@@ -6134,8 +6157,9 @@ impl FramePath {
                 JS_GRAND_SECOND,
                 JS_ENTRY_LAST,
             ],
-            // The frame's second page is a request to the primary origin, not to the child's site.
-            Self::JavaScriptUrlNestedCross => vec![
+            // The frame's second page is a request to the primary origin or the inner site, not to
+            // the child's site.
+            Self::JavaScriptUrlNestedCross | Self::JavaScriptUrlNestedThird => vec![
                 JS_ENTRY_FIRST,
                 JS_ENTRY_SECOND,
                 JS_FRAME_IMAGE,
@@ -6168,6 +6192,7 @@ impl FramePath {
             Self::JavaScriptUrlFirst => "/frame-javascript-url-first-parent",
             Self::JavaScriptUrlNested => "/frame-javascript-url-nested-parent",
             Self::JavaScriptUrlNestedCross => "/frame-javascript-url-cross-parent",
+            Self::JavaScriptUrlNestedThird => "/frame-javascript-url-third-parent",
         }
     }
 
@@ -6204,7 +6229,8 @@ impl FramePath {
             }
             Self::JavaScriptUrlEntry
             | Self::JavaScriptUrlNested
-            | Self::JavaScriptUrlNestedCross => {
+            | Self::JavaScriptUrlNestedCross
+            | Self::JavaScriptUrlNestedThird => {
                 format!("{FRAME_ORIGIN}{JS_ENTRY_FIRST}")
             }
         }
@@ -6226,7 +6252,8 @@ impl FramePath {
             | Self::JavaScriptUrlEntry
             | Self::JavaScriptUrlFirst
             | Self::JavaScriptUrlNested
-            | Self::JavaScriptUrlNestedCross => format!(
+            | Self::JavaScriptUrlNestedCross
+            | Self::JavaScriptUrlNestedThird => format!(
                 "{FRAME_LISTENER}<script>addEventListener('message', event => {{ if (event.data === {JS_FRAME_RESULT:?}) window.jsResults = (window.jsResults || 0) + 1 }})</script><iframe {FRAME_LOADS} src='{}'></iframe>",
                 self.frame_src()
             ),
@@ -6246,7 +6273,8 @@ impl FramePath {
             | Self::JavaScriptUrlEntry
             | Self::JavaScriptUrlFirst
             | Self::JavaScriptUrlNested
-            | Self::JavaScriptUrlNestedCross => JS_FRAME_VIEW,
+            | Self::JavaScriptUrlNestedCross
+            | Self::JavaScriptUrlNestedThird => JS_FRAME_VIEW,
             _ => FRAME_VIEW,
         }
     }
@@ -6276,7 +6304,9 @@ impl FramePath {
             Self::JavaScriptUrlEntry => format!("{JS_ENTRY_LAST}|4|3|SecurityError|1"),
             Self::JavaScriptUrlFirst => format!("{JS_ENTRY_LAST}|3|2|SecurityError|1"),
             // The frame's second page added one entry to the history.
-            Self::JavaScriptUrlNested | Self::JavaScriptUrlNestedCross => {
+            Self::JavaScriptUrlNested
+            | Self::JavaScriptUrlNestedCross
+            | Self::JavaScriptUrlNestedThird => {
                 format!("{JS_ENTRY_LAST}|4|4|SecurityError|1")
             }
         }
@@ -6308,7 +6338,9 @@ impl FramePath {
             Self::JavaScriptUrlEntry => format!("{JS_ENTRY_LAST}|5|2|SecurityError|1"),
             Self::JavaScriptUrlFirst => format!("{JS_ENTRY_LAST}|4|2|SecurityError|1"),
             // Recovery removed the result's entry and the frame's own entry.
-            Self::JavaScriptUrlNested | Self::JavaScriptUrlNestedCross => {
+            Self::JavaScriptUrlNested
+            | Self::JavaScriptUrlNestedCross
+            | Self::JavaScriptUrlNestedThird => {
                 format!("{JS_ENTRY_LAST}|5|2|SecurityError|1")
             }
         }
@@ -6518,14 +6550,22 @@ fn frame_path_failure(
         FramePath::JavaScriptUrlEntry
         | FramePath::JavaScriptUrlFirst
         | FramePath::JavaScriptUrlNested
-        | FramePath::JavaScriptUrlNestedCross => {
+        | FramePath::JavaScriptUrlNestedCross
+        | FramePath::JavaScriptUrlNestedThird => {
             let nested = path.nested();
             let cross = path == FramePath::JavaScriptUrlNestedCross;
+            let third = path == FramePath::JavaScriptUrlNestedThird;
             let entry = nested || path == FramePath::JavaScriptUrlEntry;
             ensure!(
                 JS_CROSS_TARGET == format!("{ORIGIN}{JS_CROSS_SECOND}")
                     && JS_CROSS_URL.contains(JS_CROSS_TARGET),
                 "The cross-site target is not on the primary origin"
+            );
+            ensure!(
+                JS_THIRD_TARGET == format!("{INNER_ORIGIN}{JS_THIRD_SECOND}")
+                    && JS_THIRD_URL.contains(JS_THIRD_TARGET)
+                    && JS_THIRD_SECOND.starts_with("/js-third-"),
+                "The third-site target is not on the inner site"
             );
             wait_text(
                 servo,
@@ -6576,6 +6616,8 @@ fn frame_path_failure(
             // The frame's own script navigates it. The host never evaluates in the frame.
             let navigate = if cross {
                 "frames[0].postMessage('navigate-cross', '*'); 'posted'"
+            } else if third {
+                "frames[0].postMessage('navigate-third', '*'); 'posted'"
             } else if nested {
                 "frames[0].postMessage('navigate-nested', '*'); 'posted'"
             } else {
@@ -6661,6 +6703,8 @@ fn frame_path_failure(
                         parent,
                         if cross {
                             "frames[0].postMessage('grand-cross', '*'); 'posted'"
+                        } else if third {
+                            "frames[0].postMessage('grand-third', '*'); 'posted'"
                         } else {
                             "frames[0].postMessage('grand', '*'); 'posted'"
                         },
@@ -6679,6 +6723,8 @@ fn frame_path_failure(
                 drive_until(servo, deadline, || {
                     let second = if cross {
                         delegate.cross_requests.borrow().as_slice() == [JS_CROSS_SECOND]
+                    } else if third {
+                        delegate.third_requests.borrow().as_slice() == [JS_THIRD_SECOND]
                     } else {
                         delegate
                             .frame_requests
@@ -6704,10 +6750,12 @@ fn frame_path_failure(
                         && inner[0].live
                         && inner[0].crash.is_none()
                         && inner[0].event_loop.is_some()
-                        && (inner[0].event_loop == frames[0].event_loop) != cross
+                        && (inner[0].event_loop == frames[0].event_loop) != (cross || third)
                         && outer_frames(&view) == frames,
                     "The result's frame did not navigate in the expected event loop: {all:?}"
                 );
+                // The probe lists child frames only, so the parent's own event loop is not read.
+                // The third-site frame's loop is checked against the child's only.
                 result_frame = Some(inner[0].context);
             }
             // The host navigates the frame on, so the result becomes an inactive entry.
@@ -7239,7 +7287,8 @@ fn frame_path_failure(
         | FramePath::JavaScriptUrlEntry
         | FramePath::JavaScriptUrlFirst
         | FramePath::JavaScriptUrlNested
-        | FramePath::JavaScriptUrlNestedCross => ensure!(
+        | FramePath::JavaScriptUrlNestedCross
+        | FramePath::JavaScriptUrlNestedThird => ensure!(
             delegate.held.borrow().is_empty(),
             "Unexpected withheld request"
         ),
@@ -7518,7 +7567,8 @@ fn frame_path_failure(
         FramePath::JavaScriptUrlEntry
         | FramePath::JavaScriptUrlFirst
         | FramePath::JavaScriptUrlNested
-        | FramePath::JavaScriptUrlNestedCross => {
+        | FramePath::JavaScriptUrlNestedCross
+        | FramePath::JavaScriptUrlNestedThird => {
             let nested = path.nested();
             let entry = nested || path == FramePath::JavaScriptUrlEntry;
             let crash = crashed_frame.0;
@@ -7619,6 +7669,16 @@ fn frame_path_failure(
                         delegate.cross_requests.borrow()
                     );
                 }
+                // The third-site page was requested once, before the failure, and never after.
+                if path == FramePath::JavaScriptUrlNestedThird {
+                    ensure!(
+                        delegate.third_requests.borrow().as_slice() == [JS_THIRD_SECOND]
+                            && delegate.cross_requests.borrow().is_empty(),
+                        "The third-site page was requested again, or the primary origin was asked for a /js-cross- page: {:?} {:?}",
+                        delegate.third_requests.borrow(),
+                        delegate.cross_requests.borrow()
+                    );
+                }
             }
             load(
                 servo,
@@ -7626,7 +7686,9 @@ fn frame_path_failure(
                 deadline,
                 "/after-frame-javascript-url-history-failure",
             )?;
-            if path == FramePath::JavaScriptUrlNestedCross {
+            if path == FramePath::JavaScriptUrlNestedThird {
+                "the result replaced the frame's second history entry and held a frame of its own that navigated to a path of a third site, neither the child's nor the primary origin's, in an event loop other than the child's, and added a history entry, the host navigated the child on, the result failed as an inactive entry with the child's event loop, the error page replaced the last entry without a request from the frame's site, recovery removed the result's entry and the result frame's entry so the history is two entries shorter, the result frame's third-site pipeline closed with the result, back rebuilt the first document and not the result or its frame, forward restored the error page, no result image request, message, frame page request, or third-site request followed, no traversal named a closed pipeline, new URL recovers"
+            } else if path == FramePath::JavaScriptUrlNestedCross {
                 "the result replaced the frame's second history entry and held a frame of its own that navigated to a path of the primary origin, which is cross-site from the child, and added a history entry, the host navigated the child on, the result failed as an inactive entry with the child's event loop, the error page replaced the last entry without a request from the frame's site, recovery removed the result's entry and the result frame's entry so the history is two entries shorter, the result frame's other-site pipeline closed with the result, back rebuilt the first document and not the result or its frame, forward restored the error page, no result image request, message, frame page request, or other-site request followed, no traversal named a closed pipeline, new URL recovers"
             } else if nested {
                 "the result replaced the frame's second history entry and held a frame of its own in the child's event loop, that frame navigated to a second page and added a history entry, the host navigated the child on, the result failed as an inactive entry with the child's event loop, the error page replaced the last entry without a request from the frame's site, recovery removed the result's entry and the result frame's entry so the history is two entries shorter, back rebuilt the first document and not the result or its frame, forward restored the error page, no result image request, message, or frame page request followed, no traversal named a closed pipeline, new URL recovers"
@@ -15772,6 +15834,21 @@ fn frame_path_cases(
         )?;
         println!("S1 frame-javascript-url-discarded-entry: PASS ({detail})");
     }
+    // The same result, but its frame navigates to a third site (`INNER_ORIGIN`), so the frame's
+    // current pipeline runs in an event loop that is neither the failed one nor the child's.
+    if case_selected("frame-javascript-url-nested-third-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::JavaScriptUrlNestedThird,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-javascript-url-nested-third-failure: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -16600,7 +16677,7 @@ fn process_nested_cases(
 const DOCUMENT_LIFECYCLE_CASES: usize = 48;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 22;
-const FRAME_PATH_CASES: usize = 20;
+const FRAME_PATH_CASES: usize = 21;
 const PROCESS_CORE_CASES: usize = 34;
 const PROCESS_NESTED_CASES: usize = 47;
 

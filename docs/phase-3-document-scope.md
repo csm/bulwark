@@ -2290,6 +2290,33 @@ Control, in a scratch preparation of the unchanged patch, as direct runs of a pr
 It does: the case passed in all six runs (three in each mode), with history length 4 before and 2 after. The `inside` selection removes the frame's diff without the second path, so each of the two paths alone is enough here, as step 10 found for the other edit, and only the loss of both is detected (step 10's pair, not run again). The same edit fails the same-site frame cases at the history length, because those frames have no `inside` selection. No clean-hook build was run, because the edited build passed.
 
 The [evidence](../experiments/phase3/document-frame-nested-cross-javascript-url-evidence-2026-12-06.json) has the hashes and the runs.
+A result frame whose own navigation goes to a third site has a fixture in the [next section](#javascript-url-result-in-a-frame-whose-own-frame-navigates-to-a-third-site).
+
+### JavaScript URL result in a frame whose own frame navigates to a third site
+
+The cross-site case above sends the result's frame to a path of the primary origin, which shares the top-level document's site. That frame's pipeline is in a loop other than the child's, and by the same-site rule it is in the parent's. A frame that goes to a third site (neither the child's nor the primary origin's) has a pipeline in a loop that is neither the failed one nor the parent's. The question was whether that changes the outcome of `contained_failed_frames`, the nested `inside` selection, or the close of the frame.
+
+The source reading, before the first run: `handle_panic_in_webview` calls `contained_failed_frames` with the pipelines of the failed event loop. The result's frame has a first page in that loop (an inactive pipeline once the frame navigates) and a current page in a third loop. Only the first page is in `crashed_pipelines`, and it is neither the frame's current pipeline nor pending, so it is filed as a history entry, and no notice can name the frame. The result is a history entry of the child whose load data holds the result, so `drop_javascript_url_entry` runs `remove_document_entries` with `inside`, built from `descendant_browsing_contexts` of the result's pipeline, which lists the frame through `pipeline.children` whichever loop its pipelines run in. Closing the result's pipeline closes each child browsing context through `close_browsing_context`, which closes the frame's pipelines (the one in the third loop too) and calls `remove_entries_for_browsing_context`. Nothing in these paths reads the loop of the frame's current pipeline. The prediction: the outcome of the two earlier nested cases (history length 4 before and 2 after, one notice that names only the child, the third-site frame closed with the result, back rebuilds the first document, forward restores the error page, no traversal names a closed pipeline), with the frame's page requested once from the third site. The child frames probe lists child frames only, so the prediction did not expect to read the parent's loop.
+
+`frame-javascript-url-nested-third-failure` runs last in `frame-paths` in both modes, after `frame-javascript-url-discarded-entry`. It is a shared case only, with no exit or kill variant, for the same reason as the cross-site case. It is one more layout of `frame_path_failure`, `FramePath::JavaScriptUrlNestedThird`, beside `JavaScriptUrlNested` and `JavaScriptUrlNestedCross`, and it uses `FramePath::nested` for the shared checks. A `case_selected` gate lets it run alone (`S1_ONLY_CASE=frame-javascript-url-nested-third-failure`).
+The result is the same as the cross-site case's, but its script sets the frame's `src` to `https://inner-site.invalid/js-third-second` when the parent posts `grand-third`, and the child's second document navigates to the result when the parent posts `navigate-third`. The delegate already served every path of `INNER_ORIGIN` with a marker page. It now also lists each request whose path starts with `/js-third-` (`third_requests`), which matches only the frame's second page. The fixture checks that the script's target equals `INNER_ORIGIN` plus the path, that the script contains the target, and that the path has the prefix.
+The case requires that the frame's event loop differs from the child's, with the cross-site case's expression, and that the frame's page was requested once from the third site, and not from the primary origin (the `/js-cross-` list stays empty).
+
+The parent's history length by step is the same as the nested case's: 1, 2, 2, 3 (the frame's second page), and 4 (the last document).
+Observed with the unchanged patch (hash `bb0ebd07…`): the case passed on its first run in both modes. The prediction held, so the case asserts no baseline constant, the patch is unchanged, the proposed change is empty, and no owner decision is added.
+
+- The frame's second page ran in another event loop than the child's, and was live, not pending, with no crash. An observation build (a print that was removed afterwards) read child loop 3 and frame loop 4 in the isolated run of each mode, and 97 and 98 in the full part. The probe lists no row for the top-level document, so the parent's loop is not read. That the third-site frame's loop is not the parent's is inferred from the same-site rule. The page was requested once from the third site.
+- The notice names the child with a one-step complete path, the current pipeline in `pipeline_id` and in the last step. It does not name the result's frame. The parent keeps its document, scope, and retained reply, with no crash notification, and the parent-loop popup keeps its scope.
+- The result's frame closes with the failure. The child frames probe lists one frame afterwards, the error page, in a new event loop. The error page's load data names the last document's URL with no result and no `Content-Type` header.
+- The parent's history length is 2 afterwards (was 4).
+- Back rebuilds the child's first document (one more request for it, none for the result's image, either frame page, or the third site). Forward restores the error page. The child frames probe lists one frame after both, the servo delegate reports no engine error, and there is still one notice. A new URL then recovers.
+- In multiprocess mode the child's process is the failed process, and the result runs in it. The third-site frame's own process is not probed: no probe reads the process of a frame inside a frame.
+
+The observations were the same in single-process mode.
+
+No control is recorded, because no plausible one-line edit exists that this case detects. Scratch trials (direct runs of the case alone, three in each mode, not checked in): the `close_browsing_context` edit of step 14 and the `Vec::new()` edit in place of `descendant_browsing_contexts` of step 10 each passed all six runs, because each of the two paths removes the frame's diff. The pair of both edits failed the case in one run of each mode, at "The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1", the wait that the pair's control already uses for the two other nested cases. The pair is two edits, and the case is not in the manifest's runs for it (each such run takes the deadline).
+
+The [evidence](../experiments/phase3/document-frame-nested-third-javascript-url-evidence-2026-12-06.json) has the prediction, the observations, the trials, the hashes, and the runs.
 
 ## Parser-time open
 
@@ -2906,7 +2933,7 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents-lifecycle` (48 cases), `documents-failures` (22), `frames` (22), and `frame-paths` (20), in that order.
+Both modes run `documents-lifecycle` (48 cases), `documents-failures` (22), `frames` (22), and `frame-paths` (21), in that order.
 Multiprocess mode then runs `processes-core` (34) and `processes-nested` (47).
 The 2026-12-06 part split divided two parts that had reached about 59 and 62 seconds of their 80-second multiprocess deadline.
 `documents-lifecycle` holds the cases through `inherited-sandbox-csp-crash-reload`: lifecycle, host gate, cancellation, interruption, history, parser open, crash recovery history, and inherited sandboxing.
@@ -2916,7 +2943,7 @@ The 2026-12-06 part split divided two parts that had reached about 59 and 62 sec
 Earlier sections of this document name the single `documents` and `processes` parts that existed when they were written.
 The `frames`, `frame-paths`, `processes-core`, `processes-nested`, and `documents-failures` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 112 cases. Multiprocess mode runs 193 cases.
+Each repeat must cover each case once. Single-process mode runs 113 cases. Multiprocess mode runs 194 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -3054,6 +3081,12 @@ The case does not read the error page in a frame, a discarded entry that crash r
 The [evidence](../experiments/phase3/document-frame-sandboxed-discard-evidence-2026-12-06.json) has the prediction, the observations, the control, the hashes, and the runs.
 
 ## Local evidence
+
+The [frame third-site result evidence](../experiments/phase3/document-frame-nested-third-javascript-url-evidence-2026-12-06.json) records this checkpoint, from `f978b30`. The engine patch is unchanged (hash `bb0ebd07…`). The fixture, the runner, and its tests changed.
+It adds one shared case in `frame-paths`, `frame-javascript-url-nested-third-failure`, for a `javascript:` URL result in a cross-site frame, where the result has a frame of its own whose navigation goes to a third site, and records no control. See [JavaScript URL result in a frame whose own frame navigates to a third site](#javascript-url-result-in-a-frame-whose-own-frame-navigates-to-a-third-site). The runner expects 21 cases in `frame-paths` (was 20), 113 in single-process mode (was 112), and 194 in multiprocess mode (was 193).
+The native runs passed on the host in three repeats of each mode, with 113 and 194 cases, on one build (binary `80f048f9…`, fixture `058de7f5…`). The control mode passed over all 17 controls (70 runs) with the changed fixture. The build used the worktree's own target directory.
+Part times in seconds by runner elapsed time: single-process `documents-lifecycle` 5.6 to 5.7, `documents-failures` 5.6 to 5.7, `frames` 16.1 to 16.2, `frame-paths` 16.2 to 16.3 (was 15.5). Multiprocess `documents-lifecycle` 36.6 to 36.7, `documents-failures` 26.2 to 26.3, `frames` 56.1 to 56.3, `frame-paths` 57.1 to 57.2 (was 53.7), `processes-core` 20.1 to 20.2, and `processes-nested` 39.8 to 40.0, each against an 80-second fixture deadline (30 in single-process mode). The case added about 3.4 seconds to multiprocess `frame-paths`. The runner took 2:19 and 11:57 of wall time, and the control mode 19:50.
+All 26 runner tests passed.
 
 The [popup crash origin evidence](../experiments/phase3/document-popup-crash-origin-evidence-2026-12-06.json) records this checkpoint, from `8bf9dc4`. The engine patch changed (hash `bb0ebd07…`, was `e52b0070…`): a top-level crash load at `about:blank` takes no source origin, so a popup's crash document there has the origin `null`. The fixture changed. The runner and its tests did not.
 `javascript-url-blank-failure` and its exit and kill variants now require the origin `null` (`BLANK_CRASH_KEEPS_OPENER_ORIGIN` is `false`). One control is recorded, and a `window.opener` observation. See [Opaque origin of the popup's crash document](#opaque-origin-of-the-popups-crash-document). The case counts are unchanged: 112 in single-process mode and 193 in multiprocess mode.

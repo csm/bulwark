@@ -83,6 +83,7 @@ FRAME_PATH_CASES = {
     "frame-javascript-url-nested-failure",
     "frame-javascript-url-nested-cross-failure", "frame-sandboxed-history-failure",
     "frame-sandboxed-discarded-entry", "frame-javascript-url-discarded-entry",
+    "frame-javascript-url-nested-third-failure",
 }
 # The processes part is two parts. The core part ends the content process of top-level documents and
 # of the first frame cases. The nested part ends it under healthy ancestor frames, and in the
