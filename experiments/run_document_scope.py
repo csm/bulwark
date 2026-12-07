@@ -91,6 +91,7 @@ FRAME_PATH_CASES = {
 PROCESS_CORE_CASES = {
     "shared-process-close", "content-process-failure", "shared-process-failure",
     "content-process-kill", "shared-process-kill", "shared-process-close-kill-race",
+    "shared-process-kill-close-race", "shared-process-kill-late-close",
     "unconstructed-process-exit", "pending-navigation-process-exit", "unconstructed-process-kill",
     "pending-navigation-process-kill", "cross-site-parser-blocked-process-exit",
     "cross-site-subframe-process-exit", "cross-site-parser-blocked-process-kill",

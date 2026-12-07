@@ -34,6 +34,8 @@ struct Delegate {
     released: Cell<bool>,
     traversals: RefCell<Vec<TraversalId>>,
     crashed: Cell<bool>,
+    // A crash notice that arrived after the view's closed notice. No order may produce one.
+    crashed_after_closed: Cell<bool>,
     crash_reasons: RefCell<Vec<String>>,
     // Engine notices of failures that stayed inside child frames. They revoke nothing.
     frame_failures: RefCell<Vec<FrameFailure>>,
@@ -247,6 +249,9 @@ impl WebViewDelegate for Delegate {
     }
     fn notify_crashed(&self, _: WebView, reason: String, _: Option<String>) {
         self.crash_reasons.borrow_mut().push(reason);
+        if self.closed.get() {
+            self.crashed_after_closed.set(true);
+        }
         self.crashed.set(true);
     }
     fn notify_frame_failure(&self, _: WebView, failure: FrameFailure) {
@@ -16156,6 +16161,292 @@ fn process_core_cases(
         }
     }
 
+    // The reverse of the close-then-kill race above: the host kills the shared child first and
+    // closes a view of that process afterwards. The probe queues three groups of callbacks while
+    // the child waits at a barrier, flushes them to the constellation, and sends SIGKILL, and
+    // it returns only after `kill` has. The host then closes the third view at once, before it
+    // drains any delegate event, so it has not observed recovery. The fixture cannot force which
+    // of the lifeline error and the close request the constellation handles first, because they
+    // arrive through different channels. The early case accepts both orders and asserts what
+    // is common to them. A crash notice for the closed view is correct only if the
+    // constellation still held the view when the lifeline error arrived, so the view's delegate
+    // tells the orders apart: no crash notice means the close came first, one crash notice
+    // before the close notice means the lifeline came first, and one after it fails. The late
+    // case fixes the lifeline-first order. The host drains events until all three views report
+    // the crash, and only then closes the third view, which holds a crash page.
+    for (late, name, path) in [
+        (
+            false,
+            "shared-process-kill-close-race",
+            "process-kill-close",
+        ),
+        (
+            true,
+            "shared-process-kill-late-close",
+            "process-kill-late-close",
+        ),
+    ] {
+        let process_delegate = Rc::new(Delegate::default());
+        let process_view = WebViewBuilder::new(servo, context.clone())
+            .url(url::Url::parse(&format!("{ORIGIN}/{path}"))?)
+            .delegate(process_delegate.clone())
+            .build();
+        drive_until(servo, deadline, || process_delegate.loads.get() > 0)?;
+        let process_document = identity(servo, &process_view, deadline)?;
+        text(
+            scoped(
+                servo,
+                &process_view,
+                deadline,
+                process_document,
+                "'before-kill-close'",
+            )?,
+            process_document,
+            "before-kill-close",
+        )?;
+        let (shared, shared_delegate, shared_document) = open_popup(
+            servo,
+            &process_view,
+            &process_delegate,
+            context.clone(),
+            deadline,
+            process_document,
+        )?;
+        let (closing, closing_delegate, closing_document) = open_popup(
+            servo,
+            &process_view,
+            &process_delegate,
+            context.clone(),
+            deadline,
+            process_document,
+        )?;
+        let process_id = process_view.content_process_id_for_document_scope_probe();
+        ensure!(
+            process_id != std::process::id()
+                && shared.content_process_id_for_document_scope_probe() == process_id
+                && closing.content_process_id_for_document_scope_probe() == process_id,
+            "Popups did not share the opener's content process"
+        );
+        let events =
+            |delegates: [&Delegate; 3]| delegates.map(|delegate| delegate.events.borrow().len());
+        let queued = std::cell::RefCell::new(None);
+        process_view.with_killed_content_process_for_document_scope_probe(|| {
+            let audits = (
+                CleanupAudit::queue(
+                    &process_view,
+                    Some(process_document),
+                    &process_delegate,
+                    true,
+                ),
+                CleanupAudit::queue(&shared, Some(shared_document), &shared_delegate, true),
+                CleanupAudit::queue(&closing, Some(closing_document), &closing_delegate, true),
+            );
+            *queued.borrow_mut() = Some(audits);
+        });
+        let (process_audit, shared_audit, closing_audit) = queued.into_inner().unwrap();
+        // `kill` has returned: the child was killed before this point and before any close
+        // request. The host has drained no event since, so none of the three views has
+        // reported recovery, and no callback has run.
+        let events_at_kill = events([&process_delegate, &shared_delegate, &closing_delegate]);
+        ensure!(
+            process_view.pending_evaluations_for_document_scope_probe() == 8
+                && shared.pending_evaluations_for_document_scope_probe() == 8
+                && closing.pending_evaluations_for_document_scope_probe() == 8
+                && process_audit.calls.get() == 0
+                && shared_audit.calls.get() == 0
+                && closing_audit.calls.get() == 0
+                && ![&process_delegate, &shared_delegate, &closing_delegate]
+                    .iter()
+                    .any(|delegate| delegate.crashed.get() || delegate.closed.get()),
+            "The host observed recovery before the close request"
+        );
+        if late {
+            // The host observes recovery of all three views, then closes the third.
+            drive_until(
+                servo,
+                deadline.min(Instant::now() + Duration::from_secs(5)),
+                || {
+                    process_delegate.crashed.get()
+                        && shared_delegate.crashed.get()
+                        && closing_delegate.crashed.get()
+                },
+            )
+            .map_err(|error| {
+                anyhow::anyhow!("Lifeline recovery before a late close failed: {error}")
+            })?;
+            ensure!(
+                !closing_delegate.closed.get()
+                    && closing_audit.calls.get() == 8
+                    && closing.pending_evaluations_for_document_scope_probe() == 0,
+                "The crash did not release the third view's callbacks before its close"
+            );
+            closing.close_for_document_scope_probe();
+            drive_until(servo, deadline, || closing_delegate.closed.get())?;
+        } else {
+            closing.close_for_document_scope_probe();
+            drive_until(
+                servo,
+                deadline.min(Instant::now() + Duration::from_secs(5)),
+                || {
+                    closing_delegate.closed.get()
+                        && process_delegate.crashed.get()
+                        && shared_delegate.crashed.get()
+                },
+            )
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "Close after a kill or lifeline recovery missing: {error}; closed={}, crashed={}/{}",
+                    closing_delegate.closed.get(),
+                    process_delegate.crashed.get(),
+                    shared_delegate.crashed.get()
+                )
+            })?;
+        }
+        // A late crash notice, a second close notice, or a second release would arrive now.
+        settle(servo, deadline, 300)?;
+        let reason = "Content process disconnected";
+        ensure!(
+            process_delegate.crash_reasons.borrow().as_slice() == [reason]
+                && shared_delegate.crash_reasons.borrow().as_slice() == [reason],
+            "The kill did not use lifeline recovery once for the surviving views: {:?} {:?}",
+            process_delegate.crash_reasons.borrow(),
+            shared_delegate.crash_reasons.borrow()
+        );
+        ensure!(
+            !closing_delegate.crashed_after_closed.get(),
+            "A view that the host closed got a crash notice after its close notice"
+        );
+        // Lifeline first: one crash notice before the close notice. Close first: none.
+        let lifeline_first = closing_delegate.crash_reasons.borrow().as_slice() == [reason];
+        ensure!(
+            lifeline_first || closing_delegate.crash_reasons.borrow().is_empty(),
+            "The closed view's crash notices were not one disconnect reason: {:?}",
+            closing_delegate.crash_reasons.borrow()
+        );
+        ensure!(
+            !late || lifeline_first,
+            "The late close missed the closed view's crash notice"
+        );
+        ensure!(
+            closing_delegate.closed.get()
+                && closing_delegate.active.get().is_none()
+                && closing.pending_evaluations_for_document_scope_probe() == 0,
+            "The closed view kept scope or callbacks"
+        );
+        // Every group is released once, with StaleDocument after revocation, with no capture
+        // retained, and none is repeated after the close or the crash recovery.
+        process_audit.check()?;
+        shared_audit.check()?;
+        closing_audit.check()?;
+        ensure!(
+            events([&process_delegate, &shared_delegate, &closing_delegate])
+                .iter()
+                .zip(events_at_kill)
+                .all(|(now, before)| *now > before)
+                && process_view.pending_evaluations_for_document_scope_probe() == 0
+                && shared.pending_evaluations_for_document_scope_probe() == 0,
+            "A kill and a close did not revoke every view or retained callbacks"
+        );
+        drive_until(servo, deadline, || {
+            process_delegate
+                .active
+                .get()
+                .is_some_and(|id| id != process_document)
+        })?;
+        let crash_document = identity(servo, &process_view, deadline)?;
+        crash_page(
+            servo,
+            &process_view,
+            deadline,
+            crash_document,
+            "Content process disconnected",
+        )?;
+        load(servo, &process_view, deadline, &format!("/after-{path}"))?;
+        let process_recovered = identity(servo, &process_view, deadline)?;
+        ensure!(
+            process_recovered != process_document,
+            "Recovery after a kill and a close revived old scope"
+        );
+        stale(scoped(
+            servo,
+            &process_view,
+            deadline,
+            process_document,
+            "'obsolete'",
+        )?)?;
+        text(
+            scoped(
+                servo,
+                &process_view,
+                deadline,
+                process_recovered,
+                "'recovered'",
+            )?,
+            process_recovered,
+            "recovered",
+        )?;
+        drive_until(servo, deadline, || {
+            shared_delegate
+                .active
+                .get()
+                .is_some_and(|id| id != shared_document)
+        })?;
+        let shared_crash_document = identity(servo, &shared, deadline)?;
+        text(
+            scoped(
+                servo,
+                &shared,
+                deadline,
+                shared_crash_document,
+                "location.href + ' ' + document.documentElement.textContent.includes('Content process disconnected')",
+            )?,
+            shared_crash_document,
+            "about:blank false",
+        )?;
+        load(servo, &shared, deadline, &format!("/shared-after-{path}"))?;
+        let shared_recovered = identity(servo, &shared, deadline)?;
+        ensure!(
+            shared_recovered != shared_document,
+            "Shared recovery after a kill and a close revived old scope"
+        );
+        text(
+            scoped(
+                servo,
+                &shared,
+                deadline,
+                shared_recovered,
+                "'shared-recovered'",
+            )?,
+            shared_recovered,
+            "shared-recovered",
+        )?;
+        ensure!(
+            failure_delegate.active.get() == Some(recovered),
+            "A kill and a close revoked an independent view"
+        );
+        text(
+            scoped(servo, failure, deadline, recovered, "'survivor'")?,
+            recovered,
+            "survivor",
+        )?;
+        ensure!(
+            process_audit.calls.get() == 8
+                && shared_audit.calls.get() == 8
+                && closing_audit.calls.get() == 8
+                && !closing_delegate.crashed_after_closed.get(),
+            "Recovery after a kill and a close repeated callbacks or notices"
+        );
+        println!(
+            "S1 {name}: PASS (kill returned before the close request and before any event was drained, {} order, 24 callbacks released once, closed view had {} crash notice, both views recovered, independent survivor)",
+            if lifeline_first {
+                "lifeline-first"
+            } else {
+                "close-first"
+            },
+            closing_delegate.crash_reasons.borrow().len()
+        );
+    }
+
     // The host kills the content process while it runs JavaScript, not at a barrier. A host
     // evaluation spins in a loop that ends 30 seconds after it starts. After 300 ms of spinning,
     // the loop logs `s1-kill-spinning` from inside itself, and the console message reaches the
@@ -16913,7 +17204,7 @@ const DOCUMENT_LIFECYCLE_CASES: usize = 48;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 22;
 const FRAME_PATH_CASES: usize = 21;
-const PROCESS_CORE_CASES: usize = 35;
+const PROCESS_CORE_CASES: usize = 37;
 const PROCESS_NESTED_CASES: usize = 47;
 
 // A negative control runs one case alone (`run_document_scope.py --controls`). It names the case in

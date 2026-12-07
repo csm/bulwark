@@ -1,0 +1,188 @@
+{
+  "recorded_utc": "2026-12-07",
+  "scope": "Next step 23 of the handoff: the teardown race in the other order. The host kills a shared content process first and then closes one of its views, before the host has observed recovery. Observation first. Both cases passed with the unchanged patch on their first run, so they are checked in as two multiprocess cases of processes-core. The prediction field below was written to this file before the fixture case existed and before any run. Every other field was added after the runs.",
+  "prediction_provenance": "This file, with the prediction field below and nothing else of the results, was written to disk before the fixture case existed and before any run. The first runs came after it. At that time the file's sha256 was 24a6b61c663215697e1038684464dd224f24df1a09cb97181024738e9bd5da79 (also recorded in next step 23 of docs/handoff.md).",
+  "prediction": {
+    "source_reading": "close_pipeline sends the exit message to the child, and a failed send ends that pipeline at once through handle_pipeline_exited (no panic). handle_close_top_level_browsing_context sends DocumentLifecycle Active(None), closes the view's browsing context (so its pipelines leave the context), removes the view from the constellation's webview map, and sends WebViewClosed. handle_content_process_disconnected treats a pipeline as live only if a browsing context still holds it or its view holds it as pending, so a closed view's lingering pipeline is not live, and the other two views are. handle_panic_in_webview returns at once for a view that the constellation no longer holds, so a view that the constellation closed before the lifeline error gets no Panic message. A view that the constellation still holds when the lifeline error arrives gets a crash notice, as any view of the process does. The host's close request does not remove the view from the constellation until the constellation handles CloseWebView.",
+    "orders_the_fixture_cannot_force": "The host can issue the close after kill(1) has returned and before it drains any delegate event, so the host has not observed recovery. It cannot force which of the lifeline error and the CloseWebView message the constellation handles first, because they arrive through different channels and no probe delays either. Two constellation orders are therefore possible. Close first: the view is removed, the lifeline error finds the other two views live, the guard skips the closed view, and it never gets a crash notice. Lifeline first: all three views get a crash notice and a crash navigation, and the later close removes the closed view's crash page. The delegate's crashed flag tells the two apart after the fact: set means lifeline first, unset means close first.",
+    "early_case": "Case shared-process-kill-close-race. After kill returns and before any event is drained, the host closes the third view (a retained handle, as in shared-process-close-kill-race). Both constellation orders must pass. Common to both: the opener and the first popup each get exactly one crash reason, Content process disconnected; each view's eight queued callbacks (24 in all) get StaleDocument exactly once, after revocation, with no capture retained; the closed view gets WebViewClosed and no second one; the closed view has no pending evaluations; the opener's crash document names the reason and the popup's is blank; new loads recover both; the independent survivor keeps its scope. Close first: the closed view has no crash reason. Lifeline first: it has exactly one, the same reason, and it is closed afterwards. I expect close first in most runs, because the host's close message is sent within a millisecond of kill returning and the child's death needs more time to reach the lifeline, but I do not know the proportion and the fixture does not depend on it.",
+    "late_case": "Case shared-process-kill-late-close. The host kills the child, then drives the engine until all three views report the crash (the host has observed recovery), and only then closes the third view, which now holds a crash page. This fixes the lifeline-first order. The closed view's callbacks were released once at the crash and are not released again at the close. The closed view has exactly one crash reason, then closes with no further crash notice. The other two views and the survivor behave as in the early case.",
+    "expected_patch_change": "None. I expect no double release, no crash notice for a view that the constellation had already closed, and no crash after the close.",
+    "expected_control": "None expected. The close-first order reaches the guard in handle_panic_in_webview, which the existing close-then-kill case also reaches, so an edit of the guard fails that case first."
+  },
+  "baseline": {
+    "head": "7dc3d04"
+  },
+  "engine_patch": {
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "changed": false
+  },
+  "new_cases": {
+    "processes-core": [
+      "shared-process-kill-close-race",
+      "shared-process-kill-late-close"
+    ],
+    "frames": [],
+    "frame-paths": [],
+    "processes-nested": [],
+    "case_counts": {
+      "single_process": {
+        "documents-lifecycle": 48,
+        "documents-failures": 22,
+        "frames": 22,
+        "frame-paths": 21,
+        "total": 113,
+        "was": 113
+      },
+      "multiprocess": {
+        "documents-lifecycle": 48,
+        "documents-failures": 22,
+        "frames": 22,
+        "frame-paths": 21,
+        "processes-core": 37,
+        "processes-nested": 47,
+        "total": 197,
+        "was": 195
+      }
+    },
+    "placement": "process_core_cases, one loop over the two cases, after the exit and kill loop (whose last case is shared-process-close-kill-race) and before content-process-kill-during-javascript. Neither case has an exit variant (the child is killed) or a case gate (processes-core has none)."
+  },
+  "layout": "A view at /process-kill-close (early) or /process-kill-late-close (late), and two popups that share its content process (the first stays open, the second is closed by the host, as a retained handle through close_for_document_scope_probe). The host reads the process id of each at a barrier and requires one id that differs from the host's. It then calls with_killed_content_process_for_document_scope_probe, whose action queues eight callbacks for each of the three views (24 in all) while the child waits at the barrier. The probe flushes the constellation and runs kill -KILL, and returns only after kill has. The host then checks, before it drains any event, that no view reported a crash or a close, no callback ran, and each view has eight pending evaluations.",
+  "ordering_established": {
+    "kill_before_close": "Program order. The probe returns after the kill command succeeded, and the host sends the close request after that. The signal was sent before the request was.",
+    "host_has_not_observed_recovery": "Checked by the fixture. At the close request no delegate has a crash or close notice, no queued callback has run, and every view still holds eight pending evaluations, because the host drains no engine event between the kill and the close in the early case.",
+    "constellation_order_not_forced": "The lifeline error and the close request reach the constellation through different channels, and the constellation's select picks among ready channels. No probe delays either, so the fixture cannot force which one the constellation handles first.",
+    "constellation_order_observed": "The closed view's delegate tells the two orders apart after the fact. Close first: the constellation removed the view before the lifeline error, the guard in handle_panic_in_webview skipped it, and it has no crash notice. Lifeline first: the constellation still held the view, so it sent one crash notice, and the close notice came after it. The delegate records a crash notice that follows the close notice (crashed_after_closed), which no order may produce, and the fixture fails on it. The early case accepts both orders and prints the one it saw. The late case requires lifeline first, because the host drains events until all three views report the crash and only then closes the third view.",
+    "unverified": "Whether the close request reached the constellation while the crash navigation of the views was still in flight (early) is not read by any probe. Whether the exit message to the dead child failed to send (which ends the closed view's pipeline at once in close_pipeline) or was written to the dead socket is not observable either, and it applies only to close first, which no run produced."
+  },
+  "observation": {
+    "early_case": "All six runs of the early case (three direct runs of processes-core and the three repeats of the runner in multiprocess mode) took the lifeline-first order: the closed view had exactly one crash notice, Content process disconnected, before its close notice, and none after. No run took the close-first order. So the guard in handle_panic_in_webview for a view that the constellation closed before the lifeline error was not reached by these cases, and the existing close-then-kill case remains the only one that reaches it.",
+    "late_case": "Lifeline first in all six runs, as required. The closed view's 8 callbacks were released at the crash (before the close, which the case checks), the close then produced one close notice and no second crash notice, and the callbacks were not released again.",
+    "common": "In all twelve runs: the opener and the first popup each got exactly one crash reason, Content process disconnected. All 24 callbacks got StaleDocument exactly once, after revocation (the active identity at delivery was None), and no capture was retained (CleanupAudit.check, which also rejects a duplicate). No view kept a pending evaluation. The closed view had no scope afterwards. The opener's crash document named the reason and the popup's was blank. A new load recovered each. The failed identities were stale. The independent survivor kept its scope. The 300 ms settle after the close showed no late crash notice, close notice, or release.",
+    "crash_notice_for_a_closed_view": "In the lifeline-first order the host receives a crash notice for a view that it has asked to close. This follows the patch's guard, which skips only views that the constellation no longer holds: the constellation cannot know of a close request before it handles it. The probe retains the handle after requesting the close, so the delegate stays reachable. The product's close drops the last handle, and the embedder side then has no delegate to notify. The notice is not a double release. It is recorded as an owner question in the handoff, not as a defect.",
+    "prediction_check": "Held: no patch change, no double release, no crash notice after the close notice, the single reason for the other views, the independent survivor, and the late case's order. Did not hold: the proportion. The prediction expected the close-first order in most runs of the early case. All six runs were lifeline first."
+  },
+  "controls": {
+    "decision": "None recorded.",
+    "reason": "No one-line regression edit was found that these cases detect and no earlier case detects. The only edit that the order of these cases bears on is the removal of the closed-view guard in handle_panic_in_webview. The guard is reached only when the constellation closes the view before the lifeline error, which no run of the early case produced, and the existing close-then-kill case fails first on that edit (recorded 2026-11-24, 'Closed sibling entered crash recovery after lifeline failure'). The other edits of recovery (the lifeline's live check, revocation at the crash, the crash document) fail the existing barrier cases first, because the lifeline-first order takes the same host path as any kill. The close of a crashed view (late case) has no one-line edit that this case alone detects. The control mode over all 17 controls was run with the changed fixture; see native_runs."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "the worktree's own target"
+    },
+    "cargo_flags": "--offline --locked",
+    "deadlines_seconds": {
+      "single_process_part_fixture": 30,
+      "multiprocess_part_fixture": 80
+    }
+  },
+  "limits": [
+    "The early case does not force the constellation's order. It observed lifeline first in every run, so the close-first order (the guard path with a dead child at close time) has no run.",
+    "A close of a view during the kill-during-JavaScript layout was not added in this round. It needs a spinning loop, a third view, and the same unforced order between the lifeline error and the close request, so it would repeat this round's limit with a longer setup. It stays on the remaining list.",
+    "Other timings of a close, for example a close that the host issues between the barrier and the kill without a flush, or two closes, are not covered.",
+    "The closed view's constellation state (its pipelines in the constellation's pipeline table after the lifeline) is not read by any probe."
+  ],
+  "source_hashes": {
+    "fixture_sha256": "984a79543dd111d5f0db40d338cfc1f1e7389dc6140605379bb8c75b4f6fabf9",
+    "runner_sha256": "e8803b42099504af7b42ba0dfba9a0c745d9daad7054f630f7cf881880e19c40",
+    "runner_tests_sha256": "297860b2adc09da7d3da32dca7b6839dba229750f38ea321003971a76f5a33e7",
+    "prepare_sha256": "444fcea6e0db9158bf4f388ffad8ad36f024ca3b8e7776f28a63181450c0af8e",
+    "note": "Every recorded run used these files and one build. The fixture was formatted with rustfmt before the build.",
+    "manifest_sha256_prefix": "e7c40238823e"
+  },
+  "native_runs": {
+    "binary_sha256": "f48ec619e76405e41a4fd1a3292f676b51c5a50d7398d8082dbef57a7694d2c9",
+    "binary_copy": "target/bulwark-experiment-e4-step23",
+    "preparation": "target/phase3-document-backend (fresh, from the unchanged patch; the previous one is target/phase3-document-backend-step22-old)",
+    "commands": {
+      "prepare": "exit 0 (patch applied without fuzz)",
+      "build": "exit 0 (51.6 s)",
+      "cargo_fmt_check": "exit 0 (rustfmt --edition 2024 --check of document_scope.rs)",
+      "clippy": "exit 0, read explicitly (clippy=0; cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate; the servo crate printed its existing warning)",
+      "py_compile": "exit 0",
+      "git_diff_check": "exit 0",
+      "runner_tests": "exit 0, 26 tests, 157.6 s",
+      "direct_processes_core_multiprocess": "exit 0 in each of three runs (26.4, 21.4, and 21.9 s of wall time; the first with a cold start). Each printed lifeline-first for the early case.",
+      "runner_single": "exit 0, 3 repeats, 113 cases each, 140 s wall",
+      "runner_multiprocess": "exit 0, 3 repeats, 197 cases each, 710 s wall (11:49.8)",
+      "controls": "exit 0, 17 of 17 controls, 70 runs, 19:44 wall (1184 s). The first start of the mode did not run, because its seed copy did not complete; the seed was copied again and the mode started from the same preparation."
+    },
+    "part_seconds_runner_elapsed": {
+      "single_process": {
+        "documents-lifecycle": [
+          8.3,
+          5.5,
+          5.5
+        ],
+        "documents-failures": [
+          5.6,
+          5.5,
+          5.5
+        ],
+        "frames": [
+          16.2,
+          16.1,
+          16.1
+        ],
+        "frame-paths": [
+          16.2,
+          16.2,
+          16.1
+        ]
+      },
+      "multiprocess": {
+        "documents-lifecycle": [
+          35.3,
+          35.7,
+          35.7
+        ],
+        "documents-failures": [
+          25.7,
+          25.9,
+          25.8
+        ],
+        "frames": [
+          55.1,
+          55.3,
+          55.6
+        ],
+        "frame-paths": [
+          56.2,
+          56.2,
+          56.3
+        ],
+        "processes-core": [
+          21.7,
+          21.8,
+          21.8
+        ],
+        "processes-nested": [
+          39.3,
+          39.4,
+          39.3
+        ]
+      },
+      "processes_core_before": "20.6 (step 22), so the two cases add about 1.2 seconds of the 80-second deadline, and the part has about 58 seconds of headroom"
+    },
+    "order_observed_early_case": {
+      "direct_runs": [
+        "lifeline-first",
+        "lifeline-first",
+        "lifeline-first"
+      ],
+      "runner_multiprocess_repeats": [
+        "lifeline-first",
+        "lifeline-first",
+        "lifeline-first"
+      ],
+      "close_first": 0
+    }
+  }
+}
