@@ -1,0 +1,10 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -5690,6 +5690,7 @@
+                 let target_snapshot_params = TargetSnapshotParams {
+                     sandboxing_flags: load_data
+                         .target_snapshot_sandboxing_flag_set
++                        .filter(|_| parent_pipeline_id.is_none())
+                         .unwrap_or(SandboxingFlagSet::empty()),
+                     ..TargetSnapshotParams::default()
+                 };

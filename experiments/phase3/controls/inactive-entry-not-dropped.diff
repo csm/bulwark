@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -3976,7 +3976,7 @@
+             .map(|context| context.pipeline_id);
+         if let Some(webview) = self.webviews.get_mut(&webview_id) {
+             for pipeline_id in Self::javascript_url_documents(&webview.session_history, top) {
+-                if Some(pipeline_id) != active {
++                if false && Some(pipeline_id) != active {
+                     Self::drop_javascript_url_entry(
+                         &mut webview.session_history,
+                         top,

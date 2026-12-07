@@ -1,0 +1,17 @@
+--- a/sources/servo-script/event_loop/script_thread.rs
++++ b/sources/servo-script/event_loop/script_thread.rs
+@@ -4264,13 +4264,7 @@
+         if !frame_crash &&
+             (url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some())
+         {
+-            // Experimental S1 change: a top-level crash load at `about:blank` has an opaque
+-            // origin. It must not take the failed document's creator or script-load origin.
+-            let source_origin = if incomplete.load_data.crash.is_some() {
+-                None
+-            } else {
+-                preserved_origin().or(origin_from_snapshot())
+-            };
++            let source_origin = preserved_origin().or(origin_from_snapshot());
+             self.start_synchronous_page_load(cx, incomplete, source_origin);
+             return;
+         }

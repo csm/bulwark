@@ -1,0 +1,1168 @@
+{
+  "recorded_utc": "2026-12-06",
+  "scope": "Next step 20 of the handoff: apply the 2026-12-06 control mode decision. The runner has a mode for negative controls (--controls). Each control is a checked-in unified diff against the prepared sources plus a manifest entry that names its cases and the assertion text that each must fail at. The mode copies the preparation into a new work directory, applies each edit without fuzz or offset, builds the copy, runs each named case in each of its modes, and passes a control only if every case fails at its named assertion. The controls recorded since 2026-12-01 moved to the mode where their edits still apply. The fixture gained a minimal, checked-in way to run one case alone. The engine patch, the product pins, and the product configuration did not change.",
+  "baseline": {
+    "head": "6343cb6"
+  },
+  "engine_patch": {
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "changed": false,
+    "note": "Every control edits an isolated copy of the prepared sources in a work directory outside the repository tree. The preparation, the patch, and the product manifests are not modified."
+  },
+  "design": {
+    "manifest": "experiments/phase3/controls/manifest.json: for each control an id, a diff file, the handoff steps and evidence files that recorded it, a one-line edit description, and runs. A run names the part, the case, the modes (single, multiprocess), the isolation (case or part), and the expected assertion text (a string, or a list of strings that must all appear in the fixture's error report). A part run also names the case that must have passed before it (after). not_moved lists recorded controls that did not move, with the reason. The runner checks the manifest (unique ids, existing diffs, cases that exist in the named part, modes that the part supports, no single-process run of a processes part, no case isolation in a part without gates) before it builds anything.",
+    "diffs": "Plain unified diffs with a/sources/... and b/sources/... paths, relative to the preparation directory. The runner applies them with its own strict applier: each hunk's old lines must equal the file's lines at the line that the hunk header names. That is stricter than patch -F 0, whose Apple version prints no offset message and, with no terminal, assumed -R for a diff that was already applied. A stale diff fails the control with an error before the build.",
+    "work_directory": "--work names a new directory. The runner copies the preparation's sources and candidate (copy2, so unedited files keep their times) and, with --target-seed, clones a Cargo target directory with cp -cR (APFS clone, 2.8 seconds for the 6.1 GB target/debug) so that only the edited crates and the candidate build. Each control starts by restoring the files that the previous control edited from the preparation, with a new modification time so that Cargo rebuilds them (a restored file with its old time would look older than the edited build), and by checking their hashes. The last edit is restored at the end. Cargo runs with the documented flags (CARGO_INCREMENTAL=0, CARGO_PROFILE_DEV_DEBUG=line-tables-only, offline, locked, --features document-scope-multiprocess) and its own CARGO_TARGET_DIR, so target/debug and the normal binary are never overwritten.",
+    "judging": "A run passes only if its status is 1 (or a signal, see signal_note), the log has a fixture error report (the first line that starts with Error: and everything after), the report contains each expected text, the named case's PASS marker is absent, in case isolation no case marker precedes it, and in part isolation the case named in after printed its PASS marker. A pass (status 0), the runner timeout, a Rust panic (101), another assertion, a fixture deadline error, a missing report, a diff that does not apply, and a build failure are control failures.",
+    "signal_note": "The first full control run (target/phase3-controls-first-run-evidence) had one run end with SIGSEGV (status -11) after the fixture printed the named assertion: frame-sibling-third-loop-failure, single-process, under sibling-close-selects-every-pending-change. The log shows 'mozilla::detail::MutexImpl::~MutexImpl: pthread_mutex_destroy failed: Resource busy' after the report, so the engine's teardown after a failed case crashed. The judging accepts a negative status when the report names the assertion. The run recorded here had no signal."
+  },
+  "fixture_hook": {
+    "verification_of_the_handoff_text": "Step 20's text says that the S1_ISOLATED hook of the old controls lived in process_cases. That is not checked in: grep of the fixture at 6343cb6 found no S1_ISOLATED, E4_*_ONLY, or other environment read in document_scope.rs, and no process_cases function exists (it became process_core_cases and process_nested_cases in step 19). The earlier controls used private, uncommitted hooks under other names (S1_ISOLATED, E4_CONTROL_MODE, E4_NESTED_ONLY, ISOLATE_FRAME_HISTORY, OBS_ONLY, and others) in scratch fixture copies. The handoff text was corrected.",
+    "mechanism": "S1_ONLY_CASE=<case>. only_case() reads it once. case_selected(name) is true when the variable is unset (every gate is open, a normal run is unchanged), or when it equals name (and records that the case ran). 47 gate sites wrap the 'let detail = helper(...)?; println!(\"S1 <name>: PASS ({detail})\");' pairs of frame_cases, frame_path_cases, and process_nested_cases, so a gate covers 22 + 20 + 47 cases; loops with a derived name test the name that the println prints. In an isolated run the part still starts its engine and its survivor view, checks the survivor, and then prints 'S1 document-scope <part>: PASS (isolated case <case>; no case count)' in place of its count line, which the normal runner's count check rejects. An isolated run fails if no gate matched ('The <part> part has no case named <case>'). run() rejects the variable for any part other than frames, frame-paths, and processes-nested.",
+    "parts_without_gates": "documents-lifecycle, documents-failures, and processes-core run whole. Their cases are inline blocks that share views and state with earlier cases (interruption-spares-sibling-evaluations uses the cancel view of earlier cases, and the inherited sandboxing cases follow 40 others), so gating them would be a rewrite. Controls whose cases are in those parts use isolation part and name the case before them.",
+    "assertion_contexts": "Two waits had no assertion text, so two recorded controls ended at the fixture deadline with 'E4 process deadline exceeded' only. A with_context now names each: after the failure, 'The parent's view of the frame after the failure did not reach <text>' (frame_path_failure, the wait on path.after()), and after back in a javascript: URL frame path, 'Back within the frame did not reach the rebuilt entry <text>'. Only an error message changed.",
+    "clippy": "The first gates used case_selected(&format!(\"{name}\")) for loop names, which clippy::useless_format rejected under -D warnings. They became case_selected(name)."
+  },
+  "controls": [
+    {
+      "id": "crash-load-keeps-result",
+      "steps": [
+        7,
+        8
+      ],
+      "evidence": [
+        "document-blank-javascript-url-evidence-2026-12-03.json",
+        "document-nested-frame-javascript-url-evidence-2026-12-03.json"
+      ],
+      "edit": "handle_panic_in_webview: the top-level crash load keeps the failed document's load data, with its javascript: URL result",
+      "diff": "experiments/phase3/controls/crash-load-keeps-result.diff",
+      "diff_sha256": "f7b0a8c3e6c3470ef9ead732754f5c9119eaf84b1cd86b4561d57eda4e2b87bd",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 57,
+      "binary_sha256_prefix": "86b6a8ae677b922f",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-blank-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 5.0,
+          "passed": true,
+          "error_excerpt": "Error: The popup's crash document Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,5), incarnation: 5 }, value: String(\"about:blank|null|js-blank-result|true|false|true\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-blank-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.3,
+          "passed": true,
+          "error_excerpt": "Error: The popup's crash document Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,5), incarnation: 1 }, value: String(\"about:blank|null|js-blank-result|true|false|true\") }"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-blank-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.3,
+          "passed": true,
+          "error_excerpt": "Error: The popup's crash document Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,5), incarnation: 1 }, value: String(\"about:blank|null|js-blank-result|true|false|true\") }"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-blank-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.4,
+          "passed": true,
+          "error_excerpt": "Error: The popup's crash document Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,5), incarnation: 1 }, value: String(\"about:blank|null|js-blank-result|true|false|true\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.1,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,4), incarnation: 6 }, value: String(\"https://bulwark.invalid/js-nested-source\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.2,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,4), incarnation: 1 }, value: String(\"https://bulwark.invalid/js-nested-source\") }"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.4,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,4), incarnation: 1 }, value: String(\"https://bulwark.invalid/js-nested-source\") }"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.4,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,4), incarnation: 1 }, value: String(\"https://bulwark.invalid/js-nested-source\") }"
+        }
+      ]
+    },
+    {
+      "id": "inactive-entry-not-dropped",
+      "steps": [
+        8
+      ],
+      "evidence": [
+        "document-nested-frame-javascript-url-evidence-2026-12-03.json"
+      ],
+      "edit": "handle_panic_in_webview: no inactive top-level javascript: URL entry is dropped",
+      "diff": "experiments/phase3/controls/inactive-entry-not-dropped.diff",
+      "diff_sha256": "09d828e5f3815497d540bf4772984218b3f3e6dfe4b4ee0d3809ed46af1f1380",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 6,
+      "binary_sha256_prefix": "c1e4a8d2208eb471",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-history-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 5.3,
+          "passed": true,
+          "error_excerpt": "Error: Back after crash recovery reached \"js-nested-result\" instead of the start page"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-history-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.7,
+          "passed": true,
+          "error_excerpt": "Error: Back after crash recovery reached \"js-nested-result\" instead of the start page"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-history-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.7,
+          "passed": true,
+          "error_excerpt": "Error: Back after crash recovery reached \"js-nested-result\" instead of the start page"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-history-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.7,
+          "passed": true,
+          "error_excerpt": "Error: Back after crash recovery reached \"js-nested-result\" instead of the start page"
+        }
+      ]
+    },
+    {
+      "id": "frame-crash-load-keeps-result",
+      "steps": [
+        2
+      ],
+      "evidence": [
+        "document-frame-javascript-load-data-evidence-2026-12-01.json"
+      ],
+      "edit": "contained_failed_frames: a contained frame's crash load keeps the failed document's load data, with the result and its Content-Type header",
+      "diff": "experiments/phase3/controls/frame-crash-load-keeps-result.diff",
+      "diff_sha256": "edfc8e007491f9333f05ca315490cd982707c6a3c2c0107f701dbbe13c587e5e",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 5,
+      "binary_sha256_prefix": "77eb35278ff2b0d7",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 5.5,
+          "passed": true,
+          "error_excerpt": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-res"
+        },
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.9,
+          "passed": true,
+          "error_excerpt": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-res"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 1.0,
+          "passed": true,
+          "error_excerpt": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-res"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.9,
+          "passed": true,
+          "error_excerpt": "Error: The frame's error page kept the javascript: URL result or its header: ((3,7), \"https://frame-site.invalid/frame-javascript-url-child\", Some(\"<h1>JS frame result</h1><img src=/js-frame-result-image><script>window.marker=\\\"js-frame-res"
+        }
+      ]
+    },
+    {
+      "id": "sibling-close-selects-every-pending-change",
+      "steps": [
+        1
+      ],
+      "evidence": [
+        "document-sibling-controls-evidence-2026-12-01.json"
+      ],
+      "edit": "contained_failed_frames: the close loop selects every pending change of the view, not the failed frame's",
+      "diff": "experiments/phase3/controls/sibling-close-selects-every-pending-change.diff",
+      "diff_sha256": "5668be2d8d08866fc1e2418d86f3813eb861305a4d27a3c8bf440836ef81708f",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 5,
+      "binary_sha256_prefix": "76f7b91224d2dab6",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-pending-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 5.2,
+          "passed": true,
+          "error_excerpt": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5)"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-pending-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.4,
+          "passed": true,
+          "error_excerpt": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5)"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-third-loop-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.3,
+          "passed": true,
+          "error_excerpt": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5)"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-third-loop-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.4,
+          "passed": true,
+          "error_excerpt": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5)"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-pending-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.5,
+          "passed": true,
+          "error_excerpt": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5)"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-pending-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.5,
+          "passed": true,
+          "error_excerpt": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5)"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-third-loop-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.6,
+          "passed": true,
+          "error_excerpt": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5)"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-third-loop-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.5,
+          "passed": true,
+          "error_excerpt": "Error: The failure changed the sibling frame: sibling=ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,4), live: true, crash: None, pending: true, event_loop: Some(\"ScriptEventLoopId(2)\") }, frames=[ChildFrame { context: (3,5)"
+        }
+      ]
+    },
+    {
+      "id": "failed-pending-pipeline-sent-to-history",
+      "steps": [
+        1
+      ],
+      "evidence": [
+        "document-sibling-controls-evidence-2026-12-01.json"
+      ],
+      "edit": "contained_failed_frames: a failed pending pipeline is sent to the history list, as an inactive entry",
+      "diff": "experiments/phase3/controls/failed-pending-pipeline-sent-to-history.diff",
+      "diff_sha256": "d3995bf9685d253dc6b8be5324bab6794672a39c4c5f204b144bb7a74ec16f2b",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 5,
+      "binary_sha256_prefix": "d97d20a8b928dc3e",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-failed-loop-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 5.1,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 2 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FrameP"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-failed-loop-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.4,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FrameP"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-failed-loop-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.5,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FrameP"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-failed-loop-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.5,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected frame failure notices: [FrameFailure { document: Some(DocumentIdentity { pipeline_id: (1,2), incarnation: 1 }), frames: [FailedFrame { browsing_context_id: (3,2), pipeline_id: (3,4), pending_pipeline_id: None, path: FrameP"
+        }
+      ]
+    },
+    {
+      "id": "csp-popup-flags-from-creation",
+      "steps": [
+        3
+      ],
+      "evidence": [
+        "document-inherited-sources-evidence-2026-12-01.json"
+      ],
+      "edit": "create_auxiliary_browsing_context: the popup's flags come from the opener's creation flags, not its active flags, so CSP flags do not reach it",
+      "diff": "experiments/phase3/controls/csp-popup-flags-from-creation.diff",
+      "diff_sha256": "e58b8fbb54e7c1f714d1d7918ff50c43489bd3ffe81e48949bb4ec60fbae1768",
+      "edited_files": [
+        "sources/servo-script/dom/window/windowproxy.rs"
+      ],
+      "build_seconds": 27,
+      "binary_sha256_prefix": "57ea6c57a1716896",
+      "passed": true,
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "inherited-sandbox-csp-embedder-load",
+          "mode": "single",
+          "isolation": "part",
+          "status": 1,
+          "elapsed_seconds": 7.6,
+          "passed": true,
+          "error_excerpt": "Error: The first embedder load in the popup Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,77), incarnation: 106 }, value: String(\"https://frame-site.invalid|/inherited-sandbox-next|tru"
+        },
+        {
+          "part": "documents-lifecycle",
+          "case": "inherited-sandbox-csp-embedder-load",
+          "mode": "multiprocess",
+          "isolation": "part",
+          "status": 1,
+          "elapsed_seconds": 16.5,
+          "passed": true,
+          "error_excerpt": "Error: The first embedder load in the popup Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,77), incarnation: 1 }, value: String(\"https://frame-site.invalid|/inherited-sandbox-next|true\""
+        },
+        {
+          "part": "processes-nested",
+          "case": "inherited-sandbox-csp-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.3,
+          "passed": true,
+          "error_excerpt": "Error: The popup did not load Caused by: Unexpected navigation marker result: Err(EvaluationFailure(Some(JavaScriptErrorInfo { message: \"uncaught exception: SecurityError: The operation is insecure.\", filename: \"\", stack: Some(\"\"), line_num"
+        },
+        {
+          "part": "processes-nested",
+          "case": "inherited-sandbox-csp-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.3,
+          "passed": true,
+          "error_excerpt": "Error: The popup did not load Caused by: Unexpected navigation marker result: Err(EvaluationFailure(Some(JavaScriptErrorInfo { message: \"uncaught exception: SecurityError: The operation is insecure.\", filename: \"\", stack: Some(\"\"), line_num"
+        }
+      ]
+    },
+    {
+      "id": "link-navigation-drops-creation-flags",
+      "steps": [
+        3
+      ],
+      "evidence": [
+        "document-inherited-sources-evidence-2026-12-01.json"
+      ],
+      "edit": "follow_hyperlink: the link navigation's load data takes default creation flags",
+      "diff": "experiments/phase3/controls/link-navigation-drops-creation-flags.diff",
+      "diff_sha256": "7eef16d6144873271b38a28f656df1b4d0a17a06a797b58bfe98794e414c1c5b",
+      "edited_files": [
+        "sources/servo-script/dom/html/links/relations.rs"
+      ],
+      "build_seconds": 28,
+      "binary_sha256_prefix": "6da381a707f20df3",
+      "passed": true,
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "inherited-sandbox-link-evicted-entry",
+          "mode": "single",
+          "isolation": "part",
+          "status": 1,
+          "elapsed_seconds": 7.4,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected navigation marker result: Err(EvaluationFailure(Some(JavaScriptErrorInfo { message: \"uncaught exception: SecurityError: The operation is insecure.\", filename: \"\", stack: Some(\"\"), line_number: 1, column: 8 })))"
+        },
+        {
+          "part": "documents-lifecycle",
+          "case": "inherited-sandbox-link-evicted-entry",
+          "mode": "multiprocess",
+          "isolation": "part",
+          "status": 1,
+          "elapsed_seconds": 15.8,
+          "passed": true,
+          "error_excerpt": "Error: Unexpected navigation marker result: Err(EvaluationFailure(Some(JavaScriptErrorInfo { message: \"uncaught exception: SecurityError: The operation is insecure.\", filename: \"\", stack: Some(\"\"), line_number: 1, column: 8 })))"
+        },
+        {
+          "part": "processes-nested",
+          "case": "inherited-sandbox-link-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.3,
+          "passed": true,
+          "error_excerpt": "Error: The opener, its sandboxed frame, and the popup did not run in three processes"
+        },
+        {
+          "part": "processes-nested",
+          "case": "inherited-sandbox-link-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.3,
+          "passed": true,
+          "error_excerpt": "Error: The opener, its sandboxed frame, and the popup did not run in three processes"
+        }
+      ]
+    },
+    {
+      "id": "interruption-drops-sibling-evaluations",
+      "steps": [
+        4
+      ],
+      "evidence": [
+        "document-interruption-host-work-evidence-2026-12-02.json"
+      ],
+      "edit": "take_cancelled: cancelling an evaluation also drops every pending evaluation of the view",
+      "diff": "experiments/phase3/controls/interruption-drops-sibling-evaluations.diff",
+      "diff_sha256": "e708fb20b1d7ef2ec5210c16f8d9e1400e4e4938206f910ecf79ff34358df12a",
+      "edited_files": [
+        "sources/servo/javascript_evaluator.rs"
+      ],
+      "build_seconds": 28,
+      "binary_sha256_prefix": "ca9fab47d6cbc0a6",
+      "passed": true,
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "interruption-spares-sibling-evaluations",
+          "mode": "single",
+          "isolation": "part",
+          "status": 1,
+          "elapsed_seconds": 4.6,
+          "passed": true,
+          "error_excerpt": "Error: Document callback dropped"
+        },
+        {
+          "part": "documents-lifecycle",
+          "case": "interruption-spares-sibling-evaluations",
+          "mode": "multiprocess",
+          "isolation": "part",
+          "status": 1,
+          "elapsed_seconds": 1.8,
+          "passed": true,
+          "error_excerpt": "Error: Document callback dropped"
+        }
+      ]
+    },
+    {
+      "id": "eviction-keeps-javascript-result",
+      "steps": [
+        6,
+        17
+      ],
+      "evidence": [
+        "document-evicted-javascript-url-evidence-2026-12-03.json",
+        "document-frame-javascript-url-discard-evidence-2026-12-06.json"
+      ],
+      "edit": "trim_history: an evicted entry keeps its javascript: URL result in its load data",
+      "diff": "experiments/phase3/controls/eviction-keeps-javascript-result.diff",
+      "diff_sha256": "4944d7b1e1e6b2e8454fb1b9a2cd6e7ef26851c1d08c99fd86824815847270f0",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 6,
+      "binary_sha256_prefix": "489db8a0866fb6bf",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-evicted-entry",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.9,
+          "passed": true,
+          "error_excerpt": "Error: Back to the evicted entry did not behave as recorded (renders the result again: false): \"js-evict-result\" \"3|https://bulwark.invalid/js-evict-source|js-evict-result|true\" [(\"/js-evict-source\", false), (\"/js-evict-result-image\", false"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-evicted-entry",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.3,
+          "passed": true,
+          "error_excerpt": "Error: Back to the evicted entry did not behave as recorded (renders the result again: false): \"js-evict-result\" \"3|https://bulwark.invalid/js-evict-source|js-evict-result|true\" [(\"/js-evict-source\", false), (\"/js-evict-result-image\", false"
+        }
+      ]
+    },
+    {
+      "id": "discard-keeps-javascript-result",
+      "steps": [
+        17
+      ],
+      "evidence": [
+        "document-frame-javascript-url-discard-evidence-2026-12-06.json"
+      ],
+      "edit": "handle_discard_document: a discarded entry keeps its javascript: URL result in its load data",
+      "diff": "experiments/phase3/controls/discard-keeps-javascript-result.diff",
+      "diff_sha256": "315d885735f3fd1a4c5b62a582b795dc951eadd536e22794819afcea61230428",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 5,
+      "binary_sha256_prefix": "1c1fb9721cdd2ad3",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-discarded-entry",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 3.1,
+          "passed": true,
+          "error_excerpt": "Error: The rebuilt discarded entry rendered the javascript: URL result again: expected \"/frame-javascript-url-discard-first|3|2|SecurityError|1|1\", got String(\"/frame-javascript-url-discard-second|3|2|SecurityError|2|1\"), requests [(\"/frame"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-discarded-entry",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.6,
+          "passed": true,
+          "error_excerpt": "Error: The rebuilt discarded entry rendered the javascript: URL result again: expected \"/frame-javascript-url-discard-first|3|2|SecurityError|1|1\", got String(\"/frame-javascript-url-discard-second|3|2|SecurityError|2|1\"), requests [(\"/frame"
+        }
+      ]
+    },
+    {
+      "id": "rebuilt-frame-entry-drops-sandbox",
+      "steps": [
+        16
+      ],
+      "evidence": [
+        "document-frame-sandboxed-discard-evidence-2026-12-06.json"
+      ],
+      "edit": "activate_history_entry_in_browsing_context: a rebuilt frame entry takes no stored sandboxing flags",
+      "diff": "experiments/phase3/controls/rebuilt-frame-entry-drops-sandbox.diff",
+      "diff_sha256": "d1e91aae152df17d38e5a4bbc1896a1e329c19318792f0be957d07c41a7e4e5b",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 5,
+      "binary_sha256_prefix": "ea891e6590a6beed",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sandboxed-discarded-entry",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 3.0,
+          "passed": true,
+          "error_excerpt": "Error: The rebuilt sandboxed frame entry did not keep its sandboxing flags: expected \"/frame-sandbox-discard-first|null|0\", got String(\"/frame-sandbox-discard-first|https://frame-site.invalid|0\")"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-sandboxed-discarded-entry",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.6,
+          "passed": true,
+          "error_excerpt": "Error: The rebuilt sandboxed frame entry did not keep its sandboxing flags: expected \"/frame-sandbox-discard-first|null|0\", got String(\"/frame-sandbox-discard-first|https://frame-site.invalid|0\")"
+        }
+      ]
+    },
+    {
+      "id": "popup-crash-keeps-opener-origin",
+      "steps": [
+        18
+      ],
+      "evidence": [
+        "document-popup-crash-origin-evidence-2026-12-06.json"
+      ],
+      "edit": "pre_page_load: a popup's crash document at about:blank takes the opener's origin again",
+      "diff": "experiments/phase3/controls/popup-crash-keeps-opener-origin.diff",
+      "diff_sha256": "6cf024daa6926e77adff1d9dafbd0920a4a98daa7fa4d3b5c2d0d9aed40d4961",
+      "edited_files": [
+        "sources/servo-script/event_loop/script_thread.rs"
+      ],
+      "build_seconds": 27,
+      "binary_sha256_prefix": "6bc6c2befd35d88e",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-blank-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 5.1,
+          "passed": true,
+          "error_excerpt": "Error: The popup's crash document Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,6), incarnation: 5 }, value: String(\"about:blank|https://bulwark.invalid|undefined|false|false|true\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-blank-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.3,
+          "passed": true,
+          "error_excerpt": "Error: The popup's crash document Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,6), incarnation: 1 }, value: String(\"about:blank|https://bulwark.invalid|undefined|false|false|true\") }"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-blank-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.4,
+          "passed": true,
+          "error_excerpt": "Error: The popup's crash document Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,5), incarnation: 1 }, value: String(\"about:blank|https://bulwark.invalid|undefined|false|false|true\") }"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-blank-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.3,
+          "passed": true,
+          "error_excerpt": "Error: The popup's crash document Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,6), incarnation: 1 }, value: String(\"about:blank|https://bulwark.invalid|undefined|false|false|true\") }"
+        }
+      ]
+    },
+    {
+      "id": "closed-frame-keeps-history-diffs",
+      "steps": [
+        9,
+        12,
+        13
+      ],
+      "evidence": [
+        "document-nested-frame-navigated-javascript-url-evidence-2026-12-03.json",
+        "document-frame-history-javascript-url-evidence-2026-12-05.json",
+        "document-frame-about-history-javascript-url-evidence-2026-12-06.json"
+      ],
+      "edit": "close_browsing_context: closing a frame's browsing context leaves its history diffs",
+      "diff": "experiments/phase3/controls/closed-frame-keeps-history-diffs.diff",
+      "diff_sha256": "1e62010cf4161ebe1651f2729fca6031d027319fe43e094d82abeac1bb10fe9b",
+      "edited_files": [
+        "sources/servo-constellation/constellation_webview.rs"
+      ],
+      "build_seconds": 28,
+      "binary_sha256_prefix": "d30e6a16666fb4eb",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-navigated-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 5.3,
+          "passed": true,
+          "error_excerpt": "Error: The history length of the crash document after the frame navigated Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,4), incarnation: 7 }, value: String(\"2\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-navigated-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.6,
+          "passed": true,
+          "error_excerpt": "Error: The history length of the crash document after the frame navigated Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,4), incarnation: 1 }, value: String(\"2\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-frame-history-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.5,
+          "passed": true,
+          "error_excerpt": "Error: The crash document's history length Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,3), incarnation: 8 }, value: String(\"3\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-frame-history-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.6,
+          "passed": true,
+          "error_excerpt": "Error: The crash document's history length Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,3), incarnation: 1 }, value: String(\"3\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-frame-about-history-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.5,
+          "passed": true,
+          "error_excerpt": "Error: The crash document's history length Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,3), incarnation: 8 }, value: String(\"3\") }"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-frame-about-history-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.6,
+          "passed": true,
+          "error_excerpt": "Error: The crash document's history length Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,3), incarnation: 1 }, value: String(\"3\") }"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-navigated-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.7,
+          "passed": true,
+          "error_excerpt": "Error: The history length of the crash document after the frame navigated Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,4), incarnation: 1 }, value: String(\"2\") }"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-navigated-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.7,
+          "passed": true,
+          "error_excerpt": "Error: The history length of the crash document after the frame navigated Caused by: Unexpected result: DocumentJavaScriptResult { document: DocumentIdentity { pipeline_id: (1,4), incarnation: 1 }, value: String(\"2\") }"
+        }
+      ]
+    },
+    {
+      "id": "sandboxed-load-reuses-event-loop",
+      "steps": [
+        15
+      ],
+      "evidence": [
+        "document-frame-sandboxed-history-evidence-2026-12-06.json"
+      ],
+      "edit": "get_event_loop_for_new_pipeline and get_or_create_event_loop_for_new_pipeline: a sandboxed-origin load may reuse an event loop of its site",
+      "diff": "experiments/phase3/controls/sandboxed-load-reuses-event-loop.diff",
+      "diff_sha256": "f1286813be5918c465564099646efbb7ff18da8a52c4324941c215c387b8363c",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 6,
+      "binary_sha256_prefix": "4eb6a424b474a905",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sandboxed-history-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 2.9,
+          "passed": true,
+          "error_excerpt": "Error: The sandboxed frame's pages did not run in separate event loops: first=Some(\"ScriptEventLoopId(3)\"), frames=[ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,6), live: true, crash: None, pending: false, event_loop: Some"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-sandboxed-history-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 0.3,
+          "passed": true,
+          "error_excerpt": "Error: The sandboxed frame's pages did not run in separate event loops: first=Some(\"ScriptEventLoopId(3)\"), frames=[ChildFrame { context: (3,2), parent: Some((0,2)), pipeline: (3,6), live: true, crash: None, pending: false, event_loop: Some"
+        }
+      ]
+    },
+    {
+      "id": "frame-history-entry-not-dropped",
+      "steps": [
+        5
+      ],
+      "evidence": [
+        "document-frame-javascript-history-evidence-2026-12-02.json"
+      ],
+      "edit": "contained_failed_frames: recovery never drops a frame's inactive javascript: URL history entry",
+      "diff": "experiments/phase3/controls/frame-history-entry-not-dropped.diff",
+      "diff_sha256": "2aaddbc3d3c15df3802fe41f919c4aab6d985623142eb9b1fb52a0f9df3ecf59",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 5,
+      "binary_sha256_prefix": "e24f93c8a7949ccd",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-entry-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 32.8,
+          "passed": true,
+          "error_excerpt": "Error: The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-entry-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 80.2,
+          "passed": true,
+          "error_excerpt": "Error: The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-entry-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 80.1,
+          "passed": true,
+          "error_excerpt": "Error: The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-entry-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 80.2,
+          "passed": true,
+          "error_excerpt": "Error: The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        }
+      ]
+    },
+    {
+      "id": "first-entry-keeps-javascript-result",
+      "steps": [
+        5
+      ],
+      "evidence": [
+        "document-frame-javascript-history-evidence-2026-12-02.json"
+      ],
+      "edit": "drop_javascript_url_entry: a first entry that no diff enters keeps the result in its reload data",
+      "diff": "experiments/phase3/controls/first-entry-keeps-javascript-result.diff",
+      "diff_sha256": "74ca7ef75b2e14b6836ae20b1051dcf143030d56466401587ac59513c68000a4",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs"
+      ],
+      "build_seconds": 5,
+      "binary_sha256_prefix": "b65b342127628835",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-first-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 32.7,
+          "passed": true,
+          "error_excerpt": "Error: Back within the frame did not reach the rebuilt entry /frame-javascript-url-child|4|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-first-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 80.1,
+          "passed": true,
+          "error_excerpt": "Error: Back within the frame did not reach the rebuilt entry /frame-javascript-url-child|4|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-first-process-exit",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 80.1,
+          "passed": true,
+          "error_excerpt": "Error: Back within the frame did not reach the rebuilt entry /frame-javascript-url-child|4|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-first-process-kill",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 80.1,
+          "passed": true,
+          "error_excerpt": "Error: Back within the frame did not reach the rebuilt entry /frame-javascript-url-child|4|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        }
+      ]
+    },
+    {
+      "id": "nested-frame-diffs-survive",
+      "steps": [
+        10,
+        14
+      ],
+      "evidence": [
+        "document-frame-nested-javascript-url-evidence-2026-12-05.json",
+        "document-frame-nested-cross-javascript-url-evidence-2026-12-06.json"
+      ],
+      "edit": "contained_failed_frames selects no frame diff of the result's frame (Vec::new() for descendant_browsing_contexts), and close_browsing_context leaves a closed frame's diffs; the two paths that remove the frame's diff are both off",
+      "diff": "experiments/phase3/controls/nested-frame-diffs-survive.diff",
+      "diff_sha256": "6451286f241ee94e46b5b957f5d387cb05426160e7504a6fe67cf4c8e1685800",
+      "edited_files": [
+        "sources/servo-constellation/constellation.rs",
+        "sources/servo-constellation/constellation_webview.rs"
+      ],
+      "build_seconds": 5,
+      "binary_sha256_prefix": "eb139a0bc76dbd12",
+      "passed": true,
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-nested-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 32.7,
+          "passed": true,
+          "error_excerpt": "Error: The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-nested-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 80.1,
+          "passed": true,
+          "error_excerpt": "Error: The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-nested-cross-failure",
+          "mode": "single",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 30.1,
+          "passed": true,
+          "error_excerpt": "Error: The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-nested-cross-failure",
+          "mode": "multiprocess",
+          "isolation": "case",
+          "status": 1,
+          "elapsed_seconds": 80.1,
+          "passed": true,
+          "error_excerpt": "Error: The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1 Caused by: E4 process deadline exceeded"
+        }
+      ]
+    }
+  ],
+  "control_summary": {
+    "controls": 17,
+    "passed": 17,
+    "runs": 70,
+    "runs_passed": 70,
+    "modes": "each run in each mode that its manifest entry lists (22 single-process runs and 48 multiprocess runs)",
+    "wall_seconds": 1183,
+    "build_seconds_total": 253,
+    "build_note": "The first build in a work directory took 57 seconds (the candidate and the servo crates build for the new path). Later builds took 5 to 28 seconds: 5 to 6 for an edit of servo-constellation or servo, 27 to 28 where servo-script changed or was restored. Three controls end in a fixture deadline wait (80 seconds in multiprocess mode, 30 in single-process mode) and took 223 to 273 seconds of runs each; the other 14 took 3 to 25 seconds of runs each."
+  },
+  "not_moved": [
+    {
+      "id": "nested-frame-selection-only",
+      "steps": [
+        10,
+        14
+      ],
+      "reason": "The edit that replaces descendant_browsing_contexts with Vec::new() is detected by no case: close_browsing_context removes the frame's diff when its browsing context closes, so each of the two paths alone is enough. The recorded close_browsing_context edit alone is not detected by frame-javascript-url-nested-cross-failure either. Only the loss of both is detected (control nested-frame-diffs-survive)."
+    },
+    {
+      "id": "closed-frame-edit-at-frame-traversal",
+      "steps": [
+        9,
+        10
+      ],
+      "reason": "The close_browsing_context edit (control closed-frame-keeps-history-diffs) also fails frame-traversal-failure, the earliest case of frame-paths that detects it, but only at the fixture deadline in a wait that names no assertion (E4 process deadline exceeded), in both modes. The control's other cases name theirs."
+    }
+  ],
+  "not_recorded_in_this_mode": [
+    "Controls recorded before 2026-12-01 (the 2026-11-24 to 2026-11-30 controls named in the parent-loop, case, inherited sandbox, and notice evidence files) were outside the decision's scope and were not moved.",
+    "Step 11 recorded no control, and step 4's interruption-revokes-host-work has none.",
+    "The relaxed trials of steps 12, 13, and 15 are observations, not controls."
+  ],
+  "mapping_to_split_parts": {
+    "documents": "inherited-sandbox-csp-embedder-load, inherited-sandbox-link-evicted-entry, and interruption-spares-sibling-evaluations are in documents-lifecycle, and their controls run that part whole.",
+    "processes": "every exit and kill variant named by a control is in processes-nested and runs alone there, including the kill variants that the full parts never reached.",
+    "frames_and_frame_paths": "unchanged."
+  },
+  "hook_checks": {
+    "unedited_isolated_runs": "60 isolated runs of the normal binary (every case/mode pair of the manifest's case isolation, 18 single-process and 42 multiprocess), with S1_ONLY_CASE set and no edit, each exited 0 with exactly the case's PASS marker and the isolated summary (ad hoc script, not checked in). Each took 0.2 to 3.3 seconds.",
+    "rejections": "A name that matches no case of frames, a documents-lifecycle part, a processes-core part, a case of another part (javascript-url-evicted-entry in frame-paths), and processes-nested in single-process mode each exit 1 with a message: 'The frames part has no case named no-such-case', 'S1_ONLY_CASE (reload) isolates a case of frames, frame-paths, or processes-nested only', and 'The processes parts require multiprocess mode'.",
+    "normal_runs_equal": "Direct runs of the step-19 binary (41d6f377\u2026, saved as target/bulwark-experiment-e4-step19) of each part in each mode printed the same S1 markers as the new runner's first repeat, after pipeline ids, incarnations, and timing values were normalized: single-process 49, 23, 23, and 21 markers, multiprocess 49, 23, 23, 21, 35, and 48, every one equal."
+  },
+  "configuration": {
+    "cargo_features": [
+      "document-scope-multiprocess"
+    ],
+    "content_sandbox": false,
+    "hard_fail": false,
+    "build_environment": {
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+      "CARGO_TARGET_DIR": "<worktree>/target for the normal build, <work>/target for each control build"
+    },
+    "platform": {
+      "os": "macOS-26.5.2-arm64-arm-64bit-Mach-O",
+      "machine": "arm64"
+    }
+  },
+  "source_hashes": {
+    "fixture_sha256": "cb408334a1232adbfa4a87068acfc53acd0432a3132977aab9feb36cfab955fa",
+    "previous_fixture_sha256": "b416e2b9 (prefix, from the step-19 handoff)",
+    "runner_sha256": "c9cc3b43f81773ebe8cd033157c9d2ceaff8e7e7d5b670832cc4e504bb2b365f",
+    "runner_tests_sha256": "6575c87ace9d2b53bdf02e47cf5d7677fef0241778f562930ac8703fd971e710",
+    "manifest_sha256": "e7c40238823e355df3b424adc21294c188189e3088c566c8e98b5bfb93e26af9",
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c"
+  },
+  "native_runs": {
+    "binary_sha256": "6751d6e5349b093b1765b97e772bf7ddda7ea3f477d80fca22e4ce03900f029e",
+    "binary_note": "One build for every normal run (48 seconds, exit 0), after a fresh preparation of the unchanged patch (the old preparation is target/phase3-document-backend-step19-old). The control builds use their own target directory, so the binary was not overwritten and its hash was checked after the control run.",
+    "single_process": "3 repeats, 112 cases each, every part exit 0, assertions complete, 2:16 of wall time (exit 0). documents-lifecycle 5.5 to 5.6 s, documents-failures 5.6, frames 16.1, frame-paths 15.5, each against 30.",
+    "multiprocess": "3 repeats, 193 cases each, every part exit 0, assertions complete, 11:40 of wall time (exit 0). documents-lifecycle 36.1 to 36.2 s, documents-failures 25.9 to 26.0, frames 55.6 to 55.7, frame-paths 53.7, processes-core 20.0, processes-nested 39.3 to 39.4, each against 80.",
+    "controls": "One run of the control mode (--repeat 1) over all 17 controls: 17 of 17 passed, 70 runs, exit 0, 19:43 of wall time."
+  },
+  "local_checks": {
+    "cargo_fmt_check": "cargo fmt --check at the repository root, exit 0 (after the last fixture edit)",
+    "clippy": "cargo clippy --no-deps -- -D warnings on the isolated candidate with the document-scope-multiprocess feature, exit 0 (31 seconds). The first attempt, before case_selected(name), failed with eight useless_format errors.",
+    "python_syntax": "py_compile of the runner, its tests, and the preparation script, exit 0",
+    "runner_tests": "26 tests passed (13 earlier, 13 new for the control mode, with -v, in 154 seconds, exit 0)",
+    "git_diff_check": "git diff --check, exit 0"
+  },
+  "what_remains": [
+    "Three controls end in a fixture wait with a context that names the wait, not at a check of an observed state (frame-history-entry-not-dropped, first-entry-keeps-javascript-result, and nested-frame-diffs-survive). They take up to 80 seconds a run in multiprocess mode because the wait runs to the deadline.",
+    "documents-lifecycle, documents-failures, and processes-core have no case gates, so controls for their cases run whole parts (36 seconds multiprocess for documents-lifecycle).",
+    "The runner has no mode that runs the manifest's cases without their edits (the 60 unedited runs were an ad hoc script).",
+    "The edits are one-line or few-line regressions that earlier rounds found. The mode does not search for new ones.",
+    "closed-frame-edit-at-frame-traversal: frame-traversal-failure detects the close_browsing_context edit only at the deadline.",
+    "A teardown crash (SIGSEGV after the report) was seen once in the first control run. Its cause is not investigated."
+  ]
+}

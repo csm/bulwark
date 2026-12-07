@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -3792,7 +3792,7 @@
+                     NeedsToReload::No(pipeline_id),
+                     NeedsToReload::Yes(pipeline_id, load_data),
+                 );
+-                if javascript_url {
++                if javascript_url && !frame {
+                     Self::drop_javascript_url_entry(
+                         &mut webview.session_history,
+                         browsing_context_id,

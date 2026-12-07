@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -3901,7 +3901,7 @@
+                     }),
+                 _ => None,
+             });
+-        if let Some(load_data) = load_data {
++        if let Some(load_data) = load_data.filter(|_| false) {
+             session_history.replace_reloader(
+                 NeedsToReload::Yes(pipeline_id, load_data.clone()),
+                 NeedsToReload::Yes(pipeline_id, Self::without_javascript_result(load_data)),

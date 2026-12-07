@@ -7176,7 +7176,14 @@ fn frame_path_failure(
             readiness(&delegate, parent)
         )
     })?;
-    wait_text(servo, &view, deadline, parent, view_script, &path.after())?;
+    // A recovery that leaves a frame's history entry waits here until the deadline, so the wait
+    // names itself.
+    wait_text(servo, &view, deadline, parent, view_script, &path.after()).with_context(|| {
+        format!(
+            "The parent's view of the frame after the failure did not reach {}",
+            path.after()
+        )
+    })?;
     ensure!(
         readiness(&delegate, parent) == ["dom-ready", "load-complete"]
             && delegate.active.get() == Some(parent)
@@ -7529,7 +7536,9 @@ fn frame_path_failure(
             } else {
                 format!("{rebuilt}|4|2|SecurityError|1")
             };
-            wait_text(servo, &view, deadline, parent, view_script, &back_view)?;
+            wait_text(servo, &view, deadline, parent, view_script, &back_view).with_context(
+                || format!("Back within the frame did not reach the rebuilt entry {back_view}"),
+            )?;
             let back = frame_state(&view)?;
             ensure!(
                 back.0 != crash && back.1 && back.2.is_none() && !back.3,
@@ -15261,17 +15270,19 @@ fn frame_cases(
             "sandboxed-srcdoc-parser-blocked-failure",
         ),
     ] {
-        let detail = frame_parse_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            frame,
-            ParseFailure::ScriptThread,
-        )?;
-        println!("S1 {name}: PASS ({detail})");
+        if case_selected(name) {
+            let detail = frame_parse_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                frame,
+                ParseFailure::ScriptThread,
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
     }
     // Fail the event loop of a child frame's pending navigation before its response headers.
     for (site, name) in [
@@ -15288,17 +15299,19 @@ fn frame_cases(
             "cross-site-lone-frame-pending-navigation-failure",
         ),
     ] {
-        let detail = frame_pending_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            site,
-            ParseFailure::ScriptThread,
-        )?;
-        println!("S1 {name}: PASS ({detail})");
+        if case_selected(name) {
+            let detail = frame_pending_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                site,
+                ParseFailure::ScriptThread,
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
     }
     // Fail a frame's first navigation, a loaded child with a healthy pending navigation, and a
     // loaded child with an earlier frame document in history.
@@ -15310,6 +15323,22 @@ fn frame_cases(
         ),
         (FramePath::History, "frame-history-failure"),
     ] {
+        if case_selected(name) {
+            let detail = frame_path_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                path,
+                ParseFailure::ScriptThread,
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
+    }
+    // A failed send to a loaded child's pipeline enters the constellation's send-error path.
+    if case_selected("frame-send-failure") {
         let detail = frame_path_failure(
             servo,
             context.clone(),
@@ -15317,48 +15346,40 @@ fn frame_cases(
             engine_errors,
             multiprocess,
             (failure, recovered),
-            path,
-            ParseFailure::ScriptThread,
+            FramePath::Loaded,
+            ParseFailure::Send,
         )?;
-        println!("S1 {name}: PASS ({detail})");
+        println!("S1 frame-send-failure: PASS ({detail})");
     }
-    // A failed send to a loaded child's pipeline enters the constellation's send-error path.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::Loaded,
-        ParseFailure::Send,
-    )?;
-    println!("S1 frame-send-failure: PASS ({detail})");
     // The same frame's script thread really dies, and a send reaches it before the report.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::Loaded,
-        ParseFailure::DeadThreadSend,
-    )?;
-    println!("S1 frame-send-dead-thread: PASS ({detail})");
+    if case_selected("frame-send-dead-thread") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::Loaded,
+            ParseFailure::DeadThreadSend,
+        )?;
+        println!("S1 frame-send-dead-thread: PASS ({detail})");
+    }
     // A loaded child's `javascript:` URL result is the frame's current document when its event
     // loop fails.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::JavaScriptUrl,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-javascript-url-failure: PASS ({detail})");
+    if case_selected("frame-javascript-url-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::JavaScriptUrl,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-javascript-url-failure: PASS ({detail})");
+    }
     // A `javascript:` URL result that is an inactive history entry of the frame when its event
     // loop fails. Recovery removes an entry that a diff enters, and cleans the reload data of
     // the first entry, which no diff enters.
@@ -15372,33 +15393,39 @@ fn frame_cases(
             "frame-javascript-url-first-failure",
         ),
     ] {
-        let detail = frame_path_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            path,
-            ParseFailure::ScriptThread,
-        )?;
-        println!("S1 {name}: PASS ({detail})");
+        if case_selected(name) {
+            let detail = frame_path_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                path,
+                ParseFailure::ScriptThread,
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
     }
     // A `javascript:` URL result that history eviction closes, outside crash recovery, in the
     // part's own fresh view. Back rebuilds the entry from its stored load data.
-    let detail =
-        javascript_url_evicted_entry(servo, context.clone(), deadline, (failure, recovered))?;
-    println!("S1 javascript-url-evicted-entry: PASS ({detail})");
+    if case_selected("javascript-url-evicted-entry") {
+        let detail =
+            javascript_url_evicted_entry(servo, context.clone(), deadline, (failure, recovered))?;
+        println!("S1 javascript-url-evicted-entry: PASS ({detail})");
+    }
     // A `javascript:` URL result at a popup's script-created `about:blank`, in the part's own
     // fresh views. The popup's failure takes its opener too.
-    let detail = javascript_url_blank_failure(
-        servo,
-        context.clone(),
-        deadline,
-        ParseFailure::ScriptThread,
-        (failure, recovered),
-    )?;
-    println!("S1 javascript-url-blank-failure: PASS ({detail})");
+    if case_selected("javascript-url-blank-failure") {
+        let detail = javascript_url_blank_failure(
+            servo,
+            context.clone(),
+            deadline,
+            ParseFailure::ScriptThread,
+            (failure, recovered),
+        )?;
+        println!("S1 javascript-url-blank-failure: PASS ({detail})");
+    }
     // A top-level `javascript:` URL result with a frame of its own, in the part's own fresh
     // view: the current document, or an inactive history entry, when the view fails.
     for (variant, name) in [
@@ -15408,17 +15435,19 @@ fn frame_cases(
             "javascript-url-nested-frame-history-failure",
         ),
     ] {
-        let detail = javascript_url_nested_frame_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            ParseFailure::ScriptThread,
-            (variant, NestedFrame::Loads),
-            (failure, recovered),
-        )?;
-        println!("S1 {name}: PASS ({detail})");
+        if case_selected(name) {
+            let detail = javascript_url_nested_frame_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                ParseFailure::ScriptThread,
+                (variant, NestedFrame::Loads),
+                (failure, recovered),
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
     }
     // The same result whose frame navigates itself to a second page after it loads, in the
     // part's own fresh views.
@@ -15432,51 +15461,59 @@ fn frame_cases(
             "javascript-url-nested-frame-navigated-history-failure",
         ),
     ] {
-        let detail = javascript_url_nested_frame_failure(
+        if case_selected(name) {
+            let detail = javascript_url_nested_frame_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                ParseFailure::ScriptThread,
+                (variant, NestedFrame::Navigates),
+                (failure, recovered),
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
+    }
+    // A `javascript:` URL result at a frame's initial `about:blank`, in the part's own fresh
+    // view. The frame shares its parent's event loop, so the failure takes the whole view.
+    if case_selected("javascript-url-frame-blank-failure") {
+        let detail = javascript_url_frame_blank_failure(
             servo,
             context.clone(),
             deadline,
             engine_errors,
             multiprocess,
-            ParseFailure::ScriptThread,
-            (variant, NestedFrame::Navigates),
             (failure, recovered),
         )?;
-        println!("S1 {name}: PASS ({detail})");
+        println!("S1 javascript-url-frame-blank-failure: PASS ({detail})");
     }
-    // A `javascript:` URL result at a frame's initial `about:blank`, in the part's own fresh
-    // view. The frame shares its parent's event loop, so the failure takes the whole view.
-    let detail = javascript_url_frame_blank_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-    )?;
-    println!("S1 javascript-url-frame-blank-failure: PASS ({detail})");
     // A `javascript:` URL result that is an inactive entry of a same-site frame's history, in the
     // part's own fresh view. The frame's entries go with the whole view.
-    let detail = javascript_url_frame_history_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-    )?;
-    println!("S1 javascript-url-frame-history-failure: PASS ({detail})");
+    if case_selected("javascript-url-frame-history-failure") {
+        let detail = javascript_url_frame_history_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+        )?;
+        println!("S1 javascript-url-frame-history-failure: PASS ({detail})");
+    }
     // A `javascript:` URL result at a same-site frame's navigated `about:blank` that is an
     // inactive entry of the frame's history, in the part's own fresh view.
-    let detail = javascript_url_frame_about_history_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-    )?;
-    println!("S1 javascript-url-frame-about-history-failure: PASS ({detail})");
+    if case_selected("javascript-url-frame-about-history-failure") {
+        let detail = javascript_url_frame_about_history_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+        )?;
+        println!("S1 javascript-url-frame-about-history-failure: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -15495,55 +15532,63 @@ fn frame_path_cases(
         (FrameGroup::Nested, "frame-nested-failure"),
         (FrameGroup::NestedCross, "frame-nested-cross-failure"),
     ] {
-        let detail = frame_group_failure(
+        if case_selected(name) {
+            let detail = frame_group_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                group,
+                ParseFailure::ScriptThread,
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
+    }
+    // A frame inside a healthy frame fails.
+    if case_selected("frame-in-healthy-frame-failure") {
+        let detail = frame_in_healthy_frame_failure(
             servo,
             context.clone(),
             deadline,
             engine_errors,
             multiprocess,
             (failure, recovered),
-            group,
+            NestedFrameDepth::TwoSteps,
             ParseFailure::ScriptThread,
         )?;
-        println!("S1 {name}: PASS ({detail})");
+        println!("S1 frame-in-healthy-frame-failure: PASS ({detail})");
     }
-    // A frame inside a healthy frame fails.
-    let detail = frame_in_healthy_frame_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        NestedFrameDepth::TwoSteps,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-in-healthy-frame-failure: PASS ({detail})");
     // A child frame fails while its parent is no longer the view's active document, while the
     // child's own navigation is pending, or while a history traversal inside the frame is pending.
-    let detail = frame_inactive_parent_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        ParentEntry::Past,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-inactive-parent-failure: PASS ({detail})");
+    if case_selected("frame-inactive-parent-failure") {
+        let detail = frame_inactive_parent_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            ParentEntry::Past,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-inactive-parent-failure: PASS ({detail})");
+    }
     // The failed frame's parent is a future history entry, which forward restores.
-    let detail = frame_inactive_parent_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        ParentEntry::Future,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-future-parent-failure: PASS ({detail})");
+    if case_selected("frame-future-parent-failure") {
+        let detail = frame_inactive_parent_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            ParentEntry::Future,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-future-parent-failure: PASS ({detail})");
+    }
     for (path, name) in [
         (FramePath::ChildNavigation, "frame-child-navigation-failure"),
         (
@@ -15551,6 +15596,59 @@ fn frame_path_cases(
             "frame-child-same-site-navigation-failure",
         ),
     ] {
+        if case_selected(name) {
+            let detail = frame_path_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                path,
+                ParseFailure::ScriptThread,
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
+    }
+    if case_selected("frame-traversal-failure") {
+        let detail = frame_traversal_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-traversal-failure: PASS ({detail})");
+    }
+    if case_selected("frame-view-crash-history") {
+        let detail = frame_view_crash_history(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-view-crash-history: PASS ({detail})");
+    }
+    if case_selected("frame-three-step-path-failure") {
+        let detail = frame_in_healthy_frame_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            NestedFrameDepth::ThreeSteps,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-three-step-path-failure: PASS ({detail})");
+    }
+    // The failed child's pending navigation is healthy in the top-level document's event loop.
+    if case_selected("frame-parent-loop-pending-failure") {
         let detail = frame_path_failure(
             servo,
             context.clone(),
@@ -15558,149 +15656,122 @@ fn frame_path_cases(
             engine_errors,
             multiprocess,
             (failure, recovered),
-            path,
+            FramePath::ParentLoopPending,
             ParseFailure::ScriptThread,
         )?;
-        println!("S1 {name}: PASS ({detail})");
+        println!("S1 frame-parent-loop-pending-failure: PASS ({detail})");
     }
-    let detail = frame_traversal_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-traversal-failure: PASS ({detail})");
-    let detail = frame_view_crash_history(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-view-crash-history: PASS ({detail})");
-    let detail = frame_in_healthy_frame_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        NestedFrameDepth::ThreeSteps,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-three-step-path-failure: PASS ({detail})");
-    // The failed child's pending navigation is healthy in the top-level document's event loop.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::ParentLoopPending,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-parent-loop-pending-failure: PASS ({detail})");
     // A sibling frame, not the failed frame, has the pending navigation in the parent's event loop.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::SiblingPending,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-sibling-pending-failure: PASS ({detail})");
+    if case_selected("frame-sibling-pending-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::SiblingPending,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-sibling-pending-failure: PASS ({detail})");
+    }
     // A sibling frame's pending navigation runs in the failed frame's event loop.
-    let detail = frame_sibling_failed_loop_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-sibling-failed-loop-failure: PASS ({detail})");
+    if case_selected("frame-sibling-failed-loop-failure") {
+        let detail = frame_sibling_failed_loop_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-sibling-failed-loop-failure: PASS ({detail})");
+    }
     // A sibling frame's pending navigation runs in a third event loop.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::SiblingThirdLoop,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-sibling-third-loop-failure: PASS ({detail})");
+    if case_selected("frame-sibling-third-loop-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::SiblingThirdLoop,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-sibling-third-loop-failure: PASS ({detail})");
+    }
     // A `javascript:` URL result that holds a frame of its own, which navigated, is an inactive
     // history entry of a cross-site frame when its event loop fails. The frame's diff lies
     // between the result's entries.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::JavaScriptUrlNested,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-javascript-url-nested-failure: PASS ({detail})");
+    if case_selected("frame-javascript-url-nested-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::JavaScriptUrlNested,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-javascript-url-nested-failure: PASS ({detail})");
+    }
     // The same result, but its frame navigates to the primary origin, which is cross-site from
     // the child, so the frame's current pipeline runs in another event loop than the failed one.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::JavaScriptUrlNestedCross,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-javascript-url-nested-cross-failure: PASS ({detail})");
+    if case_selected("frame-javascript-url-nested-cross-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::JavaScriptUrlNestedCross,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-javascript-url-nested-cross-failure: PASS ({detail})");
+    }
     // A frame with a sandbox attribute fails with an earlier document in history. The earlier
     // document runs in an event loop of its own, so back reactivates it with no rebuild.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::SandboxedHistory,
-        ParseFailure::ScriptThread,
-    )?;
-    println!("S1 frame-sandboxed-history-failure: PASS ({detail})");
+    if case_selected("frame-sandboxed-history-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::SandboxedHistory,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-sandboxed-history-failure: PASS ({detail})");
+    }
     // The same sandboxed frame outside crash recovery: the engine discards its first page, and back
     // rebuilds that page from history with the flags stored with its load.
-    let detail = frame_sandboxed_discarded_entry(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        (failure, recovered),
-    )?;
-    println!("S1 frame-sandboxed-discarded-entry: PASS ({detail})");
+    if case_selected("frame-sandboxed-discarded-entry") {
+        let detail = frame_sandboxed_discarded_entry(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            (failure, recovered),
+        )?;
+        println!("S1 frame-sandboxed-discarded-entry: PASS ({detail})");
+    }
     // A frame's `javascript:` URL result outside crash recovery: the engine discards it, and back
     // rebuilds its entry from load data without the result.
-    let detail = frame_javascript_url_discarded_entry(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        (failure, recovered),
-    )?;
-    println!("S1 frame-javascript-url-discarded-entry: PASS ({detail})");
+    if case_selected("frame-javascript-url-discarded-entry") {
+        let detail = frame_javascript_url_discarded_entry(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            (failure, recovered),
+        )?;
+        println!("S1 frame-javascript-url-discarded-entry: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -16277,56 +16348,91 @@ fn process_nested_cases(
         (ParseFailure::ProcessExit, "exit"),
         (ParseFailure::ProcessKill, "kill"),
     ] {
-        let detail = frame_in_healthy_frame_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            NestedFrameDepth::TwoSteps,
-            mode,
-        )?;
-        println!("S1 frame-in-healthy-frame-process-{kind}: PASS ({detail})");
-        let detail = frame_in_healthy_frame_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            NestedFrameDepth::ThreeSteps,
-            mode,
-        )?;
-        println!("S1 frame-three-step-path-process-{kind}: PASS ({detail})");
-        let detail = frame_inactive_parent_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            ParentEntry::Past,
-            mode,
-        )?;
-        println!("S1 frame-inactive-parent-process-{kind}: PASS ({detail})");
-        let detail = frame_inactive_parent_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            ParentEntry::Future,
-            mode,
-        )?;
-        println!("S1 frame-future-parent-process-{kind}: PASS ({detail})");
+        if case_selected(&format!("frame-in-healthy-frame-process-{kind}")) {
+            let detail = frame_in_healthy_frame_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                NestedFrameDepth::TwoSteps,
+                mode,
+            )?;
+            println!("S1 frame-in-healthy-frame-process-{kind}: PASS ({detail})");
+        }
+        if case_selected(&format!("frame-three-step-path-process-{kind}")) {
+            let detail = frame_in_healthy_frame_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                NestedFrameDepth::ThreeSteps,
+                mode,
+            )?;
+            println!("S1 frame-three-step-path-process-{kind}: PASS ({detail})");
+        }
+        if case_selected(&format!("frame-inactive-parent-process-{kind}")) {
+            let detail = frame_inactive_parent_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                ParentEntry::Past,
+                mode,
+            )?;
+            println!("S1 frame-inactive-parent-process-{kind}: PASS ({detail})");
+        }
+        if case_selected(&format!("frame-future-parent-process-{kind}")) {
+            let detail = frame_inactive_parent_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                ParentEntry::Future,
+                mode,
+            )?;
+            println!("S1 frame-future-parent-process-{kind}: PASS ({detail})");
+        }
         for (path, name) in [
             (FramePath::ChildNavigation, "frame-child-navigation"),
             (FramePath::ChildSameSite, "frame-child-same-site-navigation"),
             (FramePath::ParentLoopPending, "frame-parent-loop-pending"),
             (FramePath::SiblingPending, "frame-sibling-pending"),
         ] {
+            if case_selected(&format!("{name}-process-{kind}")) {
+                let detail = frame_path_failure(
+                    servo,
+                    context.clone(),
+                    deadline,
+                    engine_errors,
+                    multiprocess,
+                    (failure, recovered),
+                    path,
+                    mode,
+                )?;
+                println!("S1 {name}-process-{kind}: PASS ({detail})");
+            }
+        }
+        if case_selected(&format!("frame-sibling-failed-loop-process-{kind}")) {
+            let detail = frame_sibling_failed_loop_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                mode,
+            )?;
+            println!("S1 frame-sibling-failed-loop-process-{kind}: PASS ({detail})");
+        }
+        if case_selected(&format!("frame-sibling-third-loop-process-{kind}")) {
             let detail = frame_path_failure(
                 servo,
                 context.clone(),
@@ -16334,67 +16440,52 @@ fn process_nested_cases(
                 engine_errors,
                 multiprocess,
                 (failure, recovered),
-                path,
+                FramePath::SiblingThirdLoop,
                 mode,
             )?;
-            println!("S1 {name}-process-{kind}: PASS ({detail})");
+            println!("S1 frame-sibling-third-loop-process-{kind}: PASS ({detail})");
         }
-        let detail = frame_sibling_failed_loop_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            mode,
-        )?;
-        println!("S1 frame-sibling-failed-loop-process-{kind}: PASS ({detail})");
-        let detail = frame_path_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            FramePath::SiblingThirdLoop,
-            mode,
-        )?;
-        println!("S1 frame-sibling-third-loop-process-{kind}: PASS ({detail})");
-        let detail = frame_path_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            FramePath::JavaScriptUrl,
-            mode,
-        )?;
-        println!("S1 frame-javascript-url-process-{kind}: PASS ({detail})");
+        if case_selected(&format!("frame-javascript-url-process-{kind}")) {
+            let detail = frame_path_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                FramePath::JavaScriptUrl,
+                mode,
+            )?;
+            println!("S1 frame-javascript-url-process-{kind}: PASS ({detail})");
+        }
         for (path, name) in [
             (FramePath::JavaScriptUrlEntry, "frame-javascript-url-entry"),
             (FramePath::JavaScriptUrlFirst, "frame-javascript-url-first"),
         ] {
-            let detail = frame_path_failure(
+            if case_selected(&format!("{name}-process-{kind}")) {
+                let detail = frame_path_failure(
+                    servo,
+                    context.clone(),
+                    deadline,
+                    engine_errors,
+                    multiprocess,
+                    (failure, recovered),
+                    path,
+                    mode,
+                )?;
+                println!("S1 {name}-process-{kind}: PASS ({detail})");
+            }
+        }
+        if case_selected(&format!("javascript-url-blank-process-{kind}")) {
+            let detail = javascript_url_blank_failure(
                 servo,
                 context.clone(),
                 deadline,
-                engine_errors,
-                multiprocess,
-                (failure, recovered),
-                path,
                 mode,
+                (failure, recovered),
             )?;
-            println!("S1 {name}-process-{kind}: PASS ({detail})");
+            println!("S1 javascript-url-blank-process-{kind}: PASS ({detail})");
         }
-        let detail = javascript_url_blank_failure(
-            servo,
-            context.clone(),
-            deadline,
-            mode,
-            (failure, recovered),
-        )?;
-        println!("S1 javascript-url-blank-process-{kind}: PASS ({detail})");
         for (variant, frame, name) in [
             (
                 NestedResult::Current,
@@ -16417,53 +16508,45 @@ fn process_nested_cases(
                 "javascript-url-nested-frame-navigated-history",
             ),
         ] {
-            let detail = javascript_url_nested_frame_failure(
+            if case_selected(&format!("{name}-process-{kind}")) {
+                let detail = javascript_url_nested_frame_failure(
+                    servo,
+                    context.clone(),
+                    deadline,
+                    engine_errors,
+                    multiprocess,
+                    mode,
+                    (variant, frame),
+                    (failure, recovered),
+                )?;
+                println!("S1 {name}-process-{kind}: PASS ({detail})");
+            }
+        }
+        if case_selected(&format!("frame-traversal-process-{kind}")) {
+            let detail = frame_traversal_failure(
                 servo,
                 context.clone(),
                 deadline,
                 engine_errors,
                 multiprocess,
-                mode,
-                (variant, frame),
                 (failure, recovered),
+                mode,
             )?;
-            println!("S1 {name}-process-{kind}: PASS ({detail})");
+            println!("S1 frame-traversal-process-{kind}: PASS ({detail})");
         }
-        let detail = frame_traversal_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            mode,
-        )?;
-        println!("S1 frame-traversal-process-{kind}: PASS ({detail})");
-        let detail = frame_view_crash_history(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            mode,
-        )?;
-        println!("S1 frame-view-crash-history-process-{kind}: PASS ({detail})");
-        let detail = inherited_sandbox_failure(
-            servo,
-            context.clone(),
-            deadline,
-            engine_errors,
-            multiprocess,
-            (failure, recovered),
-            mode,
-            InheritedSource::Frame,
-        )?;
-        println!("S1 inherited-sandbox-process-{kind}: PASS ({detail})");
-        for (source, name) in [
-            (InheritedSource::Link, "link"),
-            (InheritedSource::Csp, "csp"),
-        ] {
+        if case_selected(&format!("frame-view-crash-history-process-{kind}")) {
+            let detail = frame_view_crash_history(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                mode,
+            )?;
+            println!("S1 frame-view-crash-history-process-{kind}: PASS ({detail})");
+        }
+        if case_selected(&format!("inherited-sandbox-process-{kind}")) {
             let detail = inherited_sandbox_failure(
                 servo,
                 context.clone(),
@@ -16472,24 +16555,44 @@ fn process_nested_cases(
                 multiprocess,
                 (failure, recovered),
                 mode,
-                source,
+                InheritedSource::Frame,
             )?;
-            println!("S1 inherited-sandbox-{name}-process-{kind}: PASS ({detail})");
+            println!("S1 inherited-sandbox-process-{kind}: PASS ({detail})");
+        }
+        for (source, name) in [
+            (InheritedSource::Link, "link"),
+            (InheritedSource::Csp, "csp"),
+        ] {
+            if case_selected(&format!("inherited-sandbox-{name}-process-{kind}")) {
+                let detail = inherited_sandbox_failure(
+                    servo,
+                    context.clone(),
+                    deadline,
+                    engine_errors,
+                    multiprocess,
+                    (failure, recovered),
+                    mode,
+                    source,
+                )?;
+                println!("S1 inherited-sandbox-{name}-process-{kind}: PASS ({detail})");
+            }
         }
     }
     // The constellation kills a child frame's content process and sends to it before the
     // lifeline can report. The failed send alone recovers the frame.
-    let detail = frame_path_failure(
-        servo,
-        context.clone(),
-        deadline,
-        engine_errors,
-        multiprocess,
-        (failure, recovered),
-        FramePath::Loaded,
-        ParseFailure::DeadProcessSend,
-    )?;
-    println!("S1 frame-send-dead-process: PASS ({detail})");
+    if case_selected("frame-send-dead-process") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::Loaded,
+            ParseFailure::DeadProcessSend,
+        )?;
+        println!("S1 frame-send-dead-process: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -16501,6 +16604,37 @@ const FRAME_PATH_CASES: usize = 20;
 const PROCESS_CORE_CASES: usize = 34;
 const PROCESS_NESTED_CASES: usize = 47;
 
+// A negative control runs one case alone (`run_document_scope.py --controls`). It names the case in
+// S1_ONLY_CASE. Then every case of the part that has a `case_selected` gate is skipped except that
+// one, and the part prints an isolated summary in place of its case count, so a normal run's
+// check cannot accept it. Without the variable every gate is open and a part runs as before.
+// Only the parts whose cases are one helper call each have gates: frames, frame-paths, and
+// processes-nested.
+fn only_case() -> Option<&'static str> {
+    static ONLY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ONLY.get_or_init(|| {
+        std::env::var("S1_ONLY_CASE")
+            .ok()
+            .filter(|name| !name.is_empty())
+    })
+    .as_deref()
+}
+
+thread_local! {
+    static ISOLATED_CASE_RAN: Cell<bool> = const { Cell::new(false) };
+}
+
+fn case_selected(name: &str) -> bool {
+    match only_case() {
+        None => true,
+        Some(only) if only == name => {
+            ISOLATED_CASE_RAN.set(true);
+            true
+        }
+        Some(_) => false,
+    }
+}
+
 enum ScopePart {
     Frames,
     FramePaths,
@@ -16510,6 +16644,12 @@ enum ScopePart {
 
 // Each part runs in its own engine process, so each part has its own deadline.
 pub(super) fn run(multiprocess: bool, part: Option<&str>) -> Result<()> {
+    if let Some(only) = only_case() {
+        ensure!(
+            matches!(part, Some("frames" | "frame-paths" | "processes-nested")),
+            "S1_ONLY_CASE ({only}) isolates a case of frames, frame-paths, or processes-nested only"
+        );
+    }
     match part {
         Some("documents-lifecycle") => run_documents_lifecycle(multiprocess),
         Some("documents-failures") => run_documents_failures(multiprocess),
@@ -16609,6 +16749,14 @@ fn run_part(multiprocess: bool, part: ScopePart) -> Result<()> {
     drive_until(&servo, deadline, || {
         servo.shutdown_complete_for_document_scope_probe()
     })?;
+    if let Some(only) = only_case() {
+        ensure!(
+            ISOLATED_CASE_RAN.get(),
+            "The {name} part has no case named {only}"
+        );
+        println!("S1 document-scope {name}: PASS (isolated case {only}; no case count)");
+        return Ok(());
+    }
     println!(
         "S1 document-scope {name}: PASS ({count} cases; experimental lifecycle and host gate)"
     );

@@ -1,0 +1,11 @@
+--- a/sources/servo-script/dom/window/windowproxy.rs
++++ b/sources/servo-script/dom/window/windowproxy.rs
+@@ -350,7 +350,7 @@
+         // Step 9. If sandboxingFlagSet's sandbox propagates to auxiliary browsing
+         //   contexts flag is set, then all the flags that are set in sandboxingFlagSet
+         // must be set in chosen's active browsing context's popup sandboxing flag set.
+-        let sandboxing_flag_set = document.active_sandboxing_flag_set();
++        let sandboxing_flag_set = document.creation_sandboxing_flag_set();
+         let propagate_sandbox = sandboxing_flag_set
+             .contains(SandboxingFlagSet::SANDBOX_PROPOGATES_TO_AUXILIARY_BROWSING_CONTEXTS_FLAG);
+         let sandboxing_flag_set = if propagate_sandbox {

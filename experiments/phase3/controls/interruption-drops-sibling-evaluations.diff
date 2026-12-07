@@ -1,0 +1,14 @@
+--- a/sources/servo/javascript_evaluator.rs
++++ b/sources/servo/javascript_evaluator.rs
+@@ -121,7 +121,10 @@
+         if self.pending_evaluations.get(&evaluation_id)?.webview_id != webview_id {
+             return None;
+         }
+-        self.take_finished(evaluation_id)
++        let callback = self.take_finished(evaluation_id);
++        self.pending_evaluations
++            .retain(|_, pending| pending.webview_id != webview_id);
++        callback
+     }
+ 
+     // Remove callbacks before invoking them. A callback can enqueue new engine work.

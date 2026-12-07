@@ -1,0 +1,12 @@
+--- a/sources/servo-constellation/constellation_webview.rs
++++ b/sources/servo-constellation/constellation_webview.rs
+@@ -278,8 +278,7 @@
+ 
+     pub(crate) fn close_browsing_context(&mut self, browsing_context_id: BrowsingContextId) {
+         self.take_pending_viewport_details(&browsing_context_id);
+-        self.session_history
+-            .remove_entries_for_browsing_context(browsing_context_id);
++        let _ = browsing_context_id;
+     }
+ 
+     /// If there is an ongoing history traversal request that is waiting on documents to

@@ -1,0 +1,14 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -3808,7 +3808,10 @@
+                 .iter()
+                 .filter_map(|webview_id| self.webviews.get(webview_id))
+                 .flat_map(|webview| webview.pending_changes.iter())
+-                .filter(|change| change.browsing_context_id == frame.browsing_context_id)
++                .filter(|_| {
++                    let _ = frame;
++                    true
++                })
+                 .map(|change| change.new_pipeline_id)
+                 .filter(|pipeline_id| !crashed_pipelines.contains(pipeline_id))
+                 .collect();

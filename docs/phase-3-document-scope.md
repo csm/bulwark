@@ -3650,6 +3650,33 @@ python3 experiments/run_document_scope.py \
 python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v
 ```
 
+Run the recorded negative controls. The mode copies the preparation into a new work directory, applies each control's edit there, builds the copy, and runs each named case in each of its modes.
+A control passes only when every one of its cases fails at its named assertion.
+A pass, a different assertion, a timeout, a build failure, or a diff that does not apply is a control failure, and the mode exits 1.
+`--target-seed` names a Cargo target directory whose build products the copy starts from (a clone of `target/debug` under `target/`, for example, made with `cp -cR` on APFS), so that only the edited crates build.
+Without it the first build compiles every dependency.
+`--control` limits the run to named controls, and `--repeat` repeats each run.
+
+```sh
+python3 experiments/run_document_scope.py --controls \
+  --preparation target/phase3-document-backend \
+  --output target/phase3-document-backend-controls-evidence \
+  --work target/phase3-document-backend-controls-work \
+  --target-seed target/phase3-controls-seed
+```
+
+The controls are checked in under `experiments/phase3/controls/`: one unified diff of the prepared sources for each control, and `manifest.json`.
+The manifest names, for each control, the diff, the handoff steps and evidence that recorded it, a one-line description of the edit, and its runs.
+A run names the part, the case, the modes (`single`, `multiprocess`), how the case runs, and the text of the fixture's error report that it must fail at.
+The manifest also lists the recorded controls that did not move to the mode, with the reason.
+The mode applies each diff with no fuzz and no offset: the old lines of every hunk must match the file at the line that the hunk names, so a control that the sources outgrew stops with an error.
+Each control starts from the preparation's files. The runner restores the edited files, with a new modification time so that Cargo rebuilds them, and checks their hashes.
+A case runs alone (`isolation` `case`) through `S1_ONLY_CASE=<case>` in the part `frames`, `frame-paths`, or `processes-nested`, whose cases are each one helper call behind a `case_selected` gate.
+Every other case of the part is skipped, the part still starts its engine and its survivor view, and the part prints `S1 document-scope <part>: PASS (isolated case <case>; no case count)` in place of its count, which the normal runner rejects.
+The fixture fails a run that names no case of the part, and it rejects the variable for the other parts.
+The other parts, the two document parts, run whole (`isolation` `part`). The run must fail at the named assertion, the case before it in the manifest (`after`) must have printed its PASS marker, and the named case must not have.
+Without the variable every gate is open and a part runs as before.
+
 The preparation refuses an existing output directory.
 It records the patch hash, original source hashes, product manifest hashes, and candidate probe hashes in `provenance.json`.
 The runner rejects a preparation whose patch, product manifests, or probe files differ from the current sources.

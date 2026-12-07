@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -3724,7 +3724,7 @@
+                     crash_reload_sandboxing_flag_set: Some(
+                         old_load_data.creation_sandboxing_flag_set,
+                     ),
+-                    ..Self::without_javascript_result(old_load_data)
++                    ..old_load_data
+                 },
+             };
+             // The crashed pipelines come in hash-map order, so a frame's pipelines merge by a

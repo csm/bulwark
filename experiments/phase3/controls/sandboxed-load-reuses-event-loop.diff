@@ -1,0 +1,22 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -942,7 +942,8 @@
+         // Never reuse an existing EventLoop when requesting a sandboxed origin.
+         if load_data
+             .creation_sandboxing_flag_set
+-            .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
++            .contains(SandboxingFlagSet::empty())
++            && false
+         {
+             return None;
+         }
+@@ -988,7 +989,8 @@
+     ) -> Result<Rc<EventLoop>, SendError> {
+         let registered_domain_name = if load_data
+             .creation_sandboxing_flag_set
+-            .contains(SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG)
++            .contains(SandboxingFlagSet::empty())
++            && false
+         {
+             None
+         } else {

@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -3685,7 +3685,7 @@
+             let Some(context) = self.browsing_contexts.get(&pipeline.browsing_context_id) else {
+                 continue;
+             };
+-            if context.pipeline_id != *pipeline_id && !webview.pipeline_is_pending(*pipeline_id) {
++            if context.pipeline_id != *pipeline_id {
+                 if let Some(load_data) = self.refresh_load_data(*pipeline_id) {
+                     history.push((pipeline.webview_id, context.id, *pipeline_id, load_data));
+                 }

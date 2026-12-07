@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -6683,7 +6683,7 @@
+                 continue;
+             };
+ 
+-            dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, Self::without_javascript_result(load_data))));
++            dead_pipelines.push((evicted_id, NeedsToReload::Yes(evicted_id, load_data)));
+             self.close_pipeline(
+                 evicted_id,
+                 DiscardBrowsingContext::No,

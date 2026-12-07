@@ -1,4 +1,9 @@
-"""Run the isolated S1 regressions and existing E4 controls with retained evidence."""
+"""Run the isolated S1 regressions and existing E4 controls with retained evidence.
+
+The default mode runs every part of the prepared candidate's binary. The `--controls` mode runs the
+recorded negative controls: it applies each control's edit to an isolated copy of the preparation,
+builds it, runs the named cases, and passes only if each case fails at its named assertion.
+"""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -6,12 +11,15 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
+import shutil
 import signal
 import subprocess
 import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
+CONTROLS_DIR = ROOT / "experiments/phase3/controls"
 # Each part runs in its own engine process and prints its own summary marker.
 # The documents part is two parts. The first runs the lifecycle, host gate, cancellation, interruption,
 # crash recovery history, and inherited sandboxing cases. The second runs the script-thread failure
@@ -167,9 +175,9 @@ def repeat_complete(part_markers, multiprocess):
     return len(names) == len(expected) and set(names) == expected
 
 
-def run_case(command, log, timeout):
+def run_case(command, log, timeout, env=None):
     # Servo content processes inherit this group. A deadline must stop them too.
-    with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT,
+    with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env,
                           start_new_session=True) as process:
         try:
             return process.wait(timeout=timeout)
@@ -182,19 +190,271 @@ def run_case(command, log, timeout):
                 pass
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--preparation", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--repeat", type=int, default=3)
-    parser.add_argument("--multiprocess", action="store_true",
-                        help="Run every S1 part with IPC, including the processes parts")
-    args = parser.parse_args()
-    if not 1 <= args.repeat <= 20:
-        parser.error("--repeat must be between 1 and 20")
-    binary = args.binary.resolve(strict=True)
-    provenance = json.loads((args.preparation / "provenance.json").read_text())
+
+# Negative controls. A control is one recorded edit, a unified diff against the prepared sources,
+# and the cases that must fail at a named assertion with that edit. The manifest names each one.
+# The case parts that have one helper call per case can run a case alone (S1_ONLY_CASE). The
+# other parts run whole, and the control must fail at the named assertion of the named case.
+# `expect` is a text of the fixture's error report, or a list of texts that all appear in it.
+CONTROL_MODES = ("single", "multiprocess")
+ISOLATED_PARTS = {"frames", "frame-paths", "processes-nested"}
+
+
+def load_manifest(path=None):
+    path = path or CONTROLS_DIR / "manifest.json"
+    return json.loads(path.read_text())
+
+
+def check_manifest(manifest, controls_dir=None):
+    """Return the problems of a control manifest. An empty list means that it is usable."""
+    controls_dir = controls_dir or CONTROLS_DIR
+    problems = []
+    seen = set()
+    for control in manifest["controls"]:
+        name = control.get("id", "?")
+        if name in seen:
+            problems.append(f"{name}: the id is not unique")
+        seen.add(name)
+        diff = controls_dir / control.get("diff", "")
+        if not diff.is_file():
+            problems.append(f"{name}: the diff {control.get('diff')} does not exist")
+        if not control.get("runs"):
+            problems.append(f"{name}: no run")
+        for run in control.get("runs", []):
+            part, case = run.get("part"), run.get("case")
+            where = f"{name}/{case}"
+            if part not in PARTS or case not in PARTS[part]:
+                problems.append(f"{where}: the part {part} has no such case")
+            if run.get("isolation") not in ("case", "part"):
+                problems.append(f"{where}: isolation must be case or part")
+            if run.get("isolation") == "case" and part not in ISOLATED_PARTS:
+                problems.append(f"{where}: the part {part} cannot run a case alone")
+            modes = run.get("modes", [])
+            if not modes or not set(modes) <= set(CONTROL_MODES):
+                problems.append(f"{where}: modes must name single or multiprocess")
+            if "single" in modes and part in MULTIPROCESS_PARTS:
+                problems.append(f"{where}: the part {part} runs only in multiprocess mode")
+            if not run.get("expect"):
+                problems.append(f"{where}: no expected assertion")
+            if run.get("isolation") == "part" and run.get("after") not in PARTS.get(part, ()):
+                problems.append(f"{where}: a part run names the case that must pass before it")
+    for item in manifest.get("not_moved", []):
+        if not item.get("id") or not item.get("reason"):
+            problems.append(f"not_moved needs an id and a reason: {item}")
+        if item.get("id") in seen:
+            problems.append(f"{item['id']}: both a control and not moved")
+    return problems
+
+
+def error_text(log):
+    """The fixture's error report: from its first `Error:` line to the end of the log."""
+    lines = log.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("Error:"):
+            return "\n".join(lines[index:])
+    return ""
+
+
+def control_outcome(status, log, run):
+    """Judge one control run. It passes only when the case failed at the named assertion."""
+    markers = [line for line in log.splitlines() if line.startswith("S1 ") and ": PASS" in line]
+    if status == "timeout":
+        return False, "The run reached the runner's timeout"
+    if status == 0:
+        return False, "The run passed, so the edit was not detected"
+    # The engine's teardown after a failed case can end the process with a signal (a negative
+    # status), after the fixture printed its error report. Any other status is not an assertion.
+    if status != 1 and not (isinstance(status, int) and status < 0):
+        return False, f"The run ended with status {status}, not an assertion failure"
+    error = error_text(log)
+    if not error:
+        return False, "The run failed with no fixture error report"
+    expected = [run["expect"]] if isinstance(run["expect"], str) else run["expect"]
+    if not all(text in error for text in expected):
+        first = error.splitlines()[0]
+        return False, f"The run failed at another assertion: {first}"
+    if f"S1 {run['case']}: PASS" in log:
+        return False, "The named case passed before the failure"
+    if run["isolation"] == "case" and markers:
+        return False, "A case ran before the isolated case"
+    if run["isolation"] == "part" and f"S1 {run['after']}: PASS" not in log:
+        return False, f"The case before it, {run['after']}, did not pass first"
+    return True, "The case failed at the named assertion"
+
+
+def apply_control(work, diff):
+    """Apply a control diff, a unified diff against the preparation, with no fuzz and no offset.
+
+    Each hunk's old lines must match the file exactly at the line that the hunk header names, so a
+    stale control fails here and never lands at another place.
+    """
+    lines = diff.read_text().splitlines(keepends=True)
+    edits, index = {}, 0
+    while index < len(lines):
+        if not lines[index].startswith("--- a/"):
+            raise ValueError(f"The control diff has an unexpected line: {lines[index]!r}")
+        name = lines[index].removeprefix("--- a/").rstrip("\n")
+        if lines[index + 1] != f"+++ b/{name}\n":
+            raise ValueError(f"The control diff has no matching +++ line for {name}")
+        index += 2
+        source = (work / name).read_text().splitlines(keepends=True)
+        result, position = [], 0
+        while index < len(lines) and lines[index].startswith("@@ "):
+            header = re.fullmatch(
+                r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@.*\n", lines[index])
+            if not header:
+                raise ValueError(f"The control diff has a bad hunk header: {lines[index]!r}")
+            start = int(header[1]) - 1
+            old_count = 1 if header[2] is None else int(header[2])
+            new_count = 1 if header[3] is None else int(header[3])
+            index += 1
+            old, new = [], []
+            # The counts end the hunk, because the next file's `--- a/` line also starts with `-`.
+            while len(old) < old_count or len(new) < new_count:
+                if index >= len(lines) or lines[index][:1] not in (" ", "-", "+"):
+                    raise ValueError(f"A hunk of {name} is shorter than its header says")
+                kind, text = lines[index][0], lines[index][1:]
+                if kind != "+":
+                    old.append(text)
+                if kind != "-":
+                    new.append(text)
+                index += 1
+            if start < position or source[start:start + len(old)] != old:
+                raise ValueError(f"The control does not apply cleanly to {name} at line {start + 1}")
+            result += source[position:start] + new
+            position = start + len(old)
+        if position == 0 and not result:
+            raise ValueError(f"The control diff has no hunk for {name}")
+        edits[name] = "".join(result + source[position:])
+    for name, text in edits.items():
+        (work / name).write_text(text)
+    return list(edits)
+
+
+def reset_files(preparation, work, files):
+    """Restore edited files from the preparation. A new mtime makes cargo rebuild them."""
+    for name in files:
+        shutil.copyfile(preparation / name, work / name)
+        os.utime(work / name)
+        if sha256(work / name) != sha256(preparation / name):
+            raise ValueError(f"The reset of {name} failed")
+
+
+def build_candidate(work, log_path):
+    environment = {**os.environ, "CARGO_INCREMENTAL": "0",
+                   "CARGO_PROFILE_DEV_DEBUG": "line-tables-only",
+                   "CARGO_TARGET_DIR": str(work / "target")}
+    started = time.monotonic()
+    with log_path.open("w") as log:
+        status = subprocess.run(
+            ["cargo", "build", "--offline", "--locked", "--manifest-path",
+             str(work / "candidate/Cargo.toml"), "-p", "bulwark-experiment-e4",
+             "--features", "document-scope-multiprocess"],
+            env=environment, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        ).returncode
+    return status, time.monotonic() - started
+
+
+def run_controls(args, parser):
+    manifest = load_manifest()
+    problems = check_manifest(manifest)
+    if problems:
+        parser.error("The control manifest is not usable:\n" + "\n".join(problems))
+    known = {control["id"] for control in manifest["controls"]}
+    if set(args.control or []) - known:
+        parser.error(f"Unknown control: {sorted(set(args.control) - known)}")
+    selected = [control for control in manifest["controls"]
+                if not args.control or control["id"] in args.control]
+    preparation = args.preparation.resolve(strict=True)
+    check_preparation(parser, preparation)
+    if args.work is None:
+        parser.error("--controls requires --work")
+    args.output.mkdir(parents=True, exist_ok=False)
+    work = args.work.resolve()
+    if work.exists():
+        parser.error("--work must not exist, so each run starts from the preparation")
+    ignore = shutil.ignore_patterns("target", "__pycache__")
+    work.mkdir(parents=True)
+    for name in ("sources", "candidate"):
+        shutil.copytree(preparation / name, work / name, ignore=ignore, copy_function=shutil.copy2)
+    if args.target_seed:
+        # Clone the seed's build products, so the registry crates are not built again. APFS
+        # clones are cheap. The copy is private, so no control writes into the seed.
+        seed = args.target_seed.resolve(strict=True)
+        if subprocess.run(["cp", "-cR", str(seed), str(work / "target")]).returncode != 0:
+            shutil.copytree(seed, work / "target", symlinks=True)
+    binary = work / "target/debug/bulwark-experiment-e4"
+    report = {
+        "started_utc": datetime.now(timezone.utc).isoformat(), "mode": "controls",
+        "preparation": json.loads((preparation / "provenance.json").read_text()),
+        "platform": {"os": platform.platform(), "machine": platform.machine()},
+        "fixture_sha256": sha256(ROOT / "experiments/e4-dom-channel/src/document_scope.rs"),
+        "manifest_sha256": sha256(CONTROLS_DIR / "manifest.json"),
+        "not_moved": manifest.get("not_moved", []), "controls": [],
+    }
+    edited = []
+    for control in selected:
+        started = time.monotonic()
+        entry = {"id": control["id"], "diff_sha256": sha256(CONTROLS_DIR / control["diff"]),
+                 "runs": [], "passed": False}
+        report["controls"].append(entry)
+        try:
+            reset_files(preparation, work, edited)
+            edited = apply_control(work, CONTROLS_DIR / control["diff"])
+            entry["edited_files"] = edited
+        except ValueError as error:
+            entry["error"] = str(error)
+            print(f"{control['id']}: FAIL ({error})", flush=True)
+            continue
+        status, seconds = build_candidate(work, args.output / f"{control['id']}-build.log")
+        entry.update(build_status=status, build_seconds=seconds)
+        if status != 0:
+            entry["error"] = "The build failed"
+            print(f"{control['id']}: FAIL (build exit {status})", flush=True)
+            (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+            continue
+        entry["binary_sha256"] = sha256(binary)
+        for run in control["runs"]:
+            for mode in run["modes"]:
+                for repeat in range(args.repeat):
+                    name = f"{control['id']}-{run['case']}-{mode}-{repeat + 1}"
+                    flag = "--document-scope-multiprocess" if mode == "multiprocess" else "--document-scope"
+                    environment = dict(os.environ)
+                    environment.pop("S1_ONLY_CASE", None)
+                    if run["isolation"] == "case":
+                        environment["S1_ONLY_CASE"] = run["case"]
+                    log_path = args.output / f"{name}.log"
+                    run_started = time.monotonic()
+                    with log_path.open("w") as log:
+                        status = run_case([str(binary), flag, run["part"]], log,
+                                          timeout=90 if mode == "multiprocess" else 35,
+                                          env=environment)
+                    log_text = log_path.read_text(errors="replace")
+                    passed, reason = control_outcome(status, log_text, run)
+                    entry["runs"].append({
+                        "case": run["case"], "part": run["part"], "mode": mode,
+                        "isolation": run["isolation"], "status": status,
+                        "elapsed_seconds": time.monotonic() - run_started,
+                        "passed": passed, "reason": reason,
+                        "error": " ".join(error_text(log_text).split())[:500],
+                        "log_sha256": sha256(log_path)})
+                    print(f"{name}: {'PASS' if passed else 'FAIL'} ({reason})", flush=True)
+        entry["passed"] = all(item["passed"] for item in entry["runs"])
+        entry["elapsed_seconds"] = time.monotonic() - started
+        (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    reset_files(preparation, work, edited)
+    report["passed"] = all(control["passed"] for control in report["controls"])
+    (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(f"controls passed: {sum(c['passed'] for c in report['controls'])} of "
+          f"{len(report['controls'])} (a control passes when each of its cases fails at its "
+          "named assertion)", flush=True)
+    if not report["passed"]:
+        raise SystemExit(1)
+
+
+def check_preparation(parser, preparation):
+    """Stop unless the preparation matches the current patch, product manifest, and probe."""
+    provenance = json.loads((preparation / "provenance.json").read_text())
     patch = ROOT / "experiments/phase3/patches/servo-0.7-document-scope.patch"
     if provenance["patch_sha256"] != sha256(patch):
         parser.error("The preparation does not match the current patch")
@@ -207,6 +467,37 @@ def main():
         candidate_path = Path(provenance["candidate"]) / name
         if sha256(ROOT / name) != expected or sha256(candidate_path) != expected:
             parser.error(f"The preparation does not match the current probe: {name}")
+    return provenance, patch
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--preparation", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repeat", type=int,
+                        help="Repetitions: 3 for the parts (default), 1 for each control run")
+    parser.add_argument("--multiprocess", action="store_true",
+                        help="Run every S1 part with IPC, including the processes parts")
+    parser.add_argument("--controls", action="store_true",
+                        help="Run the recorded negative controls instead of the parts")
+    parser.add_argument("--control", action="append",
+                        help="With --controls, run only this control id (repeatable)")
+    parser.add_argument("--work", type=Path,
+                        help="With --controls, the new directory that holds the isolated copy")
+    parser.add_argument("--target-seed", type=Path,
+                        help="With --controls, a Cargo target directory to clone for the build")
+    args = parser.parse_args()
+    if args.repeat is None:
+        args.repeat = 1 if args.controls else 3
+    if not 1 <= args.repeat <= 20:
+        parser.error("--repeat must be between 1 and 20")
+    if args.controls:
+        return run_controls(args, parser)
+    if args.binary is None:
+        parser.error("--binary is required unless --controls is given")
+    binary = args.binary.resolve(strict=True)
+    provenance, patch = check_preparation(parser, args.preparation)
     args.output.mkdir(parents=True, exist_ok=False)
     report = {
         "started_utc": datetime.now(timezone.utc).isoformat(),

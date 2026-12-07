@@ -1,0 +1,722 @@
+{
+  "controls": [
+    {
+      "id": "crash-load-keeps-result",
+      "diff": "crash-load-keeps-result.diff",
+      "steps": [
+        7,
+        8
+      ],
+      "evidence": [
+        "document-blank-javascript-url-evidence-2026-12-03.json",
+        "document-nested-frame-javascript-url-evidence-2026-12-03.json"
+      ],
+      "edit": "handle_panic_in_webview: the top-level crash load keeps the failed document's load data, with its javascript: URL result",
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-blank-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The popup's crash document"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-blank-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The popup's crash document"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-blank-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The popup's crash document"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": [
+            "Unexpected result:",
+            "value: String(\"https://bulwark.invalid/js-nested-source\")"
+          ]
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": [
+            "Unexpected result:",
+            "value: String(\"https://bulwark.invalid/js-nested-source\")"
+          ]
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": [
+            "Unexpected result:",
+            "value: String(\"https://bulwark.invalid/js-nested-source\")"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inactive-entry-not-dropped",
+      "diff": "inactive-entry-not-dropped.diff",
+      "steps": [
+        8
+      ],
+      "evidence": [
+        "document-nested-frame-javascript-url-evidence-2026-12-03.json"
+      ],
+      "edit": "handle_panic_in_webview: no inactive top-level javascript: URL entry is dropped",
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-history-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back after crash recovery reached"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-history-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back after crash recovery reached"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-history-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back after crash recovery reached"
+        }
+      ]
+    },
+    {
+      "id": "frame-crash-load-keeps-result",
+      "diff": "frame-crash-load-keeps-result.diff",
+      "steps": [
+        2
+      ],
+      "evidence": [
+        "document-frame-javascript-load-data-evidence-2026-12-01.json"
+      ],
+      "edit": "contained_failed_frames: a contained frame's crash load keeps the failed document's load data, with the result and its Content-Type header",
+      "runs": [
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The frame's error page kept the javascript: URL result or its header"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The frame's error page kept the javascript: URL result or its header"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The frame's error page kept the javascript: URL result or its header"
+        }
+      ]
+    },
+    {
+      "id": "sibling-close-selects-every-pending-change",
+      "diff": "sibling-close-selects-every-pending-change.diff",
+      "steps": [
+        1
+      ],
+      "evidence": [
+        "document-sibling-controls-evidence-2026-12-01.json"
+      ],
+      "edit": "contained_failed_frames: the close loop selects every pending change of the view, not the failed frame's",
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-pending-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failure changed the sibling frame"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-third-loop-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failure changed the sibling frame"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-pending-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failure changed the sibling frame"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-pending-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failure changed the sibling frame"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-third-loop-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failure changed the sibling frame"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-third-loop-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failure changed the sibling frame"
+        }
+      ]
+    },
+    {
+      "id": "failed-pending-pipeline-sent-to-history",
+      "diff": "failed-pending-pipeline-sent-to-history.diff",
+      "steps": [
+        1
+      ],
+      "evidence": [
+        "document-sibling-controls-evidence-2026-12-01.json"
+      ],
+      "edit": "contained_failed_frames: a failed pending pipeline is sent to the history list, as an inactive entry",
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-failed-loop-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Unexpected frame failure notices"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-failed-loop-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Unexpected frame failure notices"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-failed-loop-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Unexpected frame failure notices"
+        }
+      ]
+    },
+    {
+      "id": "csp-popup-flags-from-creation",
+      "diff": "csp-popup-flags-from-creation.diff",
+      "steps": [
+        3
+      ],
+      "evidence": [
+        "document-inherited-sources-evidence-2026-12-01.json"
+      ],
+      "edit": "create_auxiliary_browsing_context: the popup's flags come from the opener's creation flags, not its active flags, so CSP flags do not reach it",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "inherited-sandbox-csp-embedder-load",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "expect": "The first embedder load in the popup",
+          "after": "inherited-sandbox-link-evicted-entry"
+        },
+        {
+          "part": "processes-nested",
+          "case": "inherited-sandbox-csp-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The popup did not load"
+        },
+        {
+          "part": "processes-nested",
+          "case": "inherited-sandbox-csp-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The popup did not load"
+        }
+      ]
+    },
+    {
+      "id": "link-navigation-drops-creation-flags",
+      "diff": "link-navigation-drops-creation-flags.diff",
+      "steps": [
+        3
+      ],
+      "evidence": [
+        "document-inherited-sources-evidence-2026-12-01.json"
+      ],
+      "edit": "follow_hyperlink: the link navigation's load data takes default creation flags",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "inherited-sandbox-link-evicted-entry",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "expect": [
+            "Unexpected navigation marker result",
+            "SecurityError"
+          ],
+          "after": "inherited-sandbox-link-embedder-load"
+        },
+        {
+          "part": "processes-nested",
+          "case": "inherited-sandbox-link-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The opener, its sandboxed frame, and the popup did not run in three processes"
+        },
+        {
+          "part": "processes-nested",
+          "case": "inherited-sandbox-link-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The opener, its sandboxed frame, and the popup did not run in three processes"
+        }
+      ]
+    },
+    {
+      "id": "interruption-drops-sibling-evaluations",
+      "diff": "interruption-drops-sibling-evaluations.diff",
+      "steps": [
+        4
+      ],
+      "evidence": [
+        "document-interruption-host-work-evidence-2026-12-02.json"
+      ],
+      "edit": "take_cancelled: cancelling an evaluation also drops every pending evaluation of the view",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "interruption-spares-sibling-evaluations",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "expect": "Document callback dropped",
+          "after": "interruption-revokes-host-work"
+        }
+      ]
+    },
+    {
+      "id": "eviction-keeps-javascript-result",
+      "diff": "eviction-keeps-javascript-result.diff",
+      "steps": [
+        6,
+        17
+      ],
+      "evidence": [
+        "document-evicted-javascript-url-evidence-2026-12-03.json",
+        "document-frame-javascript-url-discard-evidence-2026-12-06.json"
+      ],
+      "edit": "trim_history: an evicted entry keeps its javascript: URL result in its load data",
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-evicted-entry",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back to the evicted entry did not behave as recorded"
+        }
+      ]
+    },
+    {
+      "id": "discard-keeps-javascript-result",
+      "diff": "discard-keeps-javascript-result.diff",
+      "steps": [
+        17
+      ],
+      "evidence": [
+        "document-frame-javascript-url-discard-evidence-2026-12-06.json"
+      ],
+      "edit": "handle_discard_document: a discarded entry keeps its javascript: URL result in its load data",
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-discarded-entry",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The rebuilt discarded entry rendered the javascript: URL result again"
+        }
+      ]
+    },
+    {
+      "id": "rebuilt-frame-entry-drops-sandbox",
+      "diff": "rebuilt-frame-entry-drops-sandbox.diff",
+      "steps": [
+        16
+      ],
+      "evidence": [
+        "document-frame-sandboxed-discard-evidence-2026-12-06.json"
+      ],
+      "edit": "activate_history_entry_in_browsing_context: a rebuilt frame entry takes no stored sandboxing flags",
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sandboxed-discarded-entry",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The rebuilt sandboxed frame entry did not keep its sandboxing flags"
+        }
+      ]
+    },
+    {
+      "id": "popup-crash-keeps-opener-origin",
+      "diff": "popup-crash-keeps-opener-origin.diff",
+      "steps": [
+        18
+      ],
+      "evidence": [
+        "document-popup-crash-origin-evidence-2026-12-06.json"
+      ],
+      "edit": "pre_page_load: a popup's crash document at about:blank takes the opener's origin again",
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-blank-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The popup's crash document"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-blank-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The popup's crash document"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-blank-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The popup's crash document"
+        }
+      ]
+    },
+    {
+      "id": "closed-frame-keeps-history-diffs",
+      "diff": "closed-frame-keeps-history-diffs.diff",
+      "steps": [
+        9,
+        12,
+        13
+      ],
+      "evidence": [
+        "document-nested-frame-navigated-javascript-url-evidence-2026-12-03.json",
+        "document-frame-history-javascript-url-evidence-2026-12-05.json",
+        "document-frame-about-history-javascript-url-evidence-2026-12-06.json"
+      ],
+      "edit": "close_browsing_context: closing a frame's browsing context leaves its history diffs",
+      "runs": [
+        {
+          "part": "frames",
+          "case": "javascript-url-nested-frame-navigated-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The history length of the crash document after the frame navigated"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-frame-history-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The crash document's history length"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-frame-about-history-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The crash document's history length"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-navigated-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The history length of the crash document after the frame navigated"
+        },
+        {
+          "part": "processes-nested",
+          "case": "javascript-url-nested-frame-navigated-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The history length of the crash document after the frame navigated"
+        }
+      ]
+    },
+    {
+      "id": "sandboxed-load-reuses-event-loop",
+      "diff": "sandboxed-load-reuses-event-loop.diff",
+      "steps": [
+        15
+      ],
+      "evidence": [
+        "document-frame-sandboxed-history-evidence-2026-12-06.json"
+      ],
+      "edit": "get_event_loop_for_new_pipeline and get_or_create_event_loop_for_new_pipeline: a sandboxed-origin load may reuse an event loop of its site",
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sandboxed-history-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The sandboxed frame's pages did not run in separate event loops"
+        }
+      ]
+    },
+    {
+      "id": "frame-history-entry-not-dropped",
+      "diff": "frame-history-entry-not-dropped.diff",
+      "steps": [
+        5
+      ],
+      "evidence": [
+        "document-frame-javascript-history-evidence-2026-12-02.json"
+      ],
+      "edit": "contained_failed_frames: recovery never drops a frame's inactive javascript: URL history entry",
+      "runs": [
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-entry-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-entry-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-entry-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1"
+        }
+      ]
+    },
+    {
+      "id": "first-entry-keeps-javascript-result",
+      "diff": "first-entry-keeps-javascript-result.diff",
+      "steps": [
+        5
+      ],
+      "evidence": [
+        "document-frame-javascript-history-evidence-2026-12-02.json"
+      ],
+      "edit": "drop_javascript_url_entry: a first entry that no diff enters keeps the result in its reload data",
+      "runs": [
+        {
+          "part": "frames",
+          "case": "frame-javascript-url-first-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back within the frame did not reach the rebuilt entry /frame-javascript-url-child|4|2|SecurityError|1"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-first-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back within the frame did not reach the rebuilt entry /frame-javascript-url-child|4|2|SecurityError|1"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-javascript-url-first-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back within the frame did not reach the rebuilt entry /frame-javascript-url-child|4|2|SecurityError|1"
+        }
+      ]
+    },
+    {
+      "id": "nested-frame-diffs-survive",
+      "diff": "nested-frame-diffs-survive.diff",
+      "steps": [
+        10,
+        14
+      ],
+      "evidence": [
+        "document-frame-nested-javascript-url-evidence-2026-12-05.json",
+        "document-frame-nested-cross-javascript-url-evidence-2026-12-06.json"
+      ],
+      "edit": "contained_failed_frames selects no frame diff of the result's frame (Vec::new() for descendant_browsing_contexts), and close_browsing_context leaves a closed frame's diffs; the two paths that remove the frame's diff are both off",
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-nested-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-nested-cross-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1"
+        }
+      ]
+    }
+  ],
+  "not_moved": [
+    {
+      "id": "nested-frame-selection-only",
+      "steps": [
+        10,
+        14
+      ],
+      "reason": "The edit that replaces descendant_browsing_contexts with Vec::new() is detected by no case: close_browsing_context removes the frame's diff when its browsing context closes, so each of the two paths alone is enough. The recorded close_browsing_context edit alone is not detected by frame-javascript-url-nested-cross-failure either. Only the loss of both is detected (control nested-frame-diffs-survive)."
+    },
+    {
+      "id": "closed-frame-edit-at-frame-traversal",
+      "steps": [
+        9,
+        10
+      ],
+      "reason": "The close_browsing_context edit (control closed-frame-keeps-history-diffs) also fails frame-traversal-failure, the earliest case of frame-paths that detects it, but only at the fixture deadline in a wait that names no assertion (E4 process deadline exceeded), in both modes. The control's other cases name theirs."
+    }
+  ]
+}
