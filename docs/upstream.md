@@ -1,6 +1,6 @@
 # Upstream dependencies
 
-Last inspection: 2026-11-14.
+Last inspection: 2026-11-14. The Clojurust pin was evaluated again on 2026-12-07 (see below).
 
 ## Pins
 
@@ -26,6 +26,10 @@ A sibling fiber could change the atom during that function and lose its update.
 It covers direct calls, applied calls, parked fibers, watches, AOT, and no-GC execution.
 The product model suite includes the conflicting-update regression.
 The optional AOT test feature uses the same revision as the product runtime.
+
+Evaluation of 2026-12-07: [issue #500](https://github.com/csm/clojurust/issues/500) (AOT `next` on an exhausted lazy sequence) is fixed by `3a407cd0`, and [issue #501](https://github.com/csm/clojurust/issues/501) (a set literal's region frees other live values) by `4fbff295`.
+`50dbee11` is the first upstream `main` commit with both. The pin above does not change. The proposed pin change awaits an owner decision.
+See the [evidence](../experiments/clojurust-pin/clojurust-pin-evidence-2026-12-07.json).
 
 Servo enables `bundled`, `js_jit`, and `webcrypto` with default features disabled.
 The [BBC investigation](phase-2-bbc-investigation.md) identified the missing WebCrypto feature during Phase 2 acceptance.

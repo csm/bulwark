@@ -1,0 +1,405 @@
+{
+ "recorded_utc": "2026-12-07",
+ "scope": "Evaluation of a fixed Clojurust pin for closed issues #500 and #501 (docs/handoff.md next step 4). The product pin is unchanged. The proposed change is saved as a diff and awaits an owner decision. Each timing is wall time on one macOS arm64 host with a warm shared target directory (CARGO_TARGET_DIR outside the repository), so it is not a clean-build time.",
+ "baseline": {
+  "head": "ef15332",
+  "product_pin": "540e42181ad06046116f0e2007e7f0c449efaa65"
+ },
+ "upstream": {
+  "repository": "https://github.com/csm/clojurust",
+  "inspected_head": "42ca2401ad55ca51f05017eb517ffb1d275e645e",
+  "commits_after_product_pin_on_main": 129,
+  "fixes": {
+   "500": {
+    "fix_commit": "3a407cd096ef66f245ea97278f4675fc9aaaa7a9",
+    "merge": "361dd85081e07aa7013bce21c1313074a3a40e9a",
+    "pull_request": 502,
+    "summary": "Fix AOT next on exhausted lazy sequences",
+    "upstream_test": "crates/cljrs-compiler/tests/aot_e2e.rs test_next_on_lazy_sequences"
+   },
+   "501": {
+    "fix_commit": "4fbff29576c2db8196f9435502e7a82434802775",
+    "merge": "50dbee1116af5ee2903decf4461c24b19067de2e",
+    "pull_request": 503,
+    "summary": "Keep region scopes from freeing values produced while they are open",
+    "upstream_tests": [
+     "crates/cljrs/tests/region_scope_escape.rs",
+     "crates/cljrs-ir/tests/escape_regression.rs"
+    ]
+   }
+  },
+  "candidate": "50dbee1116af5ee2903decf4461c24b19067de2e",
+  "candidate_reason": "The first upstream main commit (first-parent order) that contains both fixes: the merge of PR #503 comes right after the merge of PR #502 in the history. It is 51 commits after the pin (20 without merges, the two fixes among them). The inspected head is 78 commits further (37 without merges). Both candidates were tested; the smaller change is proposed.",
+  "also_tested": "42ca2401ad55ca51f05017eb517ffb1d275e645e"
+ },
+ "reproduction": {
+  "method": "A temporary example (not committed) compiled a Clojure file with the product's AOT compiler (cljrs_compiler::aot::compile_file) and ran the binary. Command: cargo run --locked --no-default-features -p bulwark-runtime --features aot-tests --example repro-aot -- <file> <binary>. Files: the #500 file holds the upstream test's next/walk lines and the original completion/rank loop shape. The #501 file holds the upstream test's kept-map and kept-vector functions and the original register! shape (a defaulted lookup, a set literal, and a call in one function).",
+  "pin_540e4218": {
+   "500": "Fails. (nil? (next (take 2 [:a]))) prints false, (if (next ...) :extra :done) prints :extra, and the loop returns [:a :b nil].",
+   "501": "Fails. (kept-map {}) returns nil, and the next call ends the process with SIGSEGV."
+  },
+  "candidate_50dbee11": {
+   "500": "Passes. All next lines print true or :done, and the loop returns [:a :b].",
+   "501": "Passes. kept-map returns {:a 1}, kept-vector returns [1 2], and the definition function returns the expected maps (the last line is the designed throw for non-map locals)."
+  },
+  "workaround_removed_on_old_pin": "With the workarounds removed and the product pin unchanged, python3 experiments/run_shell_aot.py fails in 14 seconds: 'A candidate needs a :text string', with :candidate nil. This is the #500 symptom in completion/rank. The portable workspace tests pass in that state, because they do not run AOT. The mode/register! form was not isolated on the old pin: the run stopped at the first failure."
+ },
+ "proposed_change": {
+  "diff": "experiments/clojurust-pin/2026-12-07-proposed.diff",
+  "diff_sha256": "e8a294938eb965b38f9565fb63f89c0c8bc66ce443fa96b6c7573ffa57765542",
+  "files": [
+   "Cargo.toml",
+   "Cargo.lock",
+   "clj/bulwark/completion.cljrs",
+   "clj/bulwark/mode.cljrs"
+  ],
+  "cargo_toml": "All eight Clojurust git pins (cljrs-runtime, -stdlib, -reader, -value, -gc, -async, -nrepl, -compiler) move to the candidate revision.",
+  "cargo_lock": "Made with cargo update -p cljrs-runtime --precise <rev>. All Clojurust packages move to the candidate. Transitive changes: web-time and libc are added as Clojurust dependencies, windows-sys 0.59.0 is replaced by 0.61.2 in several packages, and one package moves from getrandom 0.4.3 to 0.3.4. Servo's own pins did not change.",
+  "workaround_removal": {
+   "completion_rank": "completion/rank is a loop over (seq (take max-considered candidates)) with first and next, an index, and a vector of scored entries. It replaces the reduce with a state map. The original form was never committed, so this is a reconstruction of the form described in docs/phase-2-minibuffer.md.",
+   "mode_register": "The separate mode/definition function is removed. register! checks its arguments and binds :locals, both lifecycle functions, and the existing definition in one let, as docs/phase-2-modes.md describes. The original form was never committed, so this is a reconstruction. Nothing else called mode/definition."
+  },
+  "applies_forward_and_reverse": "git apply --check passed in both directions on the baseline tree."
+ },
+ "checks": {
+  "note": "The runtime job of .github/workflows/bootstrap.yml and the shell-aot job, run locally in the same order. Each row lists the exit code and seconds. 'pin_only' keeps both workarounds. 'pin_and_removal' is the proposed change. 'head' is 42ca2401 with the removal.",
+  "baseline_540e4218": {
+   "fmt": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "clippy": {
+    "exit": 0,
+    "seconds": 4
+   },
+   "test": {
+    "exit": 0,
+    "seconds": 8
+   },
+   "run": {
+    "exit": 0,
+    "seconds": 7
+   },
+   "smoke": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "smoke-interp": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "nrepl": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "nrepl-interp": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "e2": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "e1e7build": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "e1": {
+    "exit": 0,
+    "seconds": 6
+   },
+   "e6bin": {
+    "exit": 0,
+    "seconds": 18
+   },
+   "e6": {
+    "exit": 0,
+    "seconds": 8
+   },
+   "e7": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "e7kw": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "gc-base": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "gc": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e7nrepl": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "shell-aot": {
+    "exit": 0,
+    "seconds": 56
+   }
+  },
+  "candidate_50dbee11_workarounds_kept": {
+   "fmt": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "clippy": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "test": {
+    "exit": 0,
+    "seconds": 16
+   },
+   "run": {
+    "exit": 0,
+    "seconds": 4
+   },
+   "smoke": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "smoke-interp": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "nrepl": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "nrepl-interp": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e2": {
+    "exit": 0,
+    "seconds": 3
+   },
+   "e1e7build": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e1": {
+    "exit": 0,
+    "seconds": 5
+   },
+   "e6bin": {
+    "exit": 0,
+    "seconds": 19
+   },
+   "e6": {
+    "exit": 0,
+    "seconds": 8
+   },
+   "e7": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e7kw": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "gc-base": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "gc": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "e7nrepl": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "shell-aot": {
+    "exit": 0,
+    "seconds": 23
+   }
+  },
+  "candidate_50dbee11_workarounds_removed": {
+   "fmt": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "clippy": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "test": {
+    "exit": 0,
+    "seconds": 12
+   },
+   "run": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "smoke": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "smoke-interp": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "nrepl": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "nrepl-interp": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e2": {
+    "exit": 0,
+    "seconds": 3
+   },
+   "e1e7build": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "e1": {
+    "exit": 0,
+    "seconds": 6
+   },
+   "e6bin": {
+    "exit": 0,
+    "seconds": 18
+   },
+   "e6": {
+    "exit": 0,
+    "seconds": 8
+   },
+   "e7": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "e7kw": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "gc-base": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "gc": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e7nrepl": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "shell-aot": {
+    "exit": 0,
+    "seconds": 16
+   }
+  },
+  "candidate_42ca2401_workarounds_removed": {
+   "fmt": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "clippy": {
+    "exit": 0,
+    "seconds": 3
+   },
+   "test": {
+    "exit": 0,
+    "seconds": 15
+   },
+   "run": {
+    "exit": 0,
+    "seconds": 5
+   },
+   "smoke": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "smoke-interp": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "nrepl": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "nrepl-interp": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "e2": {
+    "exit": 0,
+    "seconds": 2
+   },
+   "e1e7build": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e1": {
+    "exit": 0,
+    "seconds": 6
+   },
+   "e6bin": {
+    "exit": 0,
+    "seconds": 19
+   },
+   "e6": {
+    "exit": 0,
+    "seconds": 8
+   },
+   "e7": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e7kw": {
+    "exit": 0,
+    "seconds": 0
+   },
+   "gc-base": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "gc": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "e7nrepl": {
+    "exit": 0,
+    "seconds": 1
+   },
+   "shell-aot": {
+    "exit": 0,
+    "seconds": 26
+   }
+  },
+  "unit_tests_cargo_test_workspace_no_default_features": {
+   "baseline": "61 passed, 0 failed",
+   "candidate_kept": "61 passed, 0 failed",
+   "candidate_removed": "61 passed, 0 failed",
+   "head_removed": "61 passed, 0 failed",
+   "note": "The same test names ran in the baseline and the candidate with the workarounds kept. The sum counts all 'test result' lines."
+  },
+  "shell_aot": "The AOT shell assertions (clj/tests/shell-model.cljrs) printed 'Shell model assertions passed' in all four runs.",
+  "servo_job_on_candidate_removed": {
+   "note": "The Linux servo job's commands, run on macOS with the native window server, with the proposed change applied.",
+   "clippy_native_servo": "pass, 49 s: cargo clippy --locked -p bulwark-shell -p bulwark-engine-servo --features native,servo --all-targets -- -D warnings",
+   "tests_native_servo": "pass, 6 s after an 88 s build: 3 + 17 + 0 tests passed, 0 failed (cargo test --locked -p bulwark-shell -p bulwark-engine-servo --features native,servo)",
+   "servo_smoke": "pass (cargo run --locked --features native -- --servo-smoke; 50 painted frames), and with --interpreter (49 frames)",
+   "close_after_ms": "pass (cargo run --locked -- --close-after-ms 1000)",
+   "run_product_native": "pass, 16 PASS lines and no FAIL line, in both evaluator modes (python3 experiments/run_product_native.py, with --interpreter); run without openbox",
+   "run_product_nrepl_native": "pass in both evaluator modes (python3 experiments/run_product_nrepl.py --native, with --interpreter)"
+  }
+ },
+ "not_run": [
+  "The Linux CI jobs (ubuntu-latest) were not run. The servo-job commands above ran on macOS only.",
+  "Process-termination and fault-injection suites, and the Phase 3 document-scope fixture suites (experiments/run_document_scope.py and its parts). They do not use Clojurust, and the product dependency graph does not include the experimental engine patch.",
+  "The physical-input and Computer Use checks (clj/tests/*-physical.cljrs) need a person at the machine.",
+  "The upstream Clojurust test suites were not run on the candidate. The candidate's own tests for #500 and #501 were read, not executed. The repro files above were the executed evidence.",
+  "No timing comparison for startup or memory was made between the two pins."
+ ],
+ "observed_differences": "No test, runner, or assertion changed its result. The AOT build of the shell model took 56 s on the baseline and 23 s then 16 s on the candidate. Those times include cache warmth, so they do not show a speed change. The experiments' output lines were not compared in detail beyond exit codes.",
+ "result": "The candidate 50dbee11 fixes both defects and passed every check that was run, with both workarounds removed. The product pin was not changed. The change awaits an owner decision."
+}

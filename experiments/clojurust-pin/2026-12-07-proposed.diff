@@ -1,0 +1,323 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index e467e3d..c2c39a4 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1111,7 +1111,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
+ [[package]]
+ name = "cljrs-async"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "cljrs-gc",
+  "cljrs-reader",
+@@ -1123,12 +1123,13 @@ dependencies = [
+  "gloo-timers",
+  "rand 0.10.3",
+  "tokio",
++ "web-time",
+ ]
+ 
+ [[package]]
+ name = "cljrs-compiler"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "cljrs-async",
+  "cljrs-export-macro",
+@@ -1154,7 +1155,7 @@ dependencies = [
+ [[package]]
+ name = "cljrs-export-macro"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -1164,7 +1165,7 @@ dependencies = [
+ [[package]]
+ name = "cljrs-gc"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "bigdecimal",
+  "inventory",
+@@ -1172,12 +1173,13 @@ dependencies = [
+  "num-rational",
+  "system-memory",
+  "tracing",
++ "web-time",
+ ]
+ 
+ [[package]]
+ name = "cljrs-ir"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "cljrs-reader",
+  "cljrs-types",
+@@ -1188,7 +1190,7 @@ dependencies = [
+ [[package]]
+ name = "cljrs-nrepl"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "cljrs-async",
+  "cljrs-gc",
+@@ -1203,18 +1205,19 @@ dependencies = [
+ [[package]]
+ name = "cljrs-project"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "cljrs-gc",
+  "cljrs-reader",
+  "cljrs-types",
++ "libc",
+  "thiserror 2.0.21",
+ ]
+ 
+ [[package]]
+ name = "cljrs-reader"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "cljrs-types",
+  "miette",
+@@ -1223,7 +1226,7 @@ dependencies = [
+ [[package]]
+ name = "cljrs-runtime"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "bigdecimal",
+  "cljrs-gc",
+@@ -1241,12 +1244,13 @@ dependencies = [
+  "tracing",
+  "tracing-subscriber",
+  "uuid 1.29.0",
++ "web-time",
+ ]
+ 
+ [[package]]
+ name = "cljrs-stdlib"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "chrono",
+  "cljrs-gc",
+@@ -1260,7 +1264,7 @@ dependencies = [
+ [[package]]
+ name = "cljrs-types"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "miette",
+  "serde",
+@@ -1270,7 +1274,7 @@ dependencies = [
+ [[package]]
+ name = "cljrs-value"
+ version = "0.1.0"
+-source = "git+https://github.com/csm/clojurust?rev=540e42181ad06046116f0e2007e7f0c449efaa65#540e42181ad06046116f0e2007e7f0c449efaa65"
++source = "git+https://github.com/csm/clojurust?rev=50dbee1116af5ee2903decf4461c24b19067de2e#50dbee1116af5ee2903decf4461c24b19067de2e"
+ dependencies = [
+  "arc-swap",
+  "bigdecimal",
+@@ -1284,6 +1288,7 @@ dependencies = [
+  "rpds",
+  "thiserror 2.0.21",
+  "uuid 1.29.0",
++ "web-time",
+ ]
+ 
+ [[package]]
+@@ -2510,7 +2515,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
+ dependencies = [
+  "libc",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -4864,7 +4869,7 @@ version = "0.50.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+ dependencies = [
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -6459,7 +6464,7 @@ dependencies = [
+  "errno",
+  "libc",
+  "linux-raw-sys 0.12.1",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -6516,7 +6521,7 @@ dependencies = [
+  "security-framework",
+  "security-framework-sys",
+  "webpki-root-certs",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -8993,10 +8998,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+ dependencies = [
+  "fastrand",
+- "getrandom 0.4.3",
++ "getrandom 0.3.4",
+  "once_cell",
+  "rustix 1.1.6",
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+@@ -10201,7 +10206,7 @@ version = "0.1.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+ dependencies = [
+- "windows-sys 0.59.0",
++ "windows-sys 0.61.2",
+ ]
+ 
+ [[package]]
+diff --git a/Cargo.toml b/Cargo.toml
+index 460bc17..ca65653 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,14 +12,14 @@ publish = false
+ anyhow = "1"
+ bulwark-engine = { path = "crates/bulwark-engine" }
+ bulwark-runtime = { path = "crates/bulwark-runtime" }
+-cljrs-runtime = { git = "https://github.com/csm/clojurust", rev = "540e42181ad06046116f0e2007e7f0c449efaa65", default-features = false, features = ["regex-full"] }
+-cljrs-stdlib = { git = "https://github.com/csm/clojurust", rev = "540e42181ad06046116f0e2007e7f0c449efaa65", default-features = false, features = ["regex-full"] }
+-cljrs-reader = { git = "https://github.com/csm/clojurust", rev = "540e42181ad06046116f0e2007e7f0c449efaa65" }
+-cljrs-value = { git = "https://github.com/csm/clojurust", rev = "540e42181ad06046116f0e2007e7f0c449efaa65", default-features = false, features = ["regex-full"] }
+-cljrs-gc = { git = "https://github.com/csm/clojurust", rev = "540e42181ad06046116f0e2007e7f0c449efaa65" }
+-cljrs-async = { git = "https://github.com/csm/clojurust", rev = "540e42181ad06046116f0e2007e7f0c449efaa65", default-features = false }
+-cljrs-nrepl = { git = "https://github.com/csm/clojurust", rev = "540e42181ad06046116f0e2007e7f0c449efaa65", default-features = false }
+-cljrs-compiler = { git = "https://github.com/csm/clojurust", rev = "540e42181ad06046116f0e2007e7f0c449efaa65", default-features = false, features = ["regex-full"] }
++cljrs-runtime = { git = "https://github.com/csm/clojurust", rev = "50dbee1116af5ee2903decf4461c24b19067de2e", default-features = false, features = ["regex-full"] }
++cljrs-stdlib = { git = "https://github.com/csm/clojurust", rev = "50dbee1116af5ee2903decf4461c24b19067de2e", default-features = false, features = ["regex-full"] }
++cljrs-reader = { git = "https://github.com/csm/clojurust", rev = "50dbee1116af5ee2903decf4461c24b19067de2e" }
++cljrs-value = { git = "https://github.com/csm/clojurust", rev = "50dbee1116af5ee2903decf4461c24b19067de2e", default-features = false, features = ["regex-full"] }
++cljrs-gc = { git = "https://github.com/csm/clojurust", rev = "50dbee1116af5ee2903decf4461c24b19067de2e" }
++cljrs-async = { git = "https://github.com/csm/clojurust", rev = "50dbee1116af5ee2903decf4461c24b19067de2e", default-features = false }
++cljrs-nrepl = { git = "https://github.com/csm/clojurust", rev = "50dbee1116af5ee2903decf4461c24b19067de2e", default-features = false }
++cljrs-compiler = { git = "https://github.com/csm/clojurust", rev = "50dbee1116af5ee2903decf4461c24b19067de2e", default-features = false, features = ["regex-full"] }
+ # WebCrypto exposes window.crypto, which sites use during client initialization.
+ servo = { version = "=0.7.0", default-features = false, features = ["bundled", "js_jit", "webcrypto"] }
+ tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+diff --git a/clj/bulwark/completion.cljrs b/clj/bulwark/completion.cljrs
+index 707e7d7..ba735af 100644
+--- a/clj/bulwark/completion.cljrs
++++ b/clj/bulwark/completion.cljrs
+@@ -65,20 +65,19 @@
+   Equal scores keep the supplied order. Only the first 4096 candidates are considered."
+   ([query candidates] (rank query candidates max-candidates))
+   ([query candidates limit]
+-   (let [scored (:matches
+-                  (reduce (fn [state value]
+-                            (let [entry (candidate value)
+-                                  index (:index state)
+-                                  points (score query (get entry :match (:text entry)))]
+-                              {:index (inc index)
+-                               ;; One integer key orders by score, then by supplied position.
+-                               :matches (if points
+-                                          (conj (:matches state)
+-                                                {:key (- index (* max-considered points)) :entry entry})
+-                                          (:matches state))}))
+-                          {:index 0 :matches []}
+-                          (take max-considered candidates)))]
+-     (mapv :entry (take limit (sort-by :key scored))))))
++   (loop [remaining (seq (take max-considered candidates))
++          index 0
++          scored []]
++     (if remaining
++       (let [entry (candidate (first remaining))
++             points (score query (get entry :match (:text entry)))]
++         (recur (next remaining)
++                (inc index)
++                ;; One integer key orders by score, then by supplied position.
++                (if points
++                  (conj scored {:key (- index (* max-considered points)) :entry entry})
++                  scored)))
++       (mapv :entry (take limit (sort-by :key scored)))))))
+ 
+ (defn fuzzy
+   "Returns a provider that ranks the candidates of a source function against the input.
+diff --git a/clj/bulwark/mode.cljrs b/clj/bulwark/mode.cljrs
+index febdde0..e3576f0 100644
+--- a/clj/bulwark/mode.cljrs
++++ b/clj/bulwark/mode.cljrs
+@@ -28,22 +28,6 @@
+       (throw (ex-info "The mode has another kind" {:error :wrong-mode-kind :mode mode :kind kind})))
+     definition))
+ 
+-(defn definition
+-  "Builds and checks a mode definition from register!'s arguments."
+-  [kind mode doc options]
+-  (when-not (and (contains? #{:major :minor} kind) (keyword? mode) (string? doc) (seq doc) (map? options))
+-    (throw (ex-info "Modes require a kind, a keyword, documentation, and an options map" {:mode mode})))
+-  (let [entry {:mode/name mode :mode/kind kind :mode/doc doc
+-               :mode/locals (get options :locals {})
+-               :mode/on-enable (:on-enable options)
+-               :mode/on-disable (:on-disable options)}]
+-    (when-not (map? (:mode/locals entry))
+-      (throw (ex-info "Mode defaults for local variables must be a map" {:mode mode})))
+-    (doseq [phase [:mode/on-enable :mode/on-disable]]
+-      (when-not (or (nil? (get entry phase)) (ifn? (get entry phase)))
+-        (throw (ex-info "Mode lifecycle functions must be callable" {:mode mode}))))
+-    entry))
+-
+ (defn register!
+   "Defines or redefines a mode. Options: :keymap, a map of key strings to registered
+   commands; :locals, default values for buffer-local variables; :on-enable and
+@@ -51,13 +35,26 @@
+   A redefinition without :keymap keeps the mode's current keymap. A definition whose
+   keymap cannot be published changes nothing."
+   [kind mode doc options]
+-  (let [entry (definition kind mode doc options)]
+-    (when (not= kind (get (get @registry mode) :mode/kind kind))
++  (when-not (and (contains? #{:major :minor} kind) (keyword? mode) (string? doc) (seq doc) (map? options))
++    (throw (ex-info "Modes require a kind, a keyword, documentation, and an options map" {:mode mode})))
++  (let [locals (get options :locals {})
++        on-enable (:on-enable options)
++        on-disable (:on-disable options)
++        existing (get @registry mode)]
++    (when-not (map? locals)
++      (throw (ex-info "Mode defaults for local variables must be a map" {:mode mode})))
++    (doseq [function [on-enable on-disable]]
++      (when-not (or (nil? function) (ifn? function))
++        (throw (ex-info "Mode lifecycle functions must be callable" {:mode mode}))))
++    (when (not= kind (get existing :mode/kind kind))
+       (throw (ex-info "A mode cannot change its kind" {:error :wrong-mode-kind :mode mode})))
+     (when (contains? options :keymap)
+       (keymap/set-keymap! mode (:keymap options)))
+-    (swap! buffer/mode-locals assoc mode (:mode/locals entry))
+-    (swap! registry assoc mode entry)
++    (swap! buffer/mode-locals assoc mode locals)
++    (swap! registry assoc mode {:mode/name mode :mode/kind kind :mode/doc doc
++                                :mode/locals locals
++                                :mode/on-enable on-enable
++                                :mode/on-disable on-disable})
+     mode))
+ 
+ (defn selected-buffer!

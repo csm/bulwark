@@ -125,6 +125,11 @@ The product remains pinned to `540e4218`.
 Both AOT workarounds remain until a deliberate dependency update passes their regressions.
 The issue states alone do not establish that a new pin is suitable.
 
+The 2026-12-07 evaluation tested upstream `50dbee11`, the first `main` commit with both fixes (`3a407cd0` for #500, `4fbff295` for #501).
+Both defects reproduce on `540e4218` and not on `50dbee11`. With both workarounds removed, the portable workspace, clippy, the headless runs, the nREPL runners, the experiments, and the AOT shell assertions pass on `50dbee11`.
+The change is proposed in `experiments/clojurust-pin/2026-12-07-proposed.diff` and is not applied. It awaits an owner decision.
+See the [evidence](../experiments/clojurust-pin/clojurust-pin-evidence-2026-12-07.json).
+
 The Option-as-Alt policy remains an owner decision. `C-c x` remains the palette fallback.
 Phase 3 has not started. The required five-site scope remains unchanged.
 
