@@ -9,7 +9,7 @@ The [P3.1 mechanism report](phase-3-mechanisms.md) records the first probes, con
 
 The source baseline is `main` at `b9b0ded`, equal to fetched `origin/main` on 2026-11-22.
 The [Phase 2 acceptance review](phase-2-acceptance.md#owner-acceptance-2026-11-22) records owner acceptance at product checkpoint `cf3e6be`.
-Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
+Servo remains at `0.7.0`. Clojurust moved from `540e4218` to `50dbee1116af5ee2903decf4461c24b19067de2e` on 2026-12-07 (owner decision).
 The two AOT workarounds remain until a replacement pin passes their regressions.
 
 Phase 3 delivers asynchronous DOM access, page hooks, extraction, transformations, custom HTML buffers, restricted extensions, and resource hooks.
@@ -374,6 +374,8 @@ The review needs these decisions:
 ### Recorded decisions, 2026-12-07
 
 - The multiprocess `frames` and `frame-paths` parts are not split for now. They took about 56 and 57 of their 80 seconds after the third-site frame case, and the 80-second deadline stays.
+- The Clojurust pin moves from `540e4218` to `50dbee1116af5ee2903decf4461c24b19067de2e`, the first upstream `main` commit with the fixes for issues #500 and #501. The two AOT workarounds in `completion/rank` and `mode/register!` are removed.
+- A view whose close request the constellation has not yet handled may get one crash notice when its content process fails, before its close notice. This is accepted, and the patch does not change. A crash notice after the close notice, or a second release of a callback, remains a failure.
 
 The contract review produces concrete ADRs and bounded schemas in P3.1.
 No new extension trust claim, engine pin, display scope, or failed acceptance criterion changes without a recorded decision.

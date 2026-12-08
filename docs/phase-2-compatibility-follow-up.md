@@ -121,13 +121,12 @@ The isolated native diagnostic exited zero, joined its worker, and removed its n
 ## Dependency status and remaining gates
 
 Clojurust issues [#500](https://github.com/csm/clojurust/issues/500) and [#501](https://github.com/csm/clojurust/issues/501) are closed upstream.
-The product remains pinned to `540e4218`.
-Both AOT workarounds remain until a deliberate dependency update passes their regressions.
-The issue states alone do not establish that a new pin is suitable.
+The product was pinned to `540e4218` until 2026-12-07.
+Both AOT workarounds remained until a deliberate dependency update passed their regressions.
 
 The 2026-12-07 evaluation tested upstream `50dbee11`, the first `main` commit with both fixes (`3a407cd0` for #500, `4fbff295` for #501).
 Both defects reproduce on `540e4218` and not on `50dbee11`. With both workarounds removed, the portable workspace, clippy, the headless runs, the nREPL runners, the experiments, and the AOT shell assertions pass on `50dbee11`.
-The change is proposed in `experiments/clojurust-pin/2026-12-07-proposed.diff` and is not applied. It awaits an owner decision.
+The owner decided on 2026-12-07 to move the pin. The change in `experiments/clojurust-pin/2026-12-07-proposed.diff` is applied: the pin is `50dbee11`, and both workarounds are removed.
 See the [evidence](../experiments/clojurust-pin/clojurust-pin-evidence-2026-12-07.json).
 
 The Option-as-Alt policy remains an owner decision. `C-c x` remains the palette fallback.

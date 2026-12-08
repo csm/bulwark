@@ -103,17 +103,18 @@ The mode macros expand to async commands. An AOT binary interprets such forms in
 The preamble runs before every compiled top-level form of the same file.
 The AOT model therefore uses `mode/register!`. The bridge suite covers the macros in the interpreter and Tiered mode.
 
-The pinned compiler `540e4218` also miscompiled the first form of `mode/register!`.
+The earlier pinned compiler `540e4218` also miscompiled the first form of `mode/register!`.
 That form bound `:locals`, both lifecycle functions, and the existing definition in one `let`.
 In the AOT binary, the bound defaults later read as nil or as the `:keymap` value.
 An interpreted caller also made the function reject valid arguments.
-The current form builds the definition map in a separate function and passes all AOT assertions.
+A workaround form built the definition map in a separate function until 2026-12-07.
 A later reduction on 2026-11-13 found the conditions for the stored-value defect.
 The binding comes from a lookup with a default, such as `(get options :locals {})`.
 The same function evaluates a set literal, then calls a function that also evaluates one.
 The AOT binary then returns nil for the binding, and a default vector ends the process with SIGSEGV.
 [Clojurust issue #501](https://github.com/csm/clojurust/issues/501) records the reproduction on the pin and on upstream `main` at `52ef4b13`.
 The interpreted-caller rejection has no separate reproduction.
+The pin moved to `50dbee11` on 2026-12-07, which fixes #501. `mode/register!` again binds the defaults and lifecycle functions in one `let`, and the separate function is removed.
 
 ## Checks and remaining evidence
 

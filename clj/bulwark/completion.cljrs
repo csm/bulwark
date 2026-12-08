@@ -65,20 +65,19 @@
   Equal scores keep the supplied order. Only the first 4096 candidates are considered."
   ([query candidates] (rank query candidates max-candidates))
   ([query candidates limit]
-   (let [scored (:matches
-                  (reduce (fn [state value]
-                            (let [entry (candidate value)
-                                  index (:index state)
-                                  points (score query (get entry :match (:text entry)))]
-                              {:index (inc index)
-                               ;; One integer key orders by score, then by supplied position.
-                               :matches (if points
-                                          (conj (:matches state)
-                                                {:key (- index (* max-considered points)) :entry entry})
-                                          (:matches state))}))
-                          {:index 0 :matches []}
-                          (take max-considered candidates)))]
-     (mapv :entry (take limit (sort-by :key scored))))))
+   (loop [remaining (seq (take max-considered candidates))
+          index 0
+          scored []]
+     (if remaining
+       (let [entry (candidate (first remaining))
+             points (score query (get entry :match (:text entry)))]
+         (recur (next remaining)
+                (inc index)
+                ;; One integer key orders by score, then by supplied position.
+                (if points
+                  (conj scored {:key (- index (* max-considered points)) :entry entry})
+                  scored)))
+       (mapv :entry (take limit (sort-by :key scored)))))))
 
 (defn fuzzy
   "Returns a provider that ranks the candidates of a source function against the input.

@@ -1,13 +1,13 @@
 # Upstream dependencies
 
-Last inspection: 2026-11-14. The Clojurust pin was evaluated again on 2026-12-07 (see below).
+Last inspection: 2026-11-14. The Clojurust pin moved on 2026-12-07 (see below).
 
 ## Pins
 
 | Dependency | Pin | Source |
 |---|---|---|
 | Servo | `=0.7.0`, published 2026-10-05 | [Published crate](https://crates.io/crates/servo/0.7.0) |
-| Clojurust | `540e42181ad06046116f0e2007e7f0c449efaa65` | [Pinned commit](https://github.com/csm/clojurust/commit/540e42181ad06046116f0e2007e7f0c449efaa65) |
+| Clojurust | `50dbee1116af5ee2903decf4461c24b19067de2e` | [Pinned commit](https://github.com/csm/clojurust/commit/50dbee1116af5ee2903decf4461c24b19067de2e) |
 
 `Cargo.toml` records direct pins. `Cargo.lock` records the complete dependency graph.
 Clojurust packages use one git revision. No dependency points at a local checkout.
@@ -27,9 +27,9 @@ It covers direct calls, applied calls, parked fibers, watches, AOT, and no-GC ex
 The product model suite includes the conflicting-update regression.
 The optional AOT test feature uses the same revision as the product runtime.
 
-Evaluation of 2026-12-07: [issue #500](https://github.com/csm/clojurust/issues/500) (AOT `next` on an exhausted lazy sequence) is fixed by `3a407cd0`, and [issue #501](https://github.com/csm/clojurust/issues/501) (a set literal's region frees other live values) by `4fbff295`.
-`50dbee11` is the first upstream `main` commit with both. The pin above does not change. The proposed pin change awaits an owner decision.
-See the [evidence](../experiments/clojurust-pin/clojurust-pin-evidence-2026-12-07.json).
+Pin change of 2026-12-07: [issue #500](https://github.com/csm/clojurust/issues/500) (AOT `next` on an exhausted lazy sequence) is fixed by `3a407cd0`, and [issue #501](https://github.com/csm/clojurust/issues/501) (a set literal's region frees other live values) by `4fbff295`.
+`50dbee11` is the first upstream `main` commit with both. The owner decided on 2026-12-07 to move the pin from `540e4218` to `50dbee11` and to remove the two AOT workarounds.
+See the [evaluation evidence](../experiments/clojurust-pin/clojurust-pin-evidence-2026-12-07.json) and the [applied diff](../experiments/clojurust-pin/2026-12-07-proposed.diff).
 
 Servo enables `bundled`, `js_jit`, and `webcrypto` with default features disabled.
 The [BBC investigation](phase-2-bbc-investigation.md) identified the missing WebCrypto feature during Phase 2 acceptance.

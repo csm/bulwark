@@ -148,12 +148,12 @@ The AOT shell model now compiles nine shell namespaces, including `bulwark.compl
 It runs the score, ranking, prompt transition, and prompt description assertions.
 The task and driver functions are async, so the AOT binary interprets them. The bridge suite covers them.
 
-The pinned compiler `540e4218` miscompiled the first form of `completion/rank`.
+The earlier pinned compiler `540e4218` miscompiled the first form of `completion/rank`.
 That form walked `(seq (take 4096 candidates))` in a `loop` with `first` and `next`.
 In the AOT binary, `next` returns a value that is not nil at the end of a `take` whose count exceeds its collection.
 The loop then ran once more, and `first` returned nil. Both evaluator modes passed.
 `(nil? (next (take 2 [:a])))` is the minimal reproduction. [Clojurust issue #500](https://github.com/csm/clojurust/issues/500) records it. It also occurs on upstream `main` at `52ef4b13`.
-The current form uses `reduce` and passes in the AOT binary.
+A workaround form used `reduce` until 2026-12-07. The pin moved to `50dbee11`, which fixes the issue, and `completion/rank` again walks the sequence with `first` and `next`.
 
 ## Checks and remaining evidence
 

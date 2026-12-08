@@ -5,7 +5,7 @@ The owner authorized P3.1 after preparation of the [Phase 3 draft plan](phase-3-
 That instruction starts the mechanism work. It does not settle the remaining scope decisions by itself.
 
 The baseline is `main` at `b9b0ded`, with accepted Phase 2 product source at `cf3e6be`.
-Servo remains at `0.7.0`. Clojurust remains at `540e42181ad06046116f0e2007e7f0c449efaa65`.
+Servo remains at `0.7.0`. Clojurust moved from `540e4218` to `50dbee1116af5ee2903decf4461c24b19067de2e` on 2026-12-07 (owner decision).
 This checkpoint adds diagnostic examples, local fixtures, an E4 contract mode, and documentation.
 The installed product natives, engine behavior, capability policy, dependency pins, and transport limits do not change.
 

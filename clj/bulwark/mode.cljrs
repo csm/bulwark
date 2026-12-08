@@ -28,22 +28,6 @@
       (throw (ex-info "The mode has another kind" {:error :wrong-mode-kind :mode mode :kind kind})))
     definition))
 
-(defn definition
-  "Builds and checks a mode definition from register!'s arguments."
-  [kind mode doc options]
-  (when-not (and (contains? #{:major :minor} kind) (keyword? mode) (string? doc) (seq doc) (map? options))
-    (throw (ex-info "Modes require a kind, a keyword, documentation, and an options map" {:mode mode})))
-  (let [entry {:mode/name mode :mode/kind kind :mode/doc doc
-               :mode/locals (get options :locals {})
-               :mode/on-enable (:on-enable options)
-               :mode/on-disable (:on-disable options)}]
-    (when-not (map? (:mode/locals entry))
-      (throw (ex-info "Mode defaults for local variables must be a map" {:mode mode})))
-    (doseq [phase [:mode/on-enable :mode/on-disable]]
-      (when-not (or (nil? (get entry phase)) (ifn? (get entry phase)))
-        (throw (ex-info "Mode lifecycle functions must be callable" {:mode mode}))))
-    entry))
-
 (defn register!
   "Defines or redefines a mode. Options: :keymap, a map of key strings to registered
   commands; :locals, default values for buffer-local variables; :on-enable and
@@ -51,13 +35,26 @@
   A redefinition without :keymap keeps the mode's current keymap. A definition whose
   keymap cannot be published changes nothing."
   [kind mode doc options]
-  (let [entry (definition kind mode doc options)]
-    (when (not= kind (get (get @registry mode) :mode/kind kind))
+  (when-not (and (contains? #{:major :minor} kind) (keyword? mode) (string? doc) (seq doc) (map? options))
+    (throw (ex-info "Modes require a kind, a keyword, documentation, and an options map" {:mode mode})))
+  (let [locals (get options :locals {})
+        on-enable (:on-enable options)
+        on-disable (:on-disable options)
+        existing (get @registry mode)]
+    (when-not (map? locals)
+      (throw (ex-info "Mode defaults for local variables must be a map" {:mode mode})))
+    (doseq [function [on-enable on-disable]]
+      (when-not (or (nil? function) (ifn? function))
+        (throw (ex-info "Mode lifecycle functions must be callable" {:mode mode}))))
+    (when (not= kind (get existing :mode/kind kind))
       (throw (ex-info "A mode cannot change its kind" {:error :wrong-mode-kind :mode mode})))
     (when (contains? options :keymap)
       (keymap/set-keymap! mode (:keymap options)))
-    (swap! buffer/mode-locals assoc mode (:mode/locals entry))
-    (swap! registry assoc mode entry)
+    (swap! buffer/mode-locals assoc mode locals)
+    (swap! registry assoc mode {:mode/name mode :mode/kind kind :mode/doc doc
+                                :mode/locals locals
+                                :mode/on-enable on-enable
+                                :mode/on-disable on-disable})
     mode))
 
 (defn selected-buffer!
