@@ -1,0 +1,73 @@
+{
+ "prediction": "Formed before the first run, after reading handle_content_process_disconnected, handle_panic and handle_event_loop_failure, deliver_revoked, and the evaluator's pending table in the patch, and the kill-during-JavaScript case of step 22. A page-owned timer that a host evaluation arms (setTimeout with delay 0) runs its loop on the script thread after that evaluation has replied 'armed'. The loop logs 's1-kill-page-spinning' from inside itself after 300 ms and would end after 30 seconds. The host holds no pending evaluation for the page's loop, so nothing in the host's tables differs from the barrier kill except the count: before the kill the opener has 8 pending callbacks and the popup has 8 (not 9 and 8), and none is answered in 300 ms. A SIGKILL of the content process then reaches the host as the same lifeline closure as in step 22 and in the barrier kill. handle_content_process_disconnected finds the pipelines live and calls handle_panic with 'Content process disconnected'. Both views recover once each with that single reason, both receive Active(None) before any callback, and the 16 queued callbacks each receive StaleDocument exactly once after revocation. The arming evaluation already replied with success and is not touched again. No loop reply exists, so the timer cannot produce a late success. The console shows only the marker. The opener's crash document names the reason, the popup's is blank, a new load recovers each view, each failed identity is stale, and the independent survivor keeps its scope. Recovery time from the marker is under 5 seconds. No engine change, no baseline constant, no owner decision. Not predicted and not asserted: hang monitor reports.",
+ "recorded_utc": "2026-12-09",
+ "scope": "Next step 24 of the handoff: a forced kill of a fixture-owned content process while a page-owned timer's loop runs, with no host evaluation in flight. The case passed with the unchanged patch on its first run, so it is checked in as one multiprocess case in processes-core, with no exit variant. IPC writes, page event handlers, and parser-run script are out of scope.",
+ "provenance": "The file was created with only the prediction field, before the fixture case existed and before the first native run (sha256 745499c88ee91b4d218fde7a9f511e0b0818e7e1b8b30a4c75dcb10f34b1b5b0 at that time). The fields below were added after the runs.",
+ "baseline": {
+  "head": "f0f60f8",
+  "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+  "patch_changed": false
+ },
+ "prediction_held": true,
+ "new_cases": {
+  "processes-core": [
+   "content-process-kill-during-page-script"
+  ],
+  "case_counts": {
+   "single_process_total": 113,
+   "multiprocess_total": 198,
+   "was_multiprocess_total": 197,
+   "processes-core": 38,
+   "was_processes-core": 37
+  }
+ },
+ "layout": "process_core_cases, after content-process-kill-during-javascript. A view at /process-kill-page-js and one popup that shares its content process, with the process id read at a barrier before the timer exists. A host evaluation calls setTimeout(..., 0) and replies 'armed'. The timer's callback spins for 30 seconds and logs 's1-kill-page-spinning' after 300 ms. The host waits for the console message, queues eight callbacks per view, requires no call, 8 and 8 pending evaluations, one console message, and both scopes active after 300 ms, then runs kill -KILL.",
+ "observed": {
+  "lifeline_revocation_ms_direct_runs": [
+   334,
+   335,
+   335
+  ],
+  "crash_reasons": [
+   "Content process disconnected"
+  ],
+  "callbacks_released_stale_document": 16,
+  "signal_0_trial": "not run"
+ },
+ "native_runs": {
+  "build_binary_sha256": "67edbad4a3ff3362748619076977f43a6bd6a7d097ee51479454e0ac7d16fa14",
+  "fixture_sha256": "8775637be21c37cc4cdca4d6ae2f747814799f0442f742642af0faf7bae23e38",
+  "direct_processes_core_runs": 3,
+  "runner_single_process": {
+   "repeats": 3,
+   "cases": 113,
+   "wall_seconds": 137
+  },
+  "runner_multiprocess": {
+   "repeats": 3,
+   "cases": 198,
+   "wall_seconds": 716
+  },
+  "controls": {
+   "passed": "17 of 17",
+   "wall_seconds": 1185
+  },
+  "unit_tests": "26 passed"
+ },
+ "part_times_seconds": {
+  "multiprocess": {
+   "documents-lifecycle": "35.4 to 35.9",
+   "documents-failures": "25.8 to 26.0",
+   "frames": "55.3 to 55.6",
+   "frame-paths": "56.3 to 56.5",
+   "processes-core": "22.7 (was 21.7 to 21.8)",
+   "processes-nested": "39.5 to 39.6"
+  },
+  "single_process": {
+   "documents-lifecycle": "5.5",
+   "documents-failures": "5.5 to 5.6",
+   "frames": "16.0 to 16.1",
+   "frame-paths": "16.2"
+  }
+ }
+}

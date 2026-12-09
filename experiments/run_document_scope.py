@@ -105,6 +105,7 @@ PROCESS_CORE_CASES = {
     "frame-initial-navigation-process-kill", "frame-healthy-pending-process-kill",
     "frame-history-process-kill", "frame-siblings-process-kill", "frame-nested-process-kill",
     "frame-nested-cross-process-kill", "content-process-kill-during-javascript",
+    "content-process-kill-during-page-script",
 }
 PROCESS_NESTED_CASES = {
     "frame-in-healthy-frame-process-exit", "frame-three-step-path-process-exit",
