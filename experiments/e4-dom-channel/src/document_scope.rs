@@ -369,6 +369,11 @@ impl WebViewDelegate for Delegate {
                 JS_DISCARD_FIRST => format!(
                     "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_DISCARD_URL:?} }})</script>"
                 ),
+                // The evicted result layout's first page navigates itself to a `javascript:` URL
+                // whose result has no `unload` listener, when its parent asks.
+                JS_FEVICT_FIRST => format!(
+                    "<script>addEventListener('message', event => {{ if (event.data === 'navigate') location.href = {JS_FEVICT_URL:?} }})</script>"
+                ),
                 _ => String::new(),
             };
             intercepted.send_body_data(
@@ -5955,6 +5960,22 @@ const JS_DISCARD_URL: &str = r#"javascript:'<h1>JS discard result</h1><img src=/
 const JS_DISCARD_LISTENER: &str = "<script>addEventListener('message', event => { const data = String(event.data); if (data === 'unload') window.frameUnloads = (window.frameUnloads || 0) + 1; else if (data === 'js-discard-result') window.jsResults = (window.jsResults || 0) + 1; else window.frameState = data })</script>";
 // `FRAME_VIEW`, then the count of result messages and of `unload` messages.
 const JS_DISCARD_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.jsResults) + '|' + String(window.frameUnloads)";
+// The evicted result layout: the discarded result layout without the `unload` listener, so the
+// engine never discards the result. The result replaces the frame's first entry. With a session
+// history limit of one, the third page's activation evicts that entry (`trim_history`), which
+// closes the result's pipeline and stores its load data. Back then rebuilds the entry.
+const JS_FEVICT_PARENT: &str = "/frame-javascript-url-evict-parent";
+const JS_FEVICT_FIRST: &str = "/frame-javascript-url-evict-first";
+const JS_FEVICT_SECOND: &str = "/frame-javascript-url-evict-second";
+const JS_FEVICT_THIRD: &str = "/frame-javascript-url-evict-third";
+const JS_FEVICT_IMAGE: &str = "/js-frame-evict-result-image";
+const JS_FEVICT_RESULT: &str = "js-frame-evict-result";
+const JS_FEVICT_URL: &str = r#"javascript:'<h1>JS frame evict result</h1><img src=/js-frame-evict-result-image><script>window.marker="js-frame-evict-result";parent.postMessage("js-frame-evict-result","*")<\/script>'"#;
+// The parent counts the result's messages apart, and keeps every other message as the frame's
+// state.
+const JS_FEVICT_LISTENER: &str = "<script>addEventListener('message', event => { const data = String(event.data); if (data === 'js-frame-evict-result') window.jsResults = (window.jsResults || 0) + 1; else window.frameState = data })</script>";
+// `FRAME_VIEW`, then the count of result messages.
+const JS_FEVICT_VIEW: &str = "String(window.frameState) + '|' + String(window.frameLoads) + '|' + history.length + '|' + (() => { try { return String(frames[0].location.href); } catch (error) { return error.name; } })() + '|' + String(window.jsResults)";
 // Cross-site children that start their own navigation when their parent posts `navigate`.
 // The target of the first is a third site, and the target of the second is the child's site.
 const CHILD_NAV_CROSS: &str = "/frame-child-nav-cross";
@@ -8344,6 +8365,240 @@ fn frame_javascript_url_discarded_entry(
         "frame-path-survivor",
     )?;
     Ok("the cross-site frame's javascript: URL result replaced its first entry and rendered once (one image request, one message), its load data held the result and its Content-Type header, its unload listener posted once when the frame navigated to the second page, the engine discarded it, and back rebuilt the entry in a new pipeline by fetching the frame's first page again without the result and its Content-Type header (load data without either), with no second image request or result message, and no notice, crash, or engine error".to_owned())
+}
+
+// A `javascript:` URL result in a frame's history entry that session history eviction closes. The
+// result has no `unload` listener, so the engine does not discard it. The owner decided on
+// 2026-12-06 that eviction drops the result, as crash recovery does. With a session history limit
+// of one, the frame's third page evicts the result's entry (`trim_history`, which reads the
+// diffs of a frame's navigations too) and closes the result's pipeline. Back must then fetch the
+// entry's own URL, the frame's first page, without the result and its `Content-Type` header,
+// and not render the result again.
+fn frame_javascript_url_evicted_entry(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    (survivor, survivor_document): (&WebView, DocumentIdentity),
+) -> Result<String> {
+    // The listener and the request list match the result's markup.
+    ensure!(
+        JS_FEVICT_URL.contains(&format!("src={JS_FEVICT_IMAGE}>"))
+            && JS_FEVICT_URL.contains(&format!("parent.postMessage(\"{JS_FEVICT_RESULT}\""))
+            && !JS_FEVICT_URL.contains("unload")
+            && JS_FEVICT_LISTENER.contains(&format!("'{JS_FEVICT_RESULT}'")),
+        "The evicted result layout's constants disagree"
+    );
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        JS_FEVICT_PARENT.into(),
+        format!(
+            "{JS_FEVICT_LISTENER}<iframe {FRAME_LOADS} src='{FRAME_ORIGIN}{JS_FEVICT_FIRST}'></iframe>"
+        ),
+    ));
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(&format!("{ORIGIN}{JS_FEVICT_PARENT}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &view, deadline, JS_FEVICT_PARENT)?;
+    let parent = identity(servo, &view, deadline)?;
+    let errors_before = engine_errors.0.borrow().len();
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        JS_FEVICT_VIEW,
+        &format!("{JS_FEVICT_FIRST}|1|1|SecurityError|undefined"),
+    )?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, parent).contains(&"load-complete")
+    })?;
+    let first = frame_state(&view)?;
+    ensure!(
+        first.1 && first.2.is_none() && !first.3,
+        "Unexpected frame state at the first page: {first:?}"
+    );
+    // The first page's own script navigates it. The host never evaluates in the frame.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            "frames[0].postMessage('navigate', '*'); 'posted'",
+        )?,
+        parent,
+        "posted",
+    )?;
+    // The result replaced the first entry, posted once, and fired a second load event.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        JS_FEVICT_VIEW,
+        &format!("{JS_FEVICT_FIRST}|2|1|SecurityError|1"),
+    )?;
+    // The result rendered once: its image was requested once.
+    drive_until(servo, deadline, || {
+        delegate
+            .frame_requests
+            .borrow()
+            .iter()
+            .any(|(path, _)| path == JS_FEVICT_IMAGE)
+    })?;
+    let result = frame_state(&view)?;
+    ensure!(
+        result.0 != first.0 && result.1 && result.2.is_none() && !result.3,
+        "The javascript: URL result did not replace the frame's page in a new pipeline: result={result:?}, first={first:?}"
+    );
+    // The probe sees a result when the load data holds one: the live result's load data has the
+    // result and the `Content-Type` header that the evaluation stored.
+    let live = frame_load_data(&view)?;
+    ensure!(
+        live.0 == result.0
+            && live
+                .2
+                .as_deref()
+                .is_some_and(|result| result.contains("JS frame evict result"))
+            && live.3.is_some(),
+        "The probe did not read the result's load data: {live:?}"
+    );
+    // Keep one entry in the past. The third page's activation then evicts the result's entry.
+    servo.set_preference("session_history_max_length", servo::PrefValue::Int(1));
+    let observed = (|| -> Result<_> {
+        let mut states = vec![];
+        for (path, loads, history) in [(JS_FEVICT_SECOND, 3, 2), (JS_FEVICT_THIRD, 4, 3)] {
+            text(
+                scoped(
+                    servo,
+                    &view,
+                    deadline,
+                    parent,
+                    &format!(
+                        "document.querySelector('iframe').src = '{FRAME_ORIGIN}{path}'; 'navigating'"
+                    ),
+                )?,
+                parent,
+                "navigating",
+            )?;
+            wait_text(
+                servo,
+                &view,
+                deadline,
+                parent,
+                JS_FEVICT_VIEW,
+                &format!("{path}|{loads}|{history}|SecurityError|1"),
+            )?;
+            let state = frame_state(&view)?;
+            ensure!(
+                state.1 && state.2.is_none() && !state.3,
+                "Unexpected frame state at {path}: {state:?}"
+            );
+            states.push(state);
+        }
+        let (second, third) = (states[0].clone(), states[1].clone());
+        ensure!(
+            second.0 != result.0 && third.0 != second.0 && third.0 != result.0,
+            "A navigation kept the old pipeline: result={result:?}, second={second:?}, third={third:?}"
+        );
+        // The third page's activation evicted the result's entry. Let the eviction reach the
+        // constellation before the traversal.
+        settle(servo, deadline, 100)?;
+        let step_back = |from: PipelineId| -> Result<_> {
+            let traversal = view.go_back(1);
+            drive_until(servo, deadline, || {
+                delegate.traversals.borrow().contains(&traversal)
+            })?;
+            drive_until(servo, deadline, || {
+                frame_state(&view).is_ok_and(|state| state.0 != from)
+            })?;
+            frame_state(&view)
+        };
+        // The second entry is live, so back to it fetches nothing.
+        let back_second = step_back(third.0)?;
+        let requests_at_second = delegate.frame_requests.borrow().clone();
+        // The result's pipeline closed. Back rebuilds it from its stored load data.
+        let back = step_back(back_second.0)?;
+        Ok((second, third, back_second, requests_at_second, back))
+    })();
+    servo.set_preference("session_history_max_length", servo::PrefValue::Int(20));
+    let (second, third, back_second, requests_at_second, back) = observed?;
+    ensure!(
+        back_second.0 == second.0 && back_second.1 && back_second.2.is_none() && !back_second.3,
+        "Back from the third page did not reach the live second page: {back_second:?}, second={second:?}"
+    );
+    ensure!(
+        requests_at_second.len() == 4
+            && requests_at_second[3] == (JS_FEVICT_THIRD.to_owned(), false),
+        "Back to the live second entry fetched a page: {requests_at_second:?}"
+    );
+    ensure!(
+        back.0 != result.0 && back.0 != second.0 && back.0 != third.0,
+        "Back reactivated an old pipeline, so the engine did not close the result's: back={back:?}, result={result:?}"
+    );
+    ensure!(
+        back.1 && back.2.is_none() && !back.3,
+        "Unexpected frame state after back: {back:?}"
+    );
+    // Wait for the rebuilt document's script, whichever document it is: the first page reports
+    // its path, and the result posts its message again.
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        &format!("String(window.frameState === {JS_FEVICT_FIRST:?} || window.jsResults > 1)"),
+        "true",
+    )?;
+    settle(servo, deadline, 100)?;
+    let state = scoped(servo, &view, deadline, parent, JS_FEVICT_VIEW)?
+        .map_err(|error| anyhow::anyhow!("Scoped evaluation: {error:?}"))?;
+    ensure!(state.document == parent, "Result changed document identity");
+    let rebuilt = frame_load_data(&view)?;
+    let requests = delegate.frame_requests.borrow().clone();
+    let expected = format!("{JS_FEVICT_FIRST}|4|3|SecurityError|1");
+    ensure!(
+        state.value == JSValue::String(expected.clone())
+            && requests
+                == [
+                    (JS_FEVICT_FIRST.to_owned(), false),
+                    (JS_FEVICT_IMAGE.to_owned(), false),
+                    (JS_FEVICT_SECOND.to_owned(), false),
+                    (JS_FEVICT_THIRD.to_owned(), false),
+                    (JS_FEVICT_FIRST.to_owned(), false),
+                ]
+            && rebuilt.0 == back.0
+            && rebuilt.1 == format!("{FRAME_ORIGIN}{JS_FEVICT_FIRST}")
+            && rebuilt.2.is_none()
+            && rebuilt.3.is_none(),
+        "The rebuilt evicted entry rendered the javascript: URL result again: expected {expected:?}, got {:?}, requests {requests:?}, load data {rebuilt:?}",
+        state.value
+    );
+    ensure!(
+        delegate.active.get() == Some(parent) && !delegate.crashed.get(),
+        "The frame's eviction and traversal changed the parent's scope"
+    );
+    no_frame_notice("evicted result parent", &delegate)?;
+    let late_errors = engine_errors.0.borrow()[errors_before..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "The evicted result reported engine errors: {late_errors:?}"
+    );
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'frame-path-survivor'",
+        )?,
+        survivor_document,
+        "frame-path-survivor",
+    )?;
+    Ok("the cross-site frame's javascript: URL result replaced its first entry and rendered once (one image request, one message), its load data held the result and its Content-Type header, a session history limit of one closed its pipeline when the frame's third page loaded, back kept the live second page and fetched nothing, and back to the evicted entry rebuilt it in a new pipeline by fetching the frame's first page again without the result and its Content-Type header (load data without either), with no second image request or result message, and no notice, crash, or engine error, limit restored".to_owned())
 }
 
 // A sibling frame whose pending navigation runs in the failed frame's event loop. The failed
@@ -15984,6 +16239,18 @@ fn frame_path_cases(
         )?;
         println!("S1 frame-javascript-url-nested-third-failure: PASS ({detail})");
     }
+    // The same kind of result with no `unload` listener, outside crash recovery: a session history
+    // limit of one evicts its entry, and back rebuilds the entry from load data without the result.
+    if case_selected("frame-javascript-url-evicted-entry") {
+        let detail = frame_javascript_url_evicted_entry(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            (failure, recovered),
+        )?;
+        println!("S1 frame-javascript-url-evicted-entry: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -17544,7 +17811,7 @@ fn process_nested_cases(
 const DOCUMENT_LIFECYCLE_CASES: usize = 49;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 22;
-const FRAME_PATH_CASES: usize = 21;
+const FRAME_PATH_CASES: usize = 22;
 const PROCESS_CORE_CASES: usize = 38;
 const PROCESS_NESTED_CASES: usize = 47;
 

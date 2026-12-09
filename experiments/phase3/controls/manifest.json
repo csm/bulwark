@@ -388,11 +388,13 @@
       "diff": "eviction-keeps-javascript-result.diff",
       "steps": [
         6,
-        17
+        17,
+        26
       ],
       "evidence": [
         "document-evicted-javascript-url-evidence-2026-12-03.json",
-        "document-frame-javascript-url-discard-evidence-2026-12-06.json"
+        "document-frame-javascript-url-discard-evidence-2026-12-06.json",
+        "document-frame-evicted-javascript-url-evidence-2026-12-09.json"
       ],
       "edit": "trim_history: an evicted entry keeps its javascript: URL result in its load data",
       "runs": [
@@ -405,6 +407,16 @@
           ],
           "isolation": "case",
           "expect": "Back to the evicted entry did not behave as recorded"
+        },
+        {
+          "part": "frame-paths",
+          "case": "frame-javascript-url-evicted-entry",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The rebuilt evicted entry rendered the javascript: URL result again"
         }
       ]
     },

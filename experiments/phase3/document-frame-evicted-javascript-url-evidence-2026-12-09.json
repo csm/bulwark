@@ -1,0 +1,98 @@
+{
+ "prediction": "Formed before the first run, after reading trim_history, SessionHistoryDiff::alive_old_pipeline, handle_session_history_change callers of trim_history (both the traversal path and the pending change path), refresh_load_data, close_pipeline, the Self::without_javascript_result calls, and the NeedsToReload::Yes arm of activate_history_entry_in_browsing_context, all in the patched constellation. trim_history reads the past diffs of the whole webview, and a frame navigation adds a SessionHistoryDiff::BrowsingContext diff for the frame's browsing context, so a frame's entry is evicted by the same rule as a top-level entry. Layout: a cross-site frame without a sandbox attribute navigates itself to a javascript: URL whose result has an image and one message to the parent and no unload listener (so the engine does not discard it). The result replaces the first entry. With session_history_max_length set to 1, the host navigates the frame to a second page (no eviction yet) and a third page. The third page's activation leaves two past diffs, and the older one (result to second) is evicted, so the engine closes the result's pipeline and stores NeedsToReload::Yes with the result's load data after without_javascript_result dropped the result and its Content-Type header. Back from the third page reaches the live second page and fetches nothing. Back again rebuilds the evicted entry in a new pipeline by fetching the frame's own first page, with no Content-Type request header and no result in its load data, and does not render the result again: no second image request, the result's message count stays 1, no new load event at the iframe. I predict the parent's view reads '<first>|4|3|SecurityError|1' after the rebuild (frame load events 4, history length 3 because evicted entries stay in history, jsResults 1), the frame site's requests are first, image, second, third, first (headers all false), the load data probe reads the first page's URL with no result and no header at the rebuilt pipeline, the rebuilt page's pipeline differs from the result's and the second page's, and no crash notification, frame notice, or engine error appears and the parent keeps its scope. I expect the case to pass on its first run with the unchanged patch, so no baseline constant, no patch change, and no owner decision. A scratch edit that removes the without_javascript_result call in trim_history should make the case fail at the rebuilt entry (the result rendered again: a second image request and message, no request for the first page, load data with the result), as the existing top-level control eviction-keeps-javascript-result does for javascript-url-evicted-entry. Not predicted: the exact frame load event count after back (it may differ from 4), and whether history.length after eviction stays 3 in a frame.",
+ "recorded_utc": "2026-12-09",
+ "scope": "Next step 26 of the handoff: a cross-site frame's javascript: URL result that history eviction closes (a session history limit of one, no unload listener, so no discard). Back must rebuild the entry from load data without the result and its Content-Type header. Choice of item, from the remaining list of step 25: this is a distinct engine path (trim_history over a frame's BrowsingContext diff, close_pipeline of a child pipeline, and the frame's rebuild arm), it needs no new frame-path layout and no engine change, and it fits one shared case in frame-paths. Ranked lower: a frame's history in a javascript: URL or about:blank parent and a Frame B whose current document runs in a third event loop each need a new layout in the large frame path function and a failure path, so more than one case or a part split risk; a discarded entry for the link and CSP sources reaches the same handle_discard_document line as the frame source (the source is a stored flag, not a path); a discarded top-level javascript: URL result goes through the same handle_discard_document line that frame-javascript-url-discarded-entry already checks; a kill while a page event handler or parser-run script runs is a near duplicate of the timer case of step 24.",
+ "provenance": "The file was created with only the prediction field, before the fixture case existed and before the first native run (sha256 a0b6a71caadf7765b32d45e030eea326408efc5b79e85c7ae42f656ed05ff273 at that time, 2026-12-09 15:11 local). The prediction text was not altered. The fields below were added after the runs.",
+ "baseline": {
+  "head": "c4833d6",
+  "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+  "patch_changed": false
+ },
+ "prediction_held": true,
+ "new_cases": {
+  "frame-paths": [
+   "frame-javascript-url-evicted-entry"
+  ],
+  "case_counts": {
+   "single_process_total": 115,
+   "was_single_process_total": 114,
+   "multiprocess_total": 200,
+   "was_multiprocess_total": 199,
+   "frame-paths": 22,
+   "was_frame-paths": 21
+  }
+ },
+ "layout": "A cross-site frame (no sandbox attribute) at /frame-javascript-url-evict-first navigates itself to a javascript: URL when the parent posts navigate. The result (a marker, an image /js-frame-evict-result-image of the frame's site, one message to the parent, no unload listener) replaces the first entry. The host sets session_history_max_length to 1 (restored to 20 also on failure), sets the frame's src to /frame-javascript-url-evict-second and then to /frame-javascript-url-evict-third, settles 100 ms, and goes back twice. The first back reaches the live second page and fetches nothing. The second back must make a new pipeline and fetch the first page again.",
+ "observed": {
+  "first_run_passed": true,
+  "view_after_result": "/frame-javascript-url-evict-first|2|1|SecurityError|1",
+  "view_after_third_page": "/frame-javascript-url-evict-third|4|3|SecurityError|1",
+  "view_after_rebuild": "/frame-javascript-url-evict-first|4|3|SecurityError|1",
+  "frame_site_requests": [
+   "first",
+   "image",
+   "second",
+   "third",
+   "first"
+  ],
+  "content_type_headers": "none on any request",
+  "rebuilt_load_data": "the first page's URL, no result, no Content-Type header",
+  "direct_isolated_runs": "three in each mode, every one exit 0, about 0.4 s (single) and 0.5 to 0.6 s (multiprocess) of wall time after a cold first run of 5.3 s"
+ },
+ "control": {
+  "id": "eviction-keeps-javascript-result",
+  "note": "The existing control (the trim_history line without Self::without_javascript_result) detects this case too. Its manifest entry gained a second run, frame-paths / frame-javascript-url-evicted-entry, isolation case, both modes, at the text 'The rebuilt evicted entry rendered the javascript: URL result again'. The control mode ran that control: 1 of 1 passed, 4 runs, exit 0, 1:05. No new control was recorded, because no other edit was found that only this case detects.",
+  "full_control_mode": "All 18 controls passed (74 runs, exit 0, 20:17 of wall time), each case failing at its named assertion, with the changed fixture and the changed manifest. The binary hash after the control mode was unchanged (29abe623\u2026)."
+ },
+ "not_checked": [
+  "A frame's history in a javascript: URL or about:blank parent.",
+  "A Frame B whose current document runs in a third event loop, and the URL of Frame B's error page in the failed-loop case.",
+  "A discarded entry for the link and CSP sources, a popup with no URL, and a discarded top-level javascript: URL result.",
+  "Eviction inside a nested frame, and a same-site frame.",
+  "A kill while a page event handler or parser-run script runs."
+ ],
+ "native_runs": {
+  "build_binary_sha256": "29abe6232dd69c9d9d7ceb00697b6be0390af72a4718e2e6ee133801249c2885",
+  "fixture_sha256": "47eb60742c1b59e52bdf8e84290979b6e7f1a5d701fafee7753cdae8372f4f85",
+  "runner_single_process": {
+   "repeats": 3,
+   "cases_each": 115,
+   "exit": 0,
+   "wall_seconds": 139
+  },
+  "runner_multiprocess": {
+   "repeats": 3,
+   "cases_each": 200,
+   "exit": 0,
+   "wall_seconds": 719
+  },
+  "runner_unit_tests": {
+   "tests": 26,
+   "exit": 0,
+   "seconds": 160.0
+  },
+  "part_seconds_multiprocess": {
+   "documents-lifecycle": "36.2 to 36.5",
+   "documents-failures": "26.0",
+   "frames": "55.6",
+   "frame-paths": "56.8 to 56.9 (was 56.5 to 57.0)",
+   "processes-core": "22.7 to 22.8",
+   "processes-nested": "39.5 to 39.6",
+   "deadline": 80
+  },
+  "part_seconds_single_process": {
+   "documents-lifecycle": "5.6 to 5.8",
+   "documents-failures": "5.5 to 5.6",
+   "frames": "16.1 to 16.2",
+   "frame-paths": "16.4 to 16.5 (was 16.1 to 16.2)",
+   "deadline": 30
+  },
+  "static_checks": "rustfmt --edition 2024 --check, cargo clippy --no-deps -- -D warnings on the isolated candidate (exit 0, with the servo crate's existing warnings), py_compile of the runner and its tests, and git diff --check each exited 0",
+  "control_mode_full": {
+   "controls": 18,
+   "runs": 74,
+   "exit": 0,
+   "wall": "20:17"
+  }
+ }
+}
