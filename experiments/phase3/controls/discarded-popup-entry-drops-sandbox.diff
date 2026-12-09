@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -7099,7 +7099,7 @@
+             Some(webview) => {
+                 webview.session_history.replace_reloader(
+                     NeedsToReload::No(pipeline_id),
+-                    NeedsToReload::Yes(pipeline_id, Self::without_javascript_result(load_data)),
++                    NeedsToReload::Yes(pipeline_id, LoadData { creation_sandboxing_flag_set: SandboxingFlagSet::empty(), target_snapshot_sandboxing_flag_set: None, ..Self::without_javascript_result(load_data) }),
+                 );
+             },
+             None => {

@@ -1,0 +1,99 @@
+{
+ "prediction": "Formed before the first run, after reading handle_discard_document, refresh_load_data, close_pipeline, the traversal rebuild that reads NeedsToReload::Yes, the load_url change that stores target_snapshot_sandboxing_flag_set with each load, and the embedder load change that unions the webview's popup sandboxing flag set into the load, all in the patched constellation, and Document::unload and unloading_cleanup_steps in servo-script. A top-level page that has an unload listener is made unsalvageable when the host's navigation replaces it. Its script thread then sends DiscardDocument, and handle_discard_document replaces the session history entry's reloader with NeedsToReload::Yes and the pipeline's load data (from refresh_load_data, not from an evicted entry), and closes the pipeline. The pipeline's load data carries the creation sandboxing flag set and the target snapshot flag set that load_url stored for the popup's first load, which are the flags the popup inherited from a sandboxed frame (allow-scripts allow-popups) when it was created with window.open. So back must rebuild the first entry in a new pipeline with the stored flags: origin null, the page's own script and an inserted script run (the same state as inherited_state for the popup's path), and no page state (window.kept is undefined), because the discarded page's state is gone. A page that has no unload listener keeps its pipeline, so the second page (no listener) stays live and keeps its page state when the traversal returns to it. No crash notification, no frame notice, no engine error, the opener keeps its scope. I expect the case to pass on its first run with the unchanged patch, so no baseline constant, no patch change, and no owner decision. Not predicted: whether the discarded entry shows a different path for a popup that has no URL of its own (the case uses a popup that opens a URL), and the Link and CSP sources (they are not run).",
+ "recorded_utc": "2026-12-09",
+ "scope": "Next step 25 of the handoff: a top-level page that the engine discards (an unload listener makes it unsalvageable) in a popup that inherited a sandboxed frame's flags. Back must rebuild it with the stored flags. Choice of item: a child frame's navigation of the top-level document cannot be produced in Servo 0.7.0 from a child in another event loop (see not_checked), so the next item was a discarded top-level document with sandboxing. The case passed with the unchanged patch on its first run, and its scratch edit is recorded as a control, so it is checked in as one shared case in documents-lifecycle, for the frame source only.",
+ "provenance": "The file was created with only the prediction field, before the fixture case existed and before the first native run (sha256 9135263c95e5d856a76acc27bd6250ffaca194dcb4c5d0507311387330cc71fa at that time). The fields below were added after the runs.",
+ "baseline": {
+  "head": "0b7cfe1",
+  "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+  "patch_changed": false
+ },
+ "prediction_held": true,
+ "new_cases": {
+  "documents-lifecycle": [
+   "inherited-sandbox-discarded-entry"
+  ],
+  "case_counts": {
+   "single_process_total": 114,
+   "was_single_process_total": 113,
+   "multiprocess_total": 199,
+   "was_multiprocess_total": 198,
+   "documents-lifecycle": 49,
+   "was_documents-lifecycle": 48
+  }
+ },
+ "layout": "A sandboxed frame (allow-scripts allow-popups) opens a popup at /inherited-sandbox-popup with window.open(). The host evaluates in the popup's first page: it sets window.kept and adds an unload listener. The popup then navigates itself to /inherited-sandbox-second and the host sets window.kept there too. Back must make a new pipeline, and the rebuilt first page must read origin null, its own marker script, the inserted script, and no window.kept. Forward must reach the second page with window.kept still set, because that page has no listener and stays live. Every earlier identity is stale. No crash notification or frame notice, and the opener keeps its document.",
+ "observed": {
+  "first_run_passed": true,
+  "direct_documents_lifecycle_single_process_wall_seconds": 10.6,
+  "note": "The first direct run included a cold start."
+ },
+ "scratch_trial": {
+  "edit": "handle_discard_document replaced the stored load data's creation_sandboxing_flag_set with the empty set and cleared target_snapshot_sandboxing_flag_set, in a private copy of the preparation (not checked in, no control recorded)",
+  "result": "documents-lifecycle failed at 'Back to the discarded first entry' with the state https://bulwark.invalid|/inherited-sandbox-popup|true|undefined, so the case detects the edit. The same edit fails no earlier case of the part, because the evicted entry cases do not use the discard path. The edit is now checked in as the control discarded-popup-entry-drops-sandbox."
+ },
+ "not_checked": [
+  "A child frame's navigation of the top-level document. In Servo 0.7.0, window.open(url, '_top') from a cross-origin child returns without navigating, because ChooseANavigable gives the top window proxy and chosen.document() is None for a dissimilar-origin window. top.location.href from such a child throws SecurityError, because Location::SetHref calls same_origin_window(). A child that can navigate the top document is same-origin with it, so it shares its event loop and the view fails as a whole. This is source reading only. No fixture ran it.",
+  "The link and CSP sources for a discarded entry.",
+  "A discarded popup that was created with no URL.",
+  "A discarded top-level page whose result is a javascript: URL.",
+  "A discarded entry in a failure path (crash recovery)."
+ ],
+ "native_runs": {
+  "build_binary_sha256": "0922b2b54ffbe30aeb0e75487c160de75532cb3d752b4bfd80d71c9b25d7b774",
+  "fixture_sha256": "b84f26a3e0fb83580a7c2ea7ab24ce1fb1f199ba2c4aac0417a9f34d24f23d1e",
+  "direct_processes_core_runs": 3,
+  "direct_documents_lifecycle_multiprocess_runs": 3,
+  "runner_single_process": {
+   "repeats": 3,
+   "cases": 114,
+   "wall_seconds": 139
+  },
+  "runner_multiprocess": {
+   "repeats": 3,
+   "cases": 199,
+   "wall_seconds": 720
+  },
+  "controls": "the new control and the three other documents-lifecycle controls passed (4 of 4, 12 runs, exit 0, 203.6 s); the other 14 were not run",
+  "unit_tests": "26 passed"
+ },
+ "part_times_seconds": {
+  "multiprocess": {
+   "documents-lifecycle": "36.4 to 37.0 (was 35.4 to 35.9, so the case added about 1.1)",
+   "documents-failures": "25.9 to 26.1",
+   "frames": "55.6 to 56.4",
+   "frame-paths": "56.5 to 57.0",
+   "processes-core": "22.7 to 22.8",
+   "processes-nested": "39.6 to 39.8"
+  },
+  "single_process": {
+   "documents-lifecycle": "5.65 to 5.68 (was 5.5)",
+   "documents-failures": "5.6",
+   "frames": "16.1 to 16.2",
+   "frame-paths": "16.1 to 16.2"
+  }
+ },
+ "control": {
+  "id": "discarded-popup-entry-drops-sandbox",
+  "diff": "experiments/phase3/controls/discarded-popup-entry-drops-sandbox.diff",
+  "edit": "handle_discard_document: the discarded entry's load data takes the empty creation sandboxing flags and no target snapshot flags",
+  "runs": [
+   "documents-lifecycle, case inherited-sandbox-discarded-entry, single-process and multiprocess, part run after inherited-sandbox-csp-evicted-entry, expected assertion 'Back to the discarded first entry'"
+  ],
+  "result": "both runs failed at the named assertion",
+  "control_mode_run": {
+   "controls": [
+    "discarded-popup-entry-drops-sandbox",
+    "csp-popup-flags-from-creation",
+    "link-navigation-drops-creation-flags",
+    "interruption-drops-sibling-evaluations"
+   ],
+   "passed": "4 of 4",
+   "runs": 12,
+   "exit": 0,
+   "wall_seconds": 203.6,
+   "manifest_totals": "18 controls, 72 runs",
+   "not_run": "the other 14 controls (patch unchanged, none edits the fixture or names a documents-lifecycle case)"
+  }
+ }
+}

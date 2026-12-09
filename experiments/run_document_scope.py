@@ -40,6 +40,7 @@ DOCUMENT_LIFECYCLE_CASES = {
     "script-thread-failure-and-callback-cleanup", "unconstructed-view-failure",
     "crash-recovery-history", "pending-navigation-failure", "crash-history-reload",
     "inherited-sandbox-embedder-load", "inherited-sandbox-evicted-entry",
+    "inherited-sandbox-discarded-entry",
     "inherited-sandbox-link-embedder-load", "inherited-sandbox-link-evicted-entry",
     "inherited-sandbox-csp-embedder-load", "inherited-sandbox-csp-evicted-entry",
     "inherited-sandbox-crash-reload", "inherited-sandbox-link-crash-reload",

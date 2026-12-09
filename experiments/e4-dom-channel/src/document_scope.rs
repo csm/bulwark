@@ -12013,6 +12013,128 @@ fn inherited_sandbox_evicted_entry(
     ))
 }
 
+// A history entry that the engine discards outside crash recovery and without eviction. The
+// popup's first page has an `unload` listener, so it is unsalvageable when the host's navigation
+// replaces it. Its script thread then asks the constellation to discard it, and the entry keeps
+// the load data of the discarded pipeline, not an evicted entry's. Back rebuilds the first entry
+// from that load data, and the rebuilt page must keep the popup's inherited flags. The second
+// page has no listener, so its pipeline stays live and back and forward keep its page state.
+fn inherited_sandbox_discarded_entry(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    source: InheritedSource,
+) -> Result<String> {
+    let (opener, opener_delegate, opener_document) =
+        inherited_opener(servo, context.clone(), deadline, source)?;
+    let (popup, delegate) = open_inherited_popup(
+        servo,
+        context,
+        deadline,
+        (&opener, &*opener_delegate, opener_document),
+        source.open_script(),
+    )?;
+    wait_marker(servo, &popup, deadline, INHERITED_POPUP).context("The popup did not load")?;
+    let first = identity(servo, &popup, deadline)?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, first).contains(&"load-complete")
+    })?;
+    let mark = |document: DocumentIdentity, script: &str, value: &str| -> Result<()> {
+        text(
+            scoped(servo, &popup, deadline, document, script)?,
+            document,
+            value,
+        )
+    };
+    text(
+        scoped(servo, &popup, deadline, first, &sandbox_state())?,
+        first,
+        &inherited_state(INHERITED_POPUP),
+    )
+    .context("The popup did not inherit the frame's flags")?;
+    // The listener makes the first page unsalvageable. The page state shows a rebuild: a page
+    // that history reactivates keeps it.
+    mark(
+        first,
+        "window.kept = 'first'; addEventListener('unload', () => {}); 'marked'",
+        "marked",
+    )?;
+
+    text(
+        scoped(
+            servo,
+            &popup,
+            deadline,
+            first,
+            &format!("location.href = '{INHERITED_SECOND}'; 'navigating'"),
+        )?,
+        first,
+        "navigating",
+    )?;
+    wait_marker(servo, &popup, deadline, INHERITED_SECOND)?;
+    let second = identity(servo, &popup, deadline)?;
+    ensure!(second != first, "A navigation kept the old scope");
+    mark(second, "window.kept = 'second'; 'marked'", "marked")?;
+    let state_and_mark = format!("{} + '|' + String(window.kept)", sandbox_state());
+    let step = |document: DocumentIdentity, back: bool| -> Result<DocumentIdentity> {
+        let traversal = if back {
+            popup.go_back(1)
+        } else {
+            popup.go_forward(1)
+        };
+        drive_until(servo, deadline, || {
+            delegate.traversals.borrow().contains(&traversal)
+        })?;
+        drive_until(servo, deadline, || {
+            delegate.active.get().is_some_and(|id| id != document)
+        })?;
+        identity(servo, &popup, deadline)
+    };
+
+    // The first entry's pipeline was discarded. Back rebuilds it with its stored flags.
+    let rebuilt = step(second, true)?;
+    ensure!(
+        rebuilt != first && rebuilt != second,
+        "Back reused an old scope"
+    );
+    wait_marker(servo, &popup, deadline, INHERITED_POPUP)?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, rebuilt).contains(&"load-complete")
+    })?;
+    text(
+        scoped(servo, &popup, deadline, rebuilt, &state_and_mark)?,
+        rebuilt,
+        &format!("{}|undefined", inherited_state(INHERITED_POPUP)),
+    )
+    .context("Back to the discarded first entry")?;
+    // The second page had no listener, so forward reactivates its live pipeline.
+    let forward = step(rebuilt, false)?;
+    ensure!(
+        forward != rebuilt && forward != second,
+        "Forward reused an old scope"
+    );
+    text(
+        scoped(servo, &popup, deadline, forward, &state_and_mark)?,
+        forward,
+        &format!("{}|second", inherited_state(INHERITED_SECOND)),
+    )
+    .context("Forward to the live second entry")?;
+    for old in [first, second, rebuilt] {
+        stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
+    }
+    ensure!(
+        delegate.crash_reasons.borrow().is_empty()
+            && delegate.frame_failures.borrow().is_empty()
+            && opener_delegate.active.get() == Some(opener_document)
+            && !opener_delegate.crashed.get(),
+        "The rebuild raised a failure"
+    );
+    Ok(format!(
+        "a popup that inherited {} navigated away from a first page with an unload listener, back rebuilt that discarded entry with the origin null, running scripts, and no page state, forward kept the live second page's state, no crash notification or frame notice",
+        source.inherited_from()
+    ))
+}
+
 fn redirect_fixture() -> Result<(u16, thread::JoinHandle<Result<()>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -14744,6 +14866,14 @@ fn run_documents_lifecycle(multiprocess: bool) -> Result<()> {
         let detail = inherited_sandbox_evicted_entry(&servo, context.clone(), deadline, source)?;
         println!("S1 inherited-sandbox-{name}-evicted-entry: PASS ({detail})");
     }
+    // An entry that the engine discards, not one that eviction closes, keeps the flags too.
+    let detail = inherited_sandbox_discarded_entry(
+        &servo,
+        context.clone(),
+        deadline,
+        InheritedSource::Frame,
+    )?;
+    println!("S1 inherited-sandbox-discarded-entry: PASS ({detail})");
     // A popup inherits a sandboxed frame's flags. Reload from its crash page must restore them.
     let detail = inherited_sandbox_failure(
         &servo,
@@ -17411,7 +17541,7 @@ fn process_nested_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_LIFECYCLE_CASES: usize = 48;
+const DOCUMENT_LIFECYCLE_CASES: usize = 49;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 22;
 const FRAME_PATH_CASES: usize = 21;

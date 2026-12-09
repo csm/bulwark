@@ -699,6 +699,30 @@
           "expect": "The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1"
         }
       ]
+    },
+    {
+      "id": "discarded-popup-entry-drops-sandbox",
+      "diff": "discarded-popup-entry-drops-sandbox.diff",
+      "steps": [
+        25
+      ],
+      "evidence": [
+        "document-inherited-discarded-entry-evidence-2026-12-09.json"
+      ],
+      "edit": "handle_discard_document: the discarded entry's load data takes the empty creation sandboxing flags and no target snapshot flags",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "inherited-sandbox-discarded-entry",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "after": "inherited-sandbox-csp-evicted-entry",
+          "expect": "Back to the discarded first entry"
+        }
+      ]
     }
   ],
   "not_moved": [
