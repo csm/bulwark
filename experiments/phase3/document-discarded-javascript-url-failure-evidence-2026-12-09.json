@@ -1,0 +1,117 @@
+{
+ "prediction": "Formed before the first run and before the case existed, after reading handle_discard_document, refresh_load_data, close_pipeline, Self::without_javascript_result, handle_panic_in_webview (the loop that marks the closing pipelines of the top-level browsing context for reload, javascript_url_documents, and drop_javascript_url_entry), the crash load in the same function, and the NeedsToReload::Yes arm of activate_history_entry_in_browsing_context, all in the patched constellation, and Document::unloading_cleanup_steps in servo-script (an unload listener makes the document unsalvageable, so script sends DiscardDocument after the listener runs). Layout: a fresh top-level view loads a start page and then a source page on the fixture origin. A host evaluation navigates the view to a javascript: URL whose result has a marker, an image of the fixture origin, one console message, and an unload listener that logs a second console message. The result replaces the source page's entry in a new pipeline (history length 2, URL the source page's). An embedder load then goes to a next page (history length 3). The result's unload listener runs, so the engine discards the result: handle_discard_document stores NeedsToReload::Yes with the result's load data after without_javascript_result dropped the result and its Content-Type header, and closes the result's pipeline. After the unload message and a 100 ms settle, the host unwinds the script thread of the next page, which also holds the start page's live pipeline. Recovery marks the start page's and the next page's pipelines for reload. javascript_url_documents lists only top-level Yes reloaders whose load data still holds a result, so it does not list the discarded entry, and drop_javascript_url_entry removes nothing. I predict: one crash notification with the reason, no frame notice, the crash document is Servo's error page with the reason, and its history length is 3 (the discarded entry stays, unlike javascript-url-history-crash-recovery, where the live result's entry goes and the length is 2). Back from the crash page rebuilds the discarded entry in a new pipeline by fetching the source page again, without a Content-Type request header, and does not render the result: the marker is the source page's path, the state is '3|<origin><source>|<origin>|<source>|false' (history length, URL, origin, marker, result text), there is no second image request, and no second result message. Forward restores the crash page with the reason. Back again reaches the rebuilt source page with no new request. Back once more rebuilds the start page (which recovery closed) with one new request. The fixture origin's requests under the case's prefix are start, source, image, next, source, start, none with a Content-Type header, and the console holds exactly the result's message and the unload message. Every earlier identity is stale, a new URL recovers, and the independent survivor keeps its scope. I expect the case to pass on its first run with the unchanged patch, so no baseline constant, no patch change, and no owner decision. The existing control discard-keeps-javascript-result (handle_discard_document without without_javascript_result) should fail the case at the crash document's history length: the discarded entry then keeps the result, javascript_url_documents lists it, recovery removes it, and the length is 2. Not predicted: whether forward reuses the crash page's pipeline or rebuilds it (the crash fetch skips interception either way), and the exact delay between the unload message and the discard.",
+ "recorded_utc": "2026-12-10T07:01:51+00:00",
+ "scope": "Next step 27 of the handoff: a top-level javascript: URL result that the engine discards (an unload listener in its markup) before a script-thread unwind of the whole view. Recovery must keep the discarded entry, whose load data holds no result, and back must rebuild it from the entry's own URL without the result and its Content-Type header. Choice of item, from the remaining list of step 26: one case covers two listed items (a discarded top-level javascript: URL result, and a discarded page in a failure path) and reaches an interaction of two patch changes that no case reached (handle_discard_document drops the result, and handle_panic_in_webview removes only top-level entries whose stored load data still holds one). It needs no new layout (the layout of javascript-url-history-crash-recovery with an unload listener in the result's markup), no engine change, and no part split. Ranked lower: frame history in a javascript: URL or about:blank parent and a Frame B whose current document runs in a third event loop each need a new layout and a failure path in a large frame function (and contained_failed_frames reads only the failed loop's pipelines, so such a Frame B is not a candidate, as in frame-sibling-third-loop-failure); a discarded entry for the link and CSP sources or a popup with no URL reaches the same handle_discard_document line as the frame source; an eviction inside a nested frame or in a same-site frame takes the trim_history rule of step 26; a kill while a page event handler or parser-run script runs is a near duplicate of the timer case of step 24.",
+ "provenance": "The file was created with only the prediction and recorded_utc fields, before the fixture case existed and before the first native run (sha256 1e7c7778a4dea8a7c88d7f4a516117d50ae9934299bc1e2d83b72057d9ceea5a at that time, 2026-12-09 23:01 local). The prediction text was not altered. The recorded_utc field held the local date 2026-12-09 at that time. It was corrected after the runs to the file's birth time in UTC. The fields below were added after the runs.",
+ "baseline": {
+  "head": "3ea68d4",
+  "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+  "patch_changed": false
+ },
+ "prediction_held": true,
+ "new_cases": {
+  "frames": [
+   "javascript-url-discarded-failure"
+  ],
+  "case_counts": {
+   "single_process_total": 116,
+   "was_single_process_total": 115,
+   "multiprocess_total": 201,
+   "was_multiprocess_total": 200,
+   "frames": 23,
+   "was_frames": 22
+  }
+ },
+ "layout": "A fresh top-level view loads /js-top-discard-start and then /js-top-discard-source on the fixture origin. A host evaluation sets location.href to a javascript: URL whose result has a marker (js-top-discard-result), an image /js-top-discard-image, one console message (js-top-discard-result-ran), and an unload listener that logs js-top-discard-unload. The result replaces the source page's entry. An embedder load of /js-top-discard-next makes three entries, the result's unload listener logs, and the host settles 100 ms. The host then unwinds the next page's script thread (the start page's pipeline runs in the same event loop), goes back once from the crash page, forward once, and back twice more, then loads a new URL.",
+ "observed": {
+  "first_run_passed": true,
+  "result_state": "2|https://bulwark.invalid/js-top-discard-source|JS top discard result",
+  "next_page_history_length": 3,
+  "crash_page_state": "3|undefined|false (history length, marker, result text)",
+  "rebuilt_entry_state": "3|https://bulwark.invalid/js-top-discard-source|https://bulwark.invalid|/js-top-discard-source|false (history length, URL, origin, marker, result text), a fresh document identity after a new fetch of the source page",
+  "forward_state": "the crash page with the reason, 3|undefined|false",
+  "second_back": "the rebuilt source page, no new request",
+  "third_back": "the start page, rebuilt with one new request: 3|https://bulwark.invalid/js-top-discard-start|https://bulwark.invalid|/js-top-discard-start|false",
+  "requests": [
+   "start",
+   "source",
+   "image",
+   "next",
+   "source",
+   "start"
+  ],
+  "content_type_headers": "none on any request",
+  "console": [
+   "js-top-discard-result-ran",
+   "js-top-discard-unload"
+  ],
+  "notices": "one crash notification with the reason, no frame notice",
+  "direct_isolated_runs": "three in each mode, every one exit 0, about 2.2 s (single) and 2.4 s (multiprocess) of wall time including engine start, after a cold first single-process run of 7.0 s"
+ },
+ "control": {
+  "id": "discard-keeps-javascript-result",
+  "note": "The existing control (the handle_discard_document line without Self::without_javascript_result) detects this case too. Under it the discarded entry keeps the result, javascript_url_documents lists it, recovery removes it, and the crash page reads 2|undefined|false. Its manifest entry gained a second run, frames / javascript-url-discarded-failure, isolation case, both modes, at the text 'Crash recovery did not keep the discarded entry'. The control mode ran that control: 1 of 1 passed, 4 runs, exit 0, 1:10. No new control was recorded, because no other edit was found that only this case detects.",
+  "full_control_mode": "All 18 controls passed (76 runs, exit 0, 20:22 of wall time), each case failing at its named assertion, with the changed fixture and the changed manifest. The binary hash after the control mode was unchanged (9ebdd031…)."
+ },
+ "not_checked": [
+  "Back to the discarded top-level entry before a failure.",
+  "An evicted javascript: URL result in a failure path.",
+  "A discarded entry in a frame's failure path (contained frame failure).",
+  "Exit and kill variants of this case. A content-process exit or kill reaches the same handle_panic_in_webview through handle_panic.",
+  "The closed pipeline itself: no probe reads top-level load data or a closed pipeline in history, so the discard is read through the unload message, the settle, the kept entry, and the source page request after back.",
+  "Whether forward reused the crash page's pipeline (the crash fetch skips interception).",
+  "The rebuilt document's pipeline id. The fixture reads a fresh document identity and a new fetch of the source page, so the new pipeline that the prediction names is inferred."
+ ],
+ "native_runs": {
+  "build_binary_sha256": "9ebdd031ec2ef9d50ae316ad68f45eeff937aea58359b54991929fedb22311b9",
+  "fixture_sha256": "5b42c93dea7c238b731b53985d552eb7582a353481b1a4e556b3ca9165099e6d",
+  "build_seconds": 49.0,
+  "runner_single_process": {
+   "repeats": 3,
+   "cases_each": 116,
+   "exit": 0,
+   "wall_seconds": 140
+  },
+  "runner_multiprocess": {
+   "repeats": 3,
+   "cases_each": 201,
+   "exit": 0,
+   "wall_seconds": 723
+  },
+  "runner_unit_tests": {
+   "tests": 26,
+   "exit": 0,
+   "seconds": 164.9
+  },
+  "part_seconds_multiprocess": {
+   "documents-lifecycle": "35.6 to 36.2",
+   "documents-failures": "25.7 to 25.9",
+   "frames": "57.4 to 57.6 (was 55.6)",
+   "frame-paths": "56.6 to 56.7",
+   "processes-core": "22.8",
+   "processes-nested": "39.6 to 39.8",
+   "deadline": 80
+  },
+  "part_seconds_single_process": {
+   "documents-lifecycle": "5.6",
+   "documents-failures": "5.6",
+   "frames": "16.3 (was 16.1 to 16.2)",
+   "frame-paths": "16.4 to 16.5",
+   "deadline": 30
+  },
+  "static_checks": "rustfmt --edition 2024 --check of the fixture, cargo clippy --no-deps -- -D warnings on the isolated candidate (exit 0, with the servo crates' existing warnings), py_compile of the runner and its tests, and git diff --check each exited 0",
+  "control_mode_single": {
+   "control": "discard-keeps-javascript-result",
+   "controls": 1,
+   "runs": 4,
+   "exit": 0,
+   "wall": "1:10"
+  },
+  "control_mode_full": {
+   "controls": 18,
+   "runs": 76,
+   "exit": 0,
+   "wall": "20:22"
+  }
+ }
+}

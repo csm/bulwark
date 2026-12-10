@@ -86,6 +86,10 @@ struct Delegate {
     // `/js-third-`. Only the second page of a `javascript:` URL result's frame, which navigates
     // to a third site, starts with that prefix.
     third_requests: RefCell<Vec<String>>,
+    // The path of each intercepted request of the discarded top-level `javascript:` URL result
+    // fixture, and whether it carried a `Content-Type` request header. Only the start, source,
+    // and next pages and the result's image start with its prefix.
+    top_discard_requests: RefCell<Vec<(String, bool)>>,
 }
 
 // Servo's request interceptor buffers a body until the load finishes, so it cannot stream.
@@ -399,6 +403,12 @@ impl WebViewDelegate for Delegate {
         }
         if url.path().starts_with("/js-blank-") {
             self.blank_requests.borrow_mut().push(url.path().to_owned());
+        }
+        if url.path().starts_with("/js-top-discard-") {
+            self.top_discard_requests.borrow_mut().push((
+                url.path().to_owned(),
+                load.request().headers.contains_key("content-type"),
+            ));
         }
         if url.path().starts_with("/js-frame-blank-") {
             self.frame_blank_requests
@@ -1868,6 +1878,297 @@ fn javascript_url_evicted_entry(
             "fetched the entry's own URL without the result and without its Content-Type header (no second image request or log)"
         }
     ))
+}
+
+// A top-level `javascript:` URL result that the engine discards, and a later failure of the
+// view. The result has an `unload` listener, so it is unsalvageable, and the engine discards it
+// when the view loads its next page. Discard stores the entry's load data without the result.
+// Crash recovery drops only the entries whose load data still holds a result, so the entry
+// stays, and back rebuilds it by fetching the entry's own URL. The result's markup has a marker,
+// an image of the fixture's site, and a console message. A new image request, marker, or
+// message shows that the result rendered again.
+const JS_TOP_DISCARD_START: &str = "/js-top-discard-start";
+const JS_TOP_DISCARD_SOURCE: &str = "/js-top-discard-source";
+const JS_TOP_DISCARD_NEXT: &str = "/js-top-discard-next";
+const JS_TOP_DISCARD_IMAGE: &str = "/js-top-discard-image";
+const JS_TOP_DISCARD_RESULT: &str = "js-top-discard-result";
+const JS_TOP_DISCARD_MESSAGE: &str = "js-top-discard-result-ran";
+const JS_TOP_DISCARD_UNLOAD: &str = "js-top-discard-unload";
+const JS_TOP_DISCARD_TEXT: &str = "JS top discard result";
+const JS_TOP_DISCARD_URL: &str = r#"javascript:'<h1>JS top discard result</h1><img src=/js-top-discard-image><script>window.marker="js-top-discard-result";console.log("js-top-discard-result-ran");addEventListener("unload",()=>console.log("js-top-discard-unload"))<\/script>'"#;
+
+fn javascript_url_discarded_failure(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    survivor: (&WebView, DocumentIdentity),
+) -> Result<String> {
+    let reason = "S1 probe actual script-thread panic";
+    ensure!(
+        [
+            JS_TOP_DISCARD_IMAGE,
+            JS_TOP_DISCARD_RESULT,
+            JS_TOP_DISCARD_MESSAGE,
+            JS_TOP_DISCARD_UNLOAD,
+            JS_TOP_DISCARD_TEXT,
+        ]
+        .iter()
+        .all(|part| JS_TOP_DISCARD_URL.contains(part))
+            && JS_TOP_DISCARD_URL.contains("addEventListener(\"unload\""),
+        "The discarded result's markup does not match its constants"
+    );
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse(&format!("{ORIGIN}{JS_TOP_DISCARD_START}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    wait_marker(servo, &view, deadline, JS_TOP_DISCARD_START)?;
+    let start = identity(servo, &view, deadline)?;
+    load(servo, &view, deadline, JS_TOP_DISCARD_SOURCE)?;
+    let source = identity(servo, &view, deadline)?;
+    evaluate(
+        servo,
+        &view,
+        deadline,
+        &format!("location.href = {JS_TOP_DISCARD_URL:?}; 'scheduled'"),
+    )?;
+    wait_marker(servo, &view, deadline, JS_TOP_DISCARD_RESULT)?;
+    let result = identity(servo, &view, deadline)?;
+    ensure!(
+        result != source && result.pipeline_id() != source.pipeline_id(),
+        "The JavaScript URL result did not replace the document in a new pipeline"
+    );
+    // The result renders once: its image is requested once, and its script logs once.
+    drive_until(servo, deadline, || {
+        delegate
+            .top_discard_requests
+            .borrow()
+            .iter()
+            .any(|(path, _)| path == JS_TOP_DISCARD_IMAGE)
+    })?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, result).contains(&"load-complete")
+    })?;
+    // The result replaces the source page's entry, as a `javascript:` URL navigation must.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            result,
+            "String(history.length) + '|' + String(location.href) + '|' + document.querySelector('h1').textContent",
+        )?,
+        result,
+        &format!("2|{ORIGIN}{JS_TOP_DISCARD_SOURCE}|{JS_TOP_DISCARD_TEXT}"),
+    )?;
+    let requests = |paths: &[&str]| -> Vec<(String, bool)> {
+        paths
+            .iter()
+            .map(|path| ((*path).to_owned(), false))
+            .collect()
+    };
+    ensure!(
+        *delegate.top_discard_requests.borrow()
+            == requests(&[
+                JS_TOP_DISCARD_START,
+                JS_TOP_DISCARD_SOURCE,
+                JS_TOP_DISCARD_IMAGE
+            ])
+            && delegate.console.borrow().as_slice() == [JS_TOP_DISCARD_MESSAGE],
+        "The result did not render once: {:?} {:?}",
+        delegate.top_discard_requests.borrow(),
+        delegate.console.borrow()
+    );
+    // The next page unloads the result. Its `unload` listener makes it unsalvageable, so the
+    // engine discards it and closes its pipeline. The settle lets the discard reach the
+    // constellation, because no probe reads a closed pipeline in history.
+    load(servo, &view, deadline, JS_TOP_DISCARD_NEXT)?;
+    let failed = identity(servo, &view, deadline)?;
+    wait_console(servo, &delegate, deadline, JS_TOP_DISCARD_UNLOAD)?;
+    settle(servo, deadline, 100)?;
+    text(
+        scoped(servo, &view, deadline, failed, "String(history.length)")?,
+        failed,
+        "3",
+    )?;
+    let after_result = [
+        JS_TOP_DISCARD_START,
+        JS_TOP_DISCARD_SOURCE,
+        JS_TOP_DISCARD_IMAGE,
+        JS_TOP_DISCARD_NEXT,
+    ];
+    let messages = [JS_TOP_DISCARD_MESSAGE, JS_TOP_DISCARD_UNLOAD];
+    ensure!(
+        *delegate.top_discard_requests.borrow() == requests(&after_result)
+            && delegate.console.borrow().as_slice() == messages,
+        "Unexpected requests or messages before the failure: {:?} {:?}",
+        delegate.top_discard_requests.borrow(),
+        delegate.console.borrow()
+    );
+    let read = |document: DocumentIdentity, script: &str| -> Result<String> {
+        let value = scoped(servo, &view, deadline, document, script)?
+            .map_err(|error| anyhow::anyhow!("Scoped evaluation: {error:?}"))?;
+        ensure!(
+            value.document == document,
+            "Result changed document identity"
+        );
+        let JSValue::String(value) = value.value else {
+            anyhow::bail!("The state was not a string");
+        };
+        Ok(value)
+    };
+    let page = format!(
+        "String(history.length) + '|' + String(location.href) + '|' + String(window.origin) + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_TOP_DISCARD_TEXT:?})"
+    );
+    // The start page and the next page share the failed event loop. The result's pipeline is
+    // already closed.
+    view.crash_script_thread_for_document_scope_probe();
+    drive_until(servo, deadline, || delegate.crashed.get())?;
+    ensure!(
+        delegate.crash_reasons.borrow().as_slice() == [reason],
+        "Unexpected failure notifications: {:?}",
+        delegate.crash_reasons.borrow()
+    );
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != failed)
+    })?;
+    let crash = identity(servo, &view, deadline)?;
+    crash_page(servo, &view, deadline, crash, reason)?;
+    // Recovery drops only the entries whose load data keeps a result. Discard already dropped
+    // the result, so the discarded entry stays.
+    let crash_state = read(
+        crash,
+        &format!(
+            "String(history.length) + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_TOP_DISCARD_TEXT:?})"
+        ),
+    )?;
+    ensure!(
+        crash_state == "3|undefined|false",
+        "Crash recovery did not keep the discarded entry: {crash_state:?}"
+    );
+    let step = |traversal: TraversalId, from: DocumentIdentity| -> Result<DocumentIdentity> {
+        drive_until(servo, deadline, || {
+            delegate.traversals.borrow().contains(&traversal)
+        })?;
+        drive_until(servo, deadline, || {
+            delegate.active.get().is_some_and(|id| id != from)
+        })?;
+        identity(servo, &view, deadline)
+    };
+    let markers = [
+        JS_TOP_DISCARD_START,
+        JS_TOP_DISCARD_SOURCE,
+        JS_TOP_DISCARD_RESULT,
+    ];
+    let source_state =
+        format!("3|{ORIGIN}{JS_TOP_DISCARD_SOURCE}|{ORIGIN}|{JS_TOP_DISCARD_SOURCE}|false");
+    // Back rebuilds the discarded entry from its stored load data, which holds no result.
+    let rebuilt = step(view.go_back(1), crash)?;
+    let marker = wait_any_marker(servo, &view, deadline, &markers)?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, rebuilt).contains(&"load-complete")
+    })?;
+    let state = read(rebuilt, &page)?;
+    let mut expected = requests(&after_result);
+    expected.push((JS_TOP_DISCARD_SOURCE.to_owned(), false));
+    ensure!(
+        ![start, source, result, failed, crash].contains(&rebuilt)
+            && marker == JS_TOP_DISCARD_SOURCE
+            && state == source_state
+            && *delegate.top_discard_requests.borrow() == expected
+            && delegate.console.borrow().as_slice() == messages,
+        "Back to the discarded entry after crash recovery did not fetch the source page: {marker:?} {state:?} {:?} {:?}",
+        delegate.top_discard_requests.borrow(),
+        delegate.console.borrow()
+    );
+    // Forward restores the crash page.
+    let forward = step(view.go_forward(1), rebuilt)?;
+    crash_page(servo, &view, deadline, forward, reason)?;
+    let forward_state = read(
+        forward,
+        &format!(
+            "String(history.length) + '|' + String(window.marker) + '|' + document.documentElement.textContent.includes({JS_TOP_DISCARD_TEXT:?})"
+        ),
+    )?;
+    ensure!(
+        forward_state == "3|undefined|false",
+        "Forward did not restore the crash page: {forward_state:?}"
+    );
+    // Back reaches the rebuilt source page again, which is live, so it fetches nothing.
+    let again = step(view.go_back(1), forward)?;
+    let marker = wait_any_marker(servo, &view, deadline, &markers)?;
+    let state = read(again, &page)?;
+    ensure!(
+        marker == JS_TOP_DISCARD_SOURCE
+            && state == source_state
+            && *delegate.top_discard_requests.borrow() == expected,
+        "Second back to the discarded entry did not reach the rebuilt source page: {marker:?} {state:?} {:?}",
+        delegate.top_discard_requests.borrow()
+    );
+    // Recovery closed the start page, so back rebuilds it.
+    let first = step(view.go_back(1), again)?;
+    let marker = wait_any_marker(servo, &view, deadline, &markers)?;
+    let state = read(first, &page)?;
+    expected.push((JS_TOP_DISCARD_START.to_owned(), false));
+    ensure!(
+        marker == JS_TOP_DISCARD_START
+            && state
+                == format!(
+                    "3|{ORIGIN}{JS_TOP_DISCARD_START}|{ORIGIN}|{JS_TOP_DISCARD_START}|false"
+                )
+            && *delegate.top_discard_requests.borrow() == expected
+            && delegate.console.borrow().as_slice() == messages,
+        "Back to the start page after crash recovery did not rebuild it: {marker:?} {state:?} {:?} {:?}",
+        delegate.top_discard_requests.borrow(),
+        delegate.console.borrow()
+    );
+    for obsolete in [
+        start, source, result, failed, crash, rebuilt, forward, again,
+    ] {
+        if obsolete != first {
+            stale(scoped(servo, &view, deadline, obsolete, "'obsolete'")?)?;
+        }
+    }
+    load(
+        servo,
+        &view,
+        deadline,
+        "/after-javascript-url-discarded-failure",
+    )?;
+    let recovered = identity(servo, &view, deadline)?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            recovered,
+            "'javascript-url-discarded-recovered'",
+        )?,
+        recovered,
+        "javascript-url-discarded-recovered",
+    )?;
+    ensure!(
+        delegate.crash_reasons.borrow().len() == 1
+            && delegate.frame_failures.borrow().is_empty()
+            && delegate.console.borrow().as_slice() == messages,
+        "History traversal caused another failure or message: {:?} {:?}",
+        delegate.crash_reasons.borrow(),
+        delegate.console.borrow()
+    );
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'javascript-url-discarded-survivor'",
+        )?,
+        survivor_document,
+        "javascript-url-discarded-survivor",
+    )?;
+    Ok("the result replaced the source entry and rendered once, the engine discarded it when the next page loaded (its unload listener ran), a later failure of the view kept the discarded entry because its load data held no result (history length 3 on the crash page), back rebuilt it by fetching the source page without the result and its Content-Type header (no second image request or message), forward restored the crash page, back reached the live rebuilt page, back rebuilt the start page, new URL recovers, survivor usable".into())
 }
 
 // A `javascript:` URL document at `about:blank`. A popup that `window.open()` opens with no URL
@@ -15966,6 +16267,18 @@ fn frame_cases(
         )?;
         println!("S1 javascript-url-frame-about-history-failure: PASS ({detail})");
     }
+    // A top-level `javascript:` URL result that the engine discards, and a later failure of the
+    // view, in the part's own fresh view. Recovery keeps the discarded entry, which holds no
+    // result, and back fetches the entry's own URL.
+    if case_selected("javascript-url-discarded-failure") {
+        let detail = javascript_url_discarded_failure(
+            servo,
+            context.clone(),
+            deadline,
+            (failure, recovered),
+        )?;
+        println!("S1 javascript-url-discarded-failure: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -17810,7 +18123,7 @@ fn process_nested_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_LIFECYCLE_CASES: usize = 49;
 const DOCUMENT_FAILURE_CASES: usize = 22;
-const FRAME_CASES: usize = 22;
+const FRAME_CASES: usize = 23;
 const FRAME_PATH_CASES: usize = 22;
 const PROCESS_CORE_CASES: usize = 38;
 const PROCESS_NESTED_CASES: usize = 47;

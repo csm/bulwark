@@ -424,10 +424,12 @@
       "id": "discard-keeps-javascript-result",
       "diff": "discard-keeps-javascript-result.diff",
       "steps": [
-        17
+        17,
+        27
       ],
       "evidence": [
-        "document-frame-javascript-url-discard-evidence-2026-12-06.json"
+        "document-frame-javascript-url-discard-evidence-2026-12-06.json",
+        "document-discarded-javascript-url-failure-evidence-2026-12-09.json"
       ],
       "edit": "handle_discard_document: a discarded entry keeps its javascript: URL result in its load data",
       "runs": [
@@ -440,6 +442,16 @@
           ],
           "isolation": "case",
           "expect": "The rebuilt discarded entry rendered the javascript: URL result again"
+        },
+        {
+          "part": "frames",
+          "case": "javascript-url-discarded-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Crash recovery did not keep the discarded entry"
         }
       ]
     },
