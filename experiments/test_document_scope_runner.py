@@ -202,16 +202,16 @@ class DocumentScopeRunnerTests(unittest.TestCase):
 
     def test_documented_case_counts(self):
         # The scope guide and handoff state these counts. Keep them in step with the markers.
-        self.assertEqual(len(runner.DOCUMENT_LIFECYCLE_CASES), 50)
+        self.assertEqual(len(runner.DOCUMENT_LIFECYCLE_CASES), 51)
         self.assertEqual(len(runner.DOCUMENT_FAILURE_CASES), 22)
-        self.assertEqual(len(runner.DOCUMENT_CASES), 72)
+        self.assertEqual(len(runner.DOCUMENT_CASES), 73)
         self.assertEqual(len(runner.FRAME_CASES), 23)
         self.assertEqual(len(runner.FRAME_PATH_CASES), 23)
         self.assertEqual(len(runner.PROCESS_CORE_CASES), 38)
         self.assertEqual(len(runner.PROCESS_NESTED_CASES), 47)
         self.assertEqual(len(runner.PROCESS_CASES), 85)
-        self.assertEqual(len(runner.SHARED_CASES), 118)
-        self.assertEqual(len(runner.MULTIPROCESS_CASES), 203)
+        self.assertEqual(len(runner.SHARED_CASES), 119)
+        self.assertEqual(len(runner.MULTIPROCESS_CASES), 204)
 
     def test_fixture_constants_match_runner(self):
         # The fixture prints these counts in each part's summary marker.

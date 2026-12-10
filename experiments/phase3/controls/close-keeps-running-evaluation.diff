@@ -1,0 +1,13 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -4337,10 +4337,5 @@
+     fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
+         debug!("{webview_id}: Closing");
+-        self.constellation_to_embedder_proxy
+-            .send(ConstellationToEmbedderMsg::DocumentLifecycle(
+-                webview_id,
+-                DocumentLifecycle::Active(None),
+-            ));
+         let browsing_context_id = BrowsingContextId::from(webview_id);
+         // Step 5. Remove traversable from the user agent's top-level traversable set.
+         let browsing_context =

@@ -783,6 +783,54 @@
           "expect": "Activation of the next page did not revoke the running evaluation"
         }
       ]
+    },
+    {
+      "id": "close-keeps-running-evaluation",
+      "diff": "close-keeps-running-evaluation.diff",
+      "steps": [
+        30
+      ],
+      "evidence": [
+        "document-lifecycle-close-interruption-evidence-2026-12-10.json"
+      ],
+      "edit": "handle_close_top_level_browsing_context: the constellation no longer sends Active(None) to the host when it closes a view, so the close does not revoke the view's running evaluations",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "close-release-interruption",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "after": "lifecycle-revocation-interruption",
+          "expect": "Close of the view did not revoke the running evaluation"
+        }
+      ]
+    },
+    {
+      "id": "release-keeps-running-evaluation",
+      "diff": "release-keeps-running-evaluation.diff",
+      "steps": [
+        30
+      ],
+      "evidence": [
+        "document-lifecycle-close-interruption-evidence-2026-12-10.json"
+      ],
+      "edit": "Drop of the last WebView handle: no longer takes the revoked evaluations, so the host revokes them only when the constellation's later Active(None) arrives",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "close-release-interruption",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "after": "lifecycle-revocation-interruption",
+          "expect": "Final release of the view did not revoke the running evaluation before it returned"
+        }
+      ]
     }
   ],
   "not_moved": [

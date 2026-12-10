@@ -13605,6 +13605,186 @@ fn lifecycle_revocation_interruption(
     Ok((revoked - loaded, elapsed))
 }
 
+const CLOSE_OPENER: &str = "/close-interrupt-opener";
+
+// A host evaluation that spins in a popup. The popup shares its opener's script thread, so the
+// loop blocks the opener until the evaluation is interrupted, and the opener can then read what
+// the loop left behind. The console marker only orders the fixture; it grants no host authority.
+struct PopupLoop {
+    calls: Rc<Cell<usize>>,
+    // At the callback: whether the popup's delegate had seen `Active(None)`, and whether it had
+    // been told that the view's last handle was released.
+    seen: Rc<Cell<Option<(bool, bool)>>>,
+    reply: Receiver<Evaluation>,
+}
+
+fn start_popup_loop(
+    servo: &Servo,
+    popup: &WebView,
+    popup_delegate: &Rc<Delegate>,
+    popup_document: DocumentIdentity,
+    deadline: Instant,
+    entry: usize,
+) -> Result<PopupLoop> {
+    let calls = Rc::new(Cell::new(0));
+    let seen = Rc::new(Cell::new(None));
+    let (sender, reply) = mpsc::channel();
+    let (callback_calls, callback_seen, callback_delegate) =
+        (calls.clone(), seen.clone(), popup_delegate.clone());
+    let marker = format!("s1-close-entered-{entry}");
+    // The end time is stored before the loop starts, so the opener can tell an interrupt from a
+    // loop that ran to its end. An interrupt cannot be caught and runs no finally block.
+    let script = format!(
+        "console.log({marker:?});opener.entered=(opener.entered||0)+1;\
+         try{{const end=Date.now()+10000;opener.loopEnd=end;while(Date.now()<end){{}}}}\
+         catch(e){{opener.caught=(opener.caught||0)+1}}\
+         finally{{opener.finalized=(opener.finalized||0)+1}}\
+         opener.after=(opener.after||0)+1;'must-not-finish'"
+    );
+    popup.evaluate_javascript_in_document(popup_document, &script, move |result| {
+        callback_calls.set(callback_calls.get() + 1);
+        callback_seen.set(Some((
+            callback_delegate.active.get().is_none(),
+            callback_delegate.released.get(),
+        )));
+        let _ = sender.send(result);
+    });
+    wait_console(servo, popup_delegate, deadline, &marker)?;
+    ensure!(
+        calls.get() == 0
+            && popup.pending_evaluations_for_document_scope_probe() == 1
+            && popup_delegate.active.get() == Some(popup_document),
+        "The running evaluation was not pending in the popup's active scope"
+    );
+    Ok(PopupLoop { calls, seen, reply })
+}
+
+// What the opener holds after the loop of the `entry`th popup. The opener's script thread
+// answers only after the loop has ended, so a loop that ran to its end is also reported.
+fn check_opener_after_loop(
+    servo: &Servo,
+    view: &WebView,
+    deadline: Instant,
+    opener: DocumentIdentity,
+    entry: usize,
+) -> Result<Duration> {
+    let started = Instant::now();
+    let state = scoped(
+        servo,
+        view,
+        deadline,
+        opener,
+        "String(Date.now() < window.loopEnd) + ':' + window.entered + ':' + (window.caught || 0) + ':' + (window.finalized || 0) + ':' + (window.after || 0)",
+    )?;
+    let elapsed = started.elapsed();
+    text(state, opener, &format!("true:{entry}:0:0:0")).context(
+        "The revocation did not interrupt the running evaluation (the opener's script thread answered after the loop's end time, or the loop's blocks ran)",
+    )?;
+    Ok(elapsed)
+}
+
+// Close of a view and final release of its handle during a running evaluation. The popup's
+// evaluation spins in the opener's script thread, so only the permit drop can end it. Closing
+// reaches `take_revoked` through the constellation's `Active(None)`, and the last handle's
+// release reaches it from `Drop` on the embedder's thread, with no message. Returns the time from
+// the close to the callback, and the times from each revocation to the opener's answer.
+fn close_release_interruption(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+) -> Result<(Duration, Duration, Duration)> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    load(servo, &view, deadline, CLOSE_OPENER)?;
+    let opener = identity(servo, &view, deadline)?;
+    let events = delegate.events.borrow().len();
+
+    // Close the view and keep the handle.
+    let (popup, popup_delegate, popup_document) =
+        open_popup(servo, &view, &delegate, context.clone(), deadline, opener)?;
+    let running = start_popup_loop(servo, &popup, &popup_delegate, popup_document, deadline, 1)?;
+    let closing = Instant::now();
+    popup.close_for_document_scope_probe();
+    // The constellation sends `Active(None)` before the close notice, so the close notice without
+    // a callback means that the close did not revoke the evaluation.
+    drive_until(servo, deadline, || {
+        running.calls.get() > 0 || popup_delegate.closed.get()
+    })?;
+    let revoked = closing.elapsed();
+    ensure!(
+        running.calls.get() == 1,
+        "Close of the view did not revoke the running evaluation (calls {}, pending {}, closed {})",
+        running.calls.get(),
+        popup.pending_evaluations_for_document_scope_probe(),
+        popup_delegate.closed.get()
+    );
+    stale(running.reply.try_recv()?)?;
+    ensure!(
+        running.seen.get() == Some((true, false)),
+        "The revoked callback ran before the host saw the close, or after a release: {:?}",
+        running.seen.get()
+    );
+    ensure!(
+        popup.pending_evaluations_for_document_scope_probe() == 0,
+        "Close retained the running evaluation"
+    );
+    let close_answer = check_opener_after_loop(servo, &view, deadline, opener, 1)?;
+    drive_until(servo, deadline, || popup_delegate.closed.get())?;
+    ensure!(
+        matches!(
+            running.reply.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ) && running.calls.get() == 1
+            && !popup_delegate.released.get()
+            && delegate.active.get() == Some(opener)
+            && delegate.events.borrow().len() == events
+            && !delegate.crashed.get(),
+        "The closed view's callback ran again, or the opener's scope changed or crashed"
+    );
+
+    // Release the only handle. The host revokes before `drop` returns.
+    let (second, second_delegate, second_document) =
+        open_popup(servo, &view, &delegate, context.clone(), deadline, opener)?;
+    let running = start_popup_loop(
+        servo,
+        &second,
+        &second_delegate,
+        second_document,
+        deadline,
+        2,
+    )?;
+    drop(second);
+    ensure!(
+        running.calls.get() == 1 && second_delegate.released.get(),
+        "Final release of the view did not revoke the running evaluation before it returned (calls {}, released {})",
+        running.calls.get(),
+        second_delegate.released.get()
+    );
+    stale(running.reply.try_recv()?)?;
+    ensure!(
+        running.seen.get() == Some((true, true)),
+        "The revoked callback ran before the host saw the release: {:?}",
+        running.seen.get()
+    );
+    let release_answer = check_opener_after_loop(servo, &view, deadline, opener, 2)?;
+    ensure!(
+        matches!(
+            running.reply.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ) && running.calls.get() == 1
+            && delegate.active.get() == Some(opener)
+            && delegate.events.borrow().len() == events
+            && view.pending_evaluations_for_document_scope_probe() == 0
+            && !delegate.crashed.get(),
+        "The released view's callback ran again, or the opener's scope changed or crashed"
+    );
+    Ok((revoked, close_answer, release_answer))
+}
+
 // Replace a same-origin child document without changing the top-level scope.
 fn srcdoc_replacement(
     servo: &Servo,
@@ -15149,6 +15329,15 @@ fn run_documents_lifecycle(multiprocess: bool) -> Result<()> {
         "S1 lifecycle-revocation-interruption: PASS (StaleDocument after activation, loop and finally terminated, {} ms from the load to the revocation, {} ms to the revoked document's next result)",
         activation.as_millis(),
         revocation_elapsed.as_millis()
+    );
+
+    let (close_revoked, close_answer, release_answer) =
+        close_release_interruption(&servo, context.clone(), deadline)?;
+    println!(
+        "S1 close-release-interruption: PASS (StaleDocument after the close and before the release returned, loops ended, {:.2} ms from the close to the callback, {:.2} ms and {:.2} ms to the opener's answers)",
+        close_revoked.as_secs_f64() * 1000.0,
+        close_answer.as_secs_f64() * 1000.0,
+        release_answer.as_secs_f64() * 1000.0
     );
 
     // A non-string JavaScript URL preserves the document. A string result replaces it.
@@ -18709,7 +18898,7 @@ fn process_nested_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_LIFECYCLE_CASES: usize = 50;
+const DOCUMENT_LIFECYCLE_CASES: usize = 51;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 23;
 const FRAME_PATH_CASES: usize = 23;
