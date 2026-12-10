@@ -1,0 +1,168 @@
+{
+  "prediction": "Formed before the first run and before the case existed, after reading handle_discard_document, refresh_load_data, close_pipeline, handle_pipeline_exited, Self::without_javascript_result, handle_event_loop_failure (which lists the failed event loop's pipelines from self.pipelines), contained_failed_frames (its crash load and its loop over inactive history pipelines, with drop_javascript_url_entry), the frame crash load through NavigateIframe with NavigationHistoryBehavior::Replace, and the NeedsToReload::Yes arm of activate_history_entry_in_browsing_context, all in the patched constellation, and handle_exit_pipeline_msg in servo-script (it sends PipelineExited when the pipeline has exited). Layout: a fresh view whose parent page on the fixture origin holds one cross-site frame (frame-site) and counts the frame's messages. It reuses the pages of frame-javascript-url-discarded-entry with a parent path of its own. The frame's first page navigates itself to a javascript: URL when the parent posts navigate. The result has a marker, an image of the frame's site, one result message to the parent, and an unload listener that posts unload to the parent. The result replaces the frame's first entry. The host sets the frame's src to the second page of the frame's site. The result's unload listener posts once, so the engine discards the result: handle_discard_document stores NeedsToReload::Yes for the result's pipeline with load data that without_javascript_result has stripped of the result and its Content-Type header, and closes the result's pipeline. After the unload message and a 100 ms settle, the host unwinds the script thread of the frame's current pipeline (the second page) with the frame crash probe. Source reading: the result's pipeline left self.pipelines when script acknowledged its exit (handle_pipeline_exited), so handle_event_loop_failure lists only the second page in the failed event loop. The parent runs in another event loop, so the view is contained. contained_failed_frames gives the second page a crash load and finds no inactive pipeline of the frame in the failed loop, so it calls no drop_javascript_url_entry and never reads the discarded entry. Unlike the top-level path (javascript_url_documents reads stored load data), frame recovery does not read stored load data at all, so the discarded entry keeps exactly what handle_discard_document stored. I predict: the frame crash probe reports a frame in a separate event loop. The parent gets exactly one frame failure notice, for the parent's active document, with one step that names the frame's browsing context and the second page's pipeline, and the reason 'S1 probe actual script-thread panic'. There is no crash notification, and the parent keeps its document identity and scope. The frame's crash page is a new pipeline whose crash details start with the reason, and its load data holds the second page's URL with no result and no Content-Type header. The parent's view (frame state, frame load events, history length, frame URL read, result messages, unload messages) goes from '<second>|3|2|SecurityError|1|1' to '<second>|4|2|SecurityError|1|1': the crash load fires one more load event, the history length stays 2 because recovery kept the discarded entry, and the error page runs no script. The frame's site sees no request for the crash page. Back within the frame rebuilds the discarded entry in a new pipeline (not the result's, the second page's, or the crash page's) by fetching the frame's first page again without a Content-Type header. The rebuilt page reports its path, so the view reads '<first>|4|2|SecurityError|1|1' (no load event on traversal, no second result message, no further unload message). The load data probe reads the first page's URL with no result and no header. The frame's site has seen first, image, second, first, each without a Content-Type header, so there is no second image request. In multiprocess mode the rebuilt page runs in a content process other than the failed one. Its event loop is not the failed one. Forward within the frame restores the same crash page pipeline with the same crash details and no new request, and the view still reads '<first>|4|2|SecurityError|1|1'. The parent has one notice in total, no crash, and its scope. No engine error is reported after the crash page loads. The independent survivor keeps its scope. I expect the case to pass on its first run in both modes with the unchanged patch, so no baseline constant, no patch change, and no owner decision. The existing control discard-keeps-javascript-result (handle_discard_document without without_javascript_result) should fail the case at the rebuild: the discarded entry keeps the result, frame recovery still does not read it, and back renders the result again (a second image request and a second result message), while the crash page's history length stays 2. That differs from the top-level case of step 27, which that control fails at the history length. Not predicted: the exact delay between the unload message and the exit acknowledgment. If the result's pipeline were still in self.pipelines at the failure, contained_failed_frames would read its live load data with the result and drop its entry, the history length after recovery would be 1, and the case would fail at the parent's view after the failure. I predict that this does not happen after the 100 ms settle. Also not predicted: whether the rebuilt page's event loop differs from the crash page's (I expect it does, because the crash page is sandboxed). Cost: about 1 to 2 seconds more for multiprocess frame-paths and under 0.5 seconds single-process.",
+  "recorded_utc": "2026-12-10T07:53:12+00:00",
+  "scope": "Next step 28 of the handoff: a cross-site frame's javascript: URL result that the engine discards (an unload listener in its markup) before a script-thread unwind of the frame's event loop. Contained frame recovery must keep the discarded entry, and back must rebuild it from the entry's own URL without the result and its Content-Type header. Choice of item, from the remaining list of step 27: it reaches a recovery path that no case reached with a closed entry. contained_failed_frames lists only the failed event loop's pipelines in self.pipelines (a discarded pipeline leaves that map when script acknowledges its exit) and never reads the load data that history stores, so frame recovery does not see the discarded entry, and only the handle_discard_document line keeps the result out of it. Whole-view recovery reads stored load data (javascript_url_documents), so step 27's case checks the two lines together. It needs no new layout (the pages of frame-javascript-url-discarded-entry under a parent of its own, and the frame crash probe), no engine change, and no part split. Ranked lower: a top-level evicted result in a failure path meets the same javascript_url_documents rule as step 27 (trim_history stores load data through the same without_javascript_result), so it is a near duplicate; a frame's evicted result in a failure path meets the same frame recovery rule as this case; frame history in a javascript: URL or about:blank parent needs a new layout and a failure path in a large frame function; a Frame B whose current document runs in a third event loop is not a candidate (source reading, step 27); a discarded entry for the link and CSP sources or a popup with no URL reaches the same handle_discard_document line as the frame source; an eviction inside a nested frame or in a same-site frame takes step 26's trim_history rule; a kill while a page event handler or parser-run script runs is a near duplicate of step 24's timer case.",
+  "provenance": "The file was created with only the prediction and recorded_utc fields, before the fixture case existed and before the first native run (sha256 7c01017ca48295d425d88077122c9f04144d6e851549eb3ba099dbd17166c20d at that time, 2026-12-09 23:53 local). recorded_utc held the file's birth time in UTC from the start. The prediction text was not altered. The fields below were added after the runs. The prediction describes the first version of the case, which waited for the unload message and a 100 ms settle. After review, the settle was replaced with a ping barrier and the second page got a path of its own (see review_change); the prediction text was not edited.",
+  "baseline": {
+    "head": "be17409",
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "patch_changed": false
+  },
+  "prediction_held": true,
+  "new_cases": {
+    "frame-paths": [
+      "frame-javascript-url-discarded-failure"
+    ],
+    "case_counts": {
+      "single_process_total": 117,
+      "was_single_process_total": 116,
+      "multiprocess_total": 202,
+      "was_multiprocess_total": 201,
+      "frame_paths": 23,
+      "was_frame_paths": 22
+    }
+  },
+  "layout": "A fresh view loads /frame-javascript-url-discard-failure-parent on the fixture origin, whose markup is JS_DISCARD_LISTENER, JS_DISCARD_FAILURE_LISTENER (it counts the second page's reports in window.secondReports), and an iframe of https://frame-site.invalid/frame-javascript-url-discard-first (no sandbox attribute). The parent posts navigate, and the frame's first page sets location.href to the javascript: URL of frame-javascript-url-discarded-entry: a marker, an image /js-discard-result-image, one js-discard-result message to the parent, and an unload listener that posts unload. The host sets the frame's src to /frame-javascript-url-discard-failure-second, a page that posts its path when it runs and again for each ping, and waits for the unload message. The host then posts ping to the frame twice and waits for each answer (secondReports 2 and 3). The frame crash probe (crash_frame_script_thread_for_document_scope_probe) then unwinds the second page's script thread. The host waits for the crash page, goes back once within the frame, and forward once.",
+  "observed": {
+    "first_run_passed": true,
+    "view_sequence": [
+      "/frame-javascript-url-discard-first|1|1|SecurityError|undefined|undefined",
+      "/frame-javascript-url-discard-first|2|1|SecurityError|1|undefined (result; live load data held the result and a Content-Type header)",
+      "/frame-javascript-url-discard-failure-second|3|2|SecurityError|1|1 (second page; one unload message)",
+      "secondReports 2 and then 3 after the two pings",
+      "/frame-javascript-url-discard-failure-second|4|2|SecurityError|1|1 (crash page; history length kept)",
+      "/frame-javascript-url-discard-first|4|2|SecurityError|1|1 (after back)",
+      "/frame-javascript-url-discard-first|4|2|SecurityError|1|1 (after forward)"
+    ],
+    "probe": "the frame crash probe reported a frame in a separate event loop",
+    "notices": "one frame failure notice for the parent's active document, one step naming the frame and the second page's pipeline, reason 'S1 probe actual script-thread panic'; no crash notification; the parent kept its identity and scope",
+    "crash_page": "a new pipeline in a new event loop (and a new content process in multiprocess mode), crash details starting with the reason, load data URL https://frame-site.invalid/frame-javascript-url-discard-failure-second with no result and no Content-Type header, no request from the frame's site",
+    "rebuilt_entry": "a new pipeline (not the result's or the second page's) that fetched the first page without a Content-Type header, in an event loop that is neither the failed one nor the crash page's, and in multiprocess mode not in the failed process; load data URL https://frame-site.invalid/frame-javascript-url-discard-first with no result and no header; no second image request or result message",
+    "forward": "the same crash page pipeline with the same crash details, no request",
+    "requests": [
+      "/frame-javascript-url-discard-first",
+      "/js-discard-result-image",
+      "/frame-javascript-url-discard-failure-second",
+      "/frame-javascript-url-discard-first"
+    ],
+    "content_type_headers": "none on any request",
+    "engine_errors": "none before the failure and none after the crash page loaded",
+    "exit_acknowledgment": "ordered by the ping barrier on the final build; with the settle (first build) and in a scratch build with no wait, every run also kept the entry",
+    "direct_isolated_runs": "final build: 20 per mode, every one exit 0 (single-process 2.33 to 2.37 s after a cold first run of 5.02 s; multiprocess 2.50 to 2.56 s). First build: three per mode, exit 0 (single 5.3, 2.44, 2.47 s; multiprocess 2.63 to 2.65 s)"
+  },
+  "control": {
+    "id": "discard-keeps-javascript-result",
+    "note": "The existing control (the handle_discard_document line without Self::without_javascript_result) detects this case at the rebuild, as predicted. Under it the view after the failure still read /frame-javascript-url-discard-failure-second|4|2|SecurityError|1|1 (frame recovery does not read the entry), and back read /frame-javascript-url-discard-failure-second|4|2|SecurityError|2|1, with requests first, image, second, image and load data that held the result and a Content-Type header (text/html; charset=utf-8). The step 27 top-level case fails under the same edit at the history length instead. Its manifest entry gained a third run, frame-paths / frame-javascript-url-discarded-failure, isolation case, both modes, at the text \"Back to the discarded entry after the frame's failure rendered the javascript: URL result again\". The control mode ran that control alone: 1 of 1 passed, 6 runs, exit 0, 1:18 on the first build, and again 1 of 1, 6 runs, exit 0, 1:14 on the final build with the ping barrier, at the same assertion texts (the manifest's expect did not change). No new control was recorded, because no other edit was found that only this case detects.",
+    "full_control_mode": "All 18 controls passed (78 runs, exit 0, 20:34 of wall time), each case failing at its named assertion, with the changed manifest, on the first build (fixture de83f1d9\u2026). Not repeated on the final build: only this case's fixture code changed afterwards, and the manifest did not. The seed was a fresh copy of target/debug from the build under test each time."
+  },
+  "not_checked": [
+    "an evicted result in a failure path (top-level or frame)",
+    "exit and kill variants (a content-process exit or kill reaches the same contained_failed_frames through handle_panic)",
+    "a discard inside a nested frame, and a same-site frame",
+    "the pipelines in self.pipelines at the failure: no probe reads them, so the exit acknowledgment is inferred from the kept entry",
+    "a failure before the discarded pipeline's exit: the ping barrier rules it out by source reading, no fixture forces it, so the history-length diagnostic was never reached"
+  ],
+  "native_runs": {
+    "binary_sha256": "e39202294a2e9101160c87ec5e191b87161380c1f87c85c7dc994618b4eabe1e",
+    "fixture_sha256": "cff110676f01ee378d84e737f672adb98e8d2a0c27b7f45a469cb83abaca6c8c",
+    "first_build": {
+      "binary_sha256": "e2552670c4e99eb5fb7542eccf5b4755170cfc7eb3ea358d3ae05778d1caf79f",
+      "fixture_sha256": "de83f1d95c6893ae8ef1556340927a6348b54b468ef8aa822881bf742db0700c",
+      "note": "with the 100 ms settle; three repeats of each mode passed (117 and 202 cases), frame-paths 59.1 to 59.2 s multiprocess and 16.9 to 17.0 s single-process, full control mode 18 of 18"
+    },
+    "preparation": "fresh preparation of the final fixture, patch applied with -F 0 (exit 0); the step 27 preparation is target/phase3-document-backend-step27-old and its binary target/bulwark-experiment-e4-step27",
+    "build_seconds": 49,
+    "single_process": {
+      "repeats": 3,
+      "cases": 117,
+      "exit": 0,
+      "wall": "2:22",
+      "part_seconds": {
+        "documents-lifecycle": [
+          5.9,
+          5.7,
+          5.7
+        ],
+        "documents-failures": [
+          5.6,
+          5.6,
+          5.6
+        ],
+        "frames": [
+          16.4,
+          16.3,
+          16.3
+        ],
+        "frame-paths": [
+          16.8,
+          16.9,
+          16.8
+        ]
+      }
+    },
+    "multiprocess": {
+      "repeats": 3,
+      "cases": 202,
+      "exit": 0,
+      "wall": "12:13",
+      "part_seconds": {
+        "documents-lifecycle": [
+          36.4,
+          36.4,
+          36.5
+        ],
+        "documents-failures": [
+          25.9,
+          25.9,
+          25.9
+        ],
+        "frames": [
+          57.6,
+          57.6,
+          57.6
+        ],
+        "frame-paths": [
+          58.9,
+          59.1,
+          59.1
+        ],
+        "processes-core": [
+          22.8,
+          22.9,
+          22.9
+        ],
+        "processes-nested": [
+          39.6,
+          39.7,
+          39.7
+        ]
+      }
+    },
+    "was": {
+      "frame-paths_multiprocess": "56.6 to 56.7",
+      "frame-paths_single": "16.4 to 16.5"
+    },
+    "checks": {
+      "rustfmt --edition 2024 --check": 0,
+      "cargo clippy --no-deps -- -D warnings (isolated candidate, document-scope-multiprocess)": 0,
+      "py_compile runner and tests": 0,
+      "git diff --check": 0,
+      "runner unit tests": "26 passed, 166.3 s, exit 0"
+    }
+  },
+  "review_change": {
+    "issue": "The asserted outcome depends on an order: the discarded result's pipeline must leave self.pipelines (handle_pipeline_exited, on PipelineExited) before the failure, or contained_failed_frames reads its live load data, which holds the result, and drop_javascript_url_entry removes the entry. The first version guarded this only with the unload message and a 100 ms settle.",
+    "signal_search": "Source reading found no probe or delegate signal for a child pipeline's exit: handle_pipeline_exited sends DocumentLifecycle to the embedder only for a top-level pipeline, the frame_state, frame_load_data, frame_ids, and child_frames probes read browsing contexts' current pipelines, FlushForDocumentScopeProbe only answers on the embedder channel, and the engine error delegate reports nothing on a normal exit.",
+    "barrier": "Two pings through the frame's event loop. The constellation has one script channel (script_receiver) for all script threads. The frame's script thread sends DiscardDocument in the task of the unload listener (Document::unloading_cleanup_steps), before it can run the first ping's task and post the answer, so the constellation handles DiscardDocument (close_pipeline sends ExitPipeline to the frame's event loop) before it routes the first answer. The second ping is routed to the frame's event loop after ExitPipeline on the same channel. handle_msgs handles ExitPipeline (handle_exit_pipeline_msg sends PipelineExited) before the posted message's task runs, so the second answer reaches the constellation after PipelineExited. When the host sees the second answer, the result's pipeline has left self.pipelines. Source reading only; no engine change.",
+    "diagnostic": "A history length of 1 after the failure now fails first at 'Frame recovery removed the discarded entry (history length 1): the discarded pipeline was still in the failed event loop at the failure (the exit acknowledgment came after the failure, despite the ping barrier), or frame recovery read the entry's stored load data', so a lost order cannot pass for a regression of handle_discard_document. No run reached it.",
+    "flake_measurement": {
+      "final_build_isolated_runs": {
+        "single": "20 of 20 passed, all exit 0, 2.33 to 2.37 s after a cold first run of 5.02 s",
+        "multiprocess": "20 of 20 passed, all exit 0, 2.50 to 2.56 s"
+      },
+      "earlier_multiprocess_set": "an earlier set of 20 multiprocess runs on the final build also printed the case's PASS marker and the isolated summary in every log; its exit codes were not captured",
+      "scratch_without_barrier_or_settle": "a scratch build of the final fixture with the ping loop removed and no settle at all (not checked in, deleted) passed 20 of 20 in each mode, so the exit came before the failure in every run even with no wait",
+      "first_build_with_settle": "three isolated runs per mode and three runner repeats per mode passed"
+    }
+  }
+}
