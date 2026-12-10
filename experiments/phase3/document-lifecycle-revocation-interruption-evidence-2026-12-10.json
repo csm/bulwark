@@ -1,0 +1,149 @@
+{
+  "prediction": "Formed before the first run and before the case existed, after reading JavaScriptEvaluator::evaluate, take_revoked, and take_finished (servo/javascript_evaluator.rs), the DocumentLifecycle and FinishJavaScriptEvaluation arms of the embedder's message handler (servo/servo.rs), the constellation's LoadUrl arm, load_url, handle_activate_document_msg, change_session_history with unload_document and update_activity, handle_evaluate_javascript, and the FinishJavaScriptEvaluation check for a replaced pipeline, and in servo-script handle_evaluate_javascript with begin_active_evaluation, watch_evaluations, and the interrupt callback. Layout: a fresh view loads /revocation-interrupt-a on the fixture origin. A retained scoped reply is taken for that document (a). A scoped evaluation for a logs a console marker and spins for 10 seconds inside a try block whose catch and finally blocks add 100 and 1000 to window.mutations, with one increment before the loop and one after it. After the marker, with one evaluation pending and the view's scope still a, the embedder loads /revocation-interrupt-b from the frame site. Prediction: the embedder load goes straight to load_url, which makes a pipeline in a new event loop (a new content process in multiprocess mode) and sends nothing to the busy script thread, so the new document (b) activates while the loop spins. update_activity sends Active(Some(b)) to the host. take_revoked removes the running evaluation's callback, because its expected document is not b, and drops its execution permit. The delegate sees Active(Some(b)) before the callback runs, and the callback receives StaleDocument exactly once, in the same message, with no pending evaluation left. The dropped permit wakes the watcher of a's script thread, which requests an interrupt, so the loop ends without its catch or finally block and without the trailing increment. The script thread's late Cancelled reply finds no callback. The retained reply fails the host allocation check. b accepts a scoped evaluation. Back reactivates a in the same pipeline with a fresh identity, and window.mutations reads 1 there (only the increment before the loop), long before the 10-second loop could have ended. The identity a is stale, the callback is not called again, and no crash notice arrives. The case fits documents-lifecycle and adds about 1 to 2 seconds to it in multiprocess mode. Control: if take_revoked revoked pending evaluations only on Active(None) (close or crash recovery), the callback would not run at the activation, so the case fails at its check after the activation (the evaluation is still pending when b is active). The loop would then run to its end, and the constellation would turn the success into StaleDocument because a's pipeline was replaced, so only the timing of the callback and the interrupt distinguish the edit. No earlier case of documents-lifecycle fails under that edit, because the engine's own document check refuses their queued scoped requests at activation changes.",
+  "recorded_utc": "2026-12-10T15:29:16+00:00",
+  "scope": "Next step 29 of the handoff: interruption by lifecycle revocation of a running evaluation, from Next steps item 1. An embedder load activates a cross-site document while a scoped host evaluation spins in the old document. The host's take_revoked removes the evaluation's callback on the activation change and drops its permit, and the old script thread's watcher interrupts the loop. Choice of item: every interruption case closed the permit through the embedder's cancellation (take_cancelled), and every revocation case revoked work that had not started, which the script thread's execution check refuses on its own, so no case reached this path. The case needs two intercepted pages, no engine change, and no part split, and it fits documents-lifecycle, which holds the interruption cases and has about 43 seconds of headroom in multiprocess mode. The other remaining items ranked lower: frame history in a javascript: URL or about:blank parent needs a new layout and a failure path in a large frame function in frames or frame-paths (about 21 to 22 seconds of headroom); a Frame B whose current document runs in a third event loop is not a candidate (source reading, step 27); a discarded entry for the link and CSP sources or a popup with no URL reaches the same handle_discard_document line as the frame source; a top-level or a frame's evicted result in a failure path meets the recovery rule of step 27's or step 28's case; an eviction inside a nested frame or in a same-site frame takes step 26's trim_history rule; a kill during a page event handler or parser-run script is a near duplicate of step 24's timer case; and the fixture has no way to place a kill during IPC writes or at other places of the script thread.",
+  "provenance": "The file was created with only the prediction and recorded_utc fields, before the fixture case existed and before the first native run (sha256 887e7bd0a997f0cce33af2db34151a9e12bfc65f3f92713b95e702ae02a3b24b at that time). The fields below were added after the runs.",
+  "baseline": {
+    "head": "9a31b6e",
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "patch_changed": false
+  },
+  "prediction_held": true,
+  "new_cases": {
+    "documents-lifecycle": [
+      "lifecycle-revocation-interruption"
+    ],
+    "case_counts": {
+      "single_process_total": 118,
+      "was_single_process_total": 117,
+      "multiprocess_total": 203,
+      "was_multiprocess_total": 202,
+      "documents-lifecycle": 50,
+      "was_documents-lifecycle": 49
+    }
+  },
+  "layout": "A fresh view (about:blank) loads /revocation-interrupt-a on the fixture origin (https://bulwark.invalid), whose markup sets window.mutations to 0. The host takes a retained successful scoped reply ('before-revocation') with a ticket. A scoped evaluation for that document runs window.mutations++; console.log('s1-revocation-entered'); try { 10-second busy loop } catch { mutations += 100 } finally { mutations += 1000 }; mutations++. Its callback counts calls and records the delegate's active document at the call. After the console message the host requires no call, one pending evaluation, and the same active document, then loads https://frame-site.invalid/revocation-interrupt-b and drives the engine until the callback runs or the active document changes. Then it checks the revocation, rejects the retained reply, evaluates in the next document, goes back, and reads window.mutations in the first document. The case runs after uninterrupted-long-evaluation and before javascript-url-replacement in a view of its own. documents-lifecycle has no case gates.",
+  "observed": {
+    "first_run_passed": true,
+    "first_build": "The first build had the same case, whose summary reported only the time from the revocation to the revoked document's next result. It passed three direct runs of documents-lifecycle in single-process mode (10.5 s cold, then 5.55 and 5.56 s) and one in multiprocess mode (35.1 s). Its binary was replaced by the final build, after only the summary detail changed.",
+    "before_navigation": "no callback call, one pending evaluation, the active document unchanged, after the console marker",
+    "revocation": "the active document changed to the next document in another pipeline before the callback ran; the callback then had run exactly once, with StaleDocument, and had seen the next document already active in the delegate; no evaluation pending",
+    "retained_reply": "rejected by the host allocation check, allocation counter unchanged",
+    "next_document": "a scoped evaluation of String(window.marker) returned /revocation-interrupt-b",
+    "back": "a fresh identity in the first document's pipeline; window.mutations read 1 (only the increment before the loop), so the loop, its catch and finally blocks, and the trailing increment did not run; both older identities stale; the callback was not called again (its sender dropped); no evaluation pending; no crash notice",
+    "load_to_revocation_ms": {
+      "single_process": "5 to 6",
+      "multiprocess": "43 to 48"
+    },
+    "revocation_to_next_result_ms": {
+      "single_process": "7 to 9",
+      "multiprocess": "12 to 13"
+    },
+    "order": "The asserted outcome depends on the activation coming before the 10-second loop ends. The margin was about 200 times or more. A lost order fails at its own assertion, 'The running evaluation finished before the navigation revoked it (the 10-second loop ended first)'. No run reached it. The interrupt check has no race: the counter is read by an evaluation on the same script thread, which runs only after the loop has ended, interrupted or not. A queued second evaluation was left out of the case, because take_revoked drops two removed permits one after the other and the script thread could check the second permit before the host dropped it.",
+    "flake_measurement": {
+      "method": "documents-lifecycle has no case gates, so S1_ONLY_CASE cannot isolate the case. The whole part ran 20 times in each mode as direct runs of the final binary.",
+      "single": "20 of 20 passed, all exit 0, each with the 50-case summary; 5.57 to 5.70 s of wall time after a cold first run of 8.38 s",
+      "multiprocess": "20 of 20 passed, all exit 0, each with the 50-case summary; 36.29 to 36.65 s of wall time"
+    }
+  },
+  "control": {
+    "id": "activation-keeps-running-evaluation",
+    "diff": "experiments/phase3/controls/activation-keeps-running-evaluation.diff",
+    "diff_sha256": "c9d61fb6b6e838d4a27ce4961dc16e6d263824e490dac4ab0f9544a755aa704d",
+    "edit": "take_revoked: an activation change no longer revokes the view's scoped evaluations for another document; only Active(None) revokes",
+    "control_mode_alone": "1 of 1 passed, two runs, exit 0, 70.7 s: in both modes documents-lifecycle failed at 'Activation of the next page did not revoke the running evaluation (calls 0, pending 1)' after the 19 earlier cases passed, as predicted",
+    "other_parts": "Direct runs of the same control binary (sha256 5b4f58a40a39d09f5e3134c268d8843a2bd1c348a8ceb8e8f305ba7512d992d9) passed documents-failures, frames, and frame-paths in single-process mode and those three, processes-core, and processes-nested in multiprocess mode, each exit 0 with its full summary, so this case is the only one that detects the edit. Other cases' pending scoped requests meet the engine's own document check at execution and still receive StaleDocument.",
+    "full_control_mode": "On the final build, the full control mode passed: 19 of 19 controls, 80 runs, exit 0, 20:48 of wall time, each case failing at its named assertion."
+  },
+  "not_checked": [
+    "a close of the view or a final handle release during a running evaluation (Active(None) and notify_document_scope_released revoke through the same permit drop, but no case runs them during an evaluation)",
+    "an unscoped evaluation (an activation change does not revoke it)",
+    "a revocation during result serialization (a getter)",
+    "a same-site navigation (its pipeline shares the busy event loop, so the next document cannot activate before the loop ends)",
+    "exit and kill variants",
+    "the watcher's state and the script thread's late Cancelled reply (no probe reads them; the interrupt is read through window.mutations after back)"
+  ],
+  "native_runs": {
+    "binary_sha256": "3f9da6a72b2356d862b8e076e8b329a2091c85d81905e7994f4f085d334e6bd3",
+    "fixture_sha256": "a9c4e9eceb2f425243768fadd00e931474819bb54b922d52c524357bc3cf015e",
+    "preparation": "fresh preparation of the final fixture, patch applied with -F 0 (exit 0); the step 28 preparation is target/phase3-document-backend-step28-old and its binary target/bulwark-experiment-e4-step28; the step 27 preparation and binary were deleted",
+    "build_seconds": 48,
+    "single_process": {
+      "repeats": 3,
+      "cases": 118,
+      "exit": 0,
+      "wall": "2:21",
+      "part_seconds": {
+        "documents-lifecycle": [
+          5.7,
+          5.71,
+          5.63
+        ],
+        "documents-failures": [
+          5.6,
+          5.65,
+          5.56
+        ],
+        "frames": [
+          16.34,
+          16.39,
+          16.4
+        ],
+        "frame-paths": [
+          16.81,
+          16.8,
+          16.8
+        ]
+      }
+    },
+    "multiprocess": {
+      "repeats": 3,
+      "cases": 203,
+      "exit": 0,
+      "wall": "12:12",
+      "part_seconds": {
+        "documents-lifecycle": [
+          36.2,
+          36.45,
+          36.47
+        ],
+        "documents-failures": [
+          25.89,
+          25.93,
+          25.86
+        ],
+        "frames": [
+          57.47,
+          57.61,
+          57.54
+        ],
+        "frame-paths": [
+          59.07,
+          59.04,
+          59.05
+        ],
+        "processes-core": [
+          22.8,
+          22.77,
+          22.83
+        ],
+        "processes-nested": [
+          39.69,
+          39.7,
+          39.64
+        ]
+      }
+    },
+    "was": {
+      "documents-lifecycle_multiprocess": "36.4 to 36.5",
+      "documents-lifecycle_single": "5.7 to 5.9"
+    },
+    "checks": {
+      "rustfmt --edition 2024 --check": 0,
+      "cargo clippy --no-deps -- -D warnings (isolated candidate, document-scope-multiprocess)": 0,
+      "py_compile runner and tests": 0,
+      "git diff --check": 0,
+      "runner unit tests": "26 passed, 162.0 s, exit 0"
+    }
+  }
+}

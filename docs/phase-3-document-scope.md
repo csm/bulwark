@@ -367,7 +367,7 @@ A timer or promise job of the interrupted script cannot call a host-bound callba
 The callback and the evaluation id live only in the host and in one engine reply message. No page API names either.
 Producing the refusal would need a contrived engine change, such as a test-only page function that sends a second reply for a chosen id.
 The fixture records the nearest evidence instead: the page's timer and promise reaction run, and the host still sees exactly one delivery and no allocation for the interrupted evaluation.
-Interruption by lifecycle revocation of a running evaluation, which delivers `StaleDocument` instead of `Cancelled`, has no fixture either. The embedder's cancellation is the only host action that the fixture uses to interrupt.
+Interruption by lifecycle revocation of a running evaluation, which delivers `StaleDocument` instead of `Cancelled`, had no fixture either, because the embedder's cancellation was the only host action that the fixture used to interrupt. Next step 29 added one: see [Lifecycle revocation of a running evaluation](#lifecycle-revocation-of-a-running-evaluation).
 The page's own console messages are page-owned work that reaches a host delegate. They are not tied to the evaluation, and the contract does not revoke them.
 
 The negative control makes cancellation of one evaluation drop every pending evaluation of its view.
@@ -376,6 +376,35 @@ The queued evaluation then loses its callback and its permit, so the fixture rep
 In its own preparation of the unchanged patch, `documents` failed there in all six runs, three in each mode, with exit status 1, after 16 markers had passed, `interruption-revokes-host-work` among them.
 `frames`, `frame-paths`, and `processes` passed in all six runs.
 `interruption-revokes-host-work` has no control. The edits that would fail it are changes of the engine's interrupt flag or of the single-delivery removal, and existing cases detect those first.
+
+## Lifecycle revocation of a running evaluation
+
+The interruption cases above close a running evaluation's permit through the embedder's cancellation only. The other way to close it is lifecycle revocation. No case covered it while the evaluation ran.
+The source reading found this path:
+
+- An embedder load goes straight to `load_url`. For another site, `new_pipeline` makes a pipeline in a new event loop (and a new content process in multiprocess mode). Nothing is sent to the busy script thread of the current document.
+- The new document sends `ActivateDocument`. `change_session_history` sends `UnloadDocument` to the old pipeline and calls `update_activity`, which sends `Active(Some(next))` to the embedder. Neither waits for the old script thread.
+- In the embedder, `take_revoked` removes each pending evaluation of the view whose expected document is not the new one. Removal drops the evaluation's permit. The delegate receives the event first, and `deliver_revoked` then gives each removed callback `StaleDocument`.
+- On the old script thread, the watcher sees the closed permit and requests an interrupt. The interrupt ends the evaluation without its `catch` or `finally` block, and the script thread reports `Cancelled`, which finds no callback.
+- The constellation also turns a success from a replaced pipeline into `StaleDocument`. So the callback's error alone does not show the revocation. Only its timing and the interrupt do.
+
+The prediction was written to the new evidence file before the case existed and before the first run (sha256 `887e7bd0…`, with only its `prediction` and `recorded_utc` fields). It held, for the case and for the control.
+
+`lifecycle-revocation-interruption` is a shared case in `documents-lifecycle`, after `uninterrupted-long-evaluation` and before `javascript-url-replacement`. It uses a view of its own, and `documents-lifecycle` has no case gates. The case shows the path with these steps:
+
+- The view loads `/revocation-interrupt-a` on the fixture origin. The host takes a retained successful reply for that document.
+- A scoped evaluation for the document adds 1 to `window.mutations`, logs `s1-revocation-entered`, and spins for 10 seconds in a `try` block. Its `catch` block adds 100, its `finally` block adds 1000, and one more increment follows the block.
+- After the console message, the host requires no callback call, one pending evaluation, and the same active document. Then it loads `/revocation-interrupt-b` from the frame site.
+- The host drives the engine until the callback runs or the active document changes. If the callback ran first, the case fails at "The running evaluation finished before the navigation revoked it (the 10-second loop ended first)". No run reached it.
+- The next document must be active in another pipeline. The callback must have run once, with `StaleDocument`, and it must have seen the next document already active in the delegate. No evaluation stays pending. Otherwise the case fails at "Activation of the next page did not revoke the running evaluation". The retained reply must fail the allocation check, and the next document must accept a scoped evaluation.
+- Back must reach the first document in its own pipeline with a fresh identity. Its script thread answers only after the loop has ended, so `window.mutations` there shows whether the interrupt worked. It must read `1` ("Lifecycle revocation did not interrupt the running evaluation" otherwise). Both older identities are stale, the callback is not called again, and the view has no crash notice.
+
+The case passed on its first native run in both modes. On the final build, the whole `documents-lifecycle` part ran 20 times in each mode, because the part has no case gates. 20 of 20 passed in each mode, all with exit 0. The case reported 5 to 6 ms from the load to the revocation and 7 to 9 ms from the revocation to the revoked document's next result in single-process mode, and 44 to 48 ms and 12 to 13 ms in multiprocess mode. The runner's three repeats in each mode reported the same ranges, with 43 ms once in multiprocess mode. So the next document activated about 200 times sooner than the loop could end, and the revoked document answered within milliseconds, not after the loop. The case adds no measurable time to the part.
+
+Control `activation-keeps-running-evaluation` changes one condition in `take_revoked`: only `Active(None)` revokes, so an activation change no longer revokes the view's scoped evaluations. In the control mode, `documents-lifecycle` then fails at "Activation of the next page did not revoke the running evaluation (calls 0, pending 1)" in both modes, after the 19 earlier cases of the part pass. The same control binary passed every other part in direct runs (`documents-failures`, `frames`, and `frame-paths` in single-process mode, and those three, `processes-core`, and `processes-nested` in multiprocess mode, each exit 0). So no other case detects the edit. Pending scoped requests of other cases meet the engine's own document check at execution, so they still receive `StaleDocument` without the host's revocation.
+
+The case does not cover a close of the view or final handle release during a running evaluation, an evaluation that is not scoped (activation does not revoke it), a same-site navigation (its pipeline shares the busy event loop, so the next document cannot activate before the loop ends), or a revocation during result serialization.
+The [evidence](../experiments/phase3/document-lifecycle-revocation-interruption-evidence-2026-12-10.json) has the prediction, the observations, the control runs, the hashes, and the runs.
 
 ## Content-process failure audit
 
@@ -2948,7 +2977,7 @@ Effects that already occurred remain.
 Page timers and promise jobs can still run.
 Explicit cancellation preserves the active document and other evaluations.
 If lifecycle revocation closes the permit, the host callback receives `StaleDocument`.
-The local fixtures cover explicit cancellation in both process modes. [Active JavaScript interruption](#active-javascript-interruption) [Interruption of host-bound work](#interruption-of-host-bound-work)
+The local fixtures cover explicit cancellation in both process modes, and revocation by the activation of a cross-site document while an evaluation runs. [Active JavaScript interruption](#active-javascript-interruption) [Interruption of host-bound work](#interruption-of-host-bound-work) [Lifecycle revocation of a running evaluation](#lifecycle-revocation-of-a-running-evaluation)
 
 **Host scope.** The host must bind each ticket to the view, document identity, and activation generation at admission.
 Before it allocates a node or subscription, the host must check that the ticket is live and that the reply matches the current scope.
@@ -2978,7 +3007,7 @@ Upstream review must settle permit allocation and watcher startup failures, plus
 The patch completes shutdown before it propagates a panic during revocation, which can bypass the loss report. [Engine patch](../experiments/phase3/patches/servo-0.7-document-scope.patch) [S1 integration contract](phase-3-mechanisms.md#s1-engine-document-identity-and-scoped-evaluation)
 
 The backend fixture polls the event loop and leaves idle wakeup and the failed-send signal without direct evidence.
-Lifecycle revocation of a running evaluation, termination during IPC writes, a close of a view during the kill-during-JavaScript layout, a close order that makes the constellation handle the close request before the lifeline error of a dead child, other teardown timing, and backend child cleanup also lack fixtures. [Fixture](../experiments/e4-dom-channel/src/document_scope.rs) [Polling loop](../experiments/e4-dom-channel/src/main.rs) [Remaining requirements](#remaining-requirements)
+Revocation of a running evaluation by a close or a final handle release, termination during IPC writes, a close of a view during the kill-during-JavaScript layout, a close order that makes the constellation handle the close request before the lifeline error of a dead child, other teardown timing, and backend child cleanup also lack fixtures. [Fixture](../experiments/e4-dom-channel/src/document_scope.rs) [Polling loop](../experiments/e4-dom-channel/src/main.rs) [Remaining requirements](#remaining-requirements)
 
 ## Regression scope
 
@@ -3011,6 +3040,7 @@ Fixture markers establish test order, without authentication claims.
 | Interruption revokes host work | One `Cancelled` callback and no allocation for the interrupted evaluation. The page's microtask and timer ran, no second delivery followed, and scope is unchanged. A later reply allocates once. |
 | Interruption spares siblings | An evaluation queued behind the interrupted one, and one that its callback submits, keep their callbacks and replies. Each reply passes the allocation check. |
 | Uninterrupted long evaluation | A 300-millisecond loop with an open permit completes successfully. |
+| Lifecycle revocation interruption | A cross-site embedder load activates the next document while a scoped evaluation spins. The callback receives `StaleDocument` once, after the host sees the activation, and no evaluation stays pending. Back reaches the first document in its own pipeline, where only the increment before the loop ran. |
 | Reload | Reload replaces the identity and rejects the previous scope. |
 | History | Reactivation assigns a fresh incarnation. An old request cannot mutate the restored document. The host rejects the old successful reply. |
 | Redirect | A real HTTP 302 reaches the final fixture. The host rejects the departed reply, and the engine rejects its old scope. |
@@ -3102,7 +3132,7 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents-lifecycle` (49 cases), `documents-failures` (22), `frames` (23), and `frame-paths` (23), in that order.
+Both modes run `documents-lifecycle` (50 cases), `documents-failures` (22), `frames` (23), and `frame-paths` (23), in that order.
 Multiprocess mode then runs `processes-core` (38) and `processes-nested` (47).
 The 2026-12-06 part split divided two parts that had reached about 59 and 62 seconds of their 80-second multiprocess deadline.
 `documents-lifecycle` holds the cases through `inherited-sandbox-csp-crash-reload`: lifecycle, host gate, cancellation, interruption, history, parser open, crash recovery history, and inherited sandboxing.
@@ -3112,7 +3142,7 @@ The 2026-12-06 part split divided two parts that had reached about 59 and 62 sec
 Earlier sections of this document name the single `documents` and `processes` parts that existed when they were written.
 The `frames`, `frame-paths`, `processes-core`, `processes-nested`, and `documents-failures` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 117 cases. Multiprocess mode runs 202 cases.
+Each repeat must cover each case once. Single-process mode runs 118 cases. Multiprocess mode runs 203 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -3251,12 +3281,17 @@ The [evidence](../experiments/phase3/document-frame-sandboxed-discard-evidence-2
 
 ## Local evidence
 
-The [frame discarded result failure evidence](../experiments/phase3/document-frame-discarded-javascript-url-failure-evidence-2026-12-09.json) records this checkpoint, from `be17409`. The engine patch is unchanged (hash `bb0ebd07…`). The fixture, the runner, its tests, and the control manifest changed.
+The [lifecycle revocation interruption evidence](../experiments/phase3/document-lifecycle-revocation-interruption-evidence-2026-12-10.json) records this checkpoint, from `9a31b6e`. The engine patch is unchanged (hash `bb0ebd07…`). The fixture, the runner, its tests, and the control manifest changed.
+It adds one shared case in `documents-lifecycle`, `lifecycle-revocation-interruption`, for a scoped evaluation that runs while a cross-site document activates, and records one control, `activation-keeps-running-evaluation`. See [Lifecycle revocation of a running evaluation](#lifecycle-revocation-of-a-running-evaluation). The runner expects 50 cases in `documents-lifecycle` (was 49), 118 in single-process mode (was 117), and 203 in multiprocess mode (was 202).
+The native runs passed on the host in three repeats of each mode, on the final build (binary `3f9da6a7…`, fixture `a9c4e9ec…`). The control mode passed `activation-keeps-running-evaluation` alone (two runs), and then all 19 controls (80 runs, exit 0, 20:48) with the changed manifest.
+Part times in seconds by runner elapsed time: multiprocess `documents-lifecycle` 36.2 to 36.5 (was 36.4 to 36.5), `documents-failures` 25.9, `frames` 57.5 to 57.6, `frame-paths` 59.0 to 59.1, `processes-core` 22.8, and `processes-nested` 39.6 to 39.7, each against an 80-second fixture deadline. Single-process `documents-lifecycle` 5.6 to 5.7 (was 5.7 to 5.9), `documents-failures` 5.6 to 5.7, `frames` 16.3 to 16.4, and `frame-paths` 16.8, each against 30. All 26 runner tests passed.
+
+The [frame discarded result failure evidence](../experiments/phase3/document-frame-discarded-javascript-url-failure-evidence-2026-12-09.json) records the previous checkpoint, from `be17409`. The engine patch is unchanged (hash `bb0ebd07…`). The fixture, the runner, its tests, and the control manifest changed.
 It adds one shared case in `frame-paths`, `frame-javascript-url-discarded-failure`, for a cross-site frame's `javascript:` URL result that the engine discards before a failure of the frame's event loop, and records no new control: the existing `discard-keeps-javascript-result` has a third run for it. See [Discarded JavaScript URL entry in a frame's failure path](#discarded-javascript-url-entry-in-a-frames-failure-path). The runner expects 23 cases in `frame-paths` (was 22), 117 in single-process mode (was 116), and 202 in multiprocess mode (was 201).
 The native runs passed on the host in three repeats of each mode, on the final build (binary `e3920229…`, fixture `cff11067…`), which orders the failure with two pings. The control mode passed over all 18 controls (78 runs) with the changed manifest on the first build (fixture `de83f1d9…`, with a 100-millisecond settle in place of the pings), and `discard-keeps-javascript-result` alone passed again on the final build.
 Part times in seconds by runner elapsed time: multiprocess `documents-lifecycle` 36.4 to 36.5, `documents-failures` 25.9, `frames` 57.6, `frame-paths` 58.9 to 59.1 (was 56.6 to 56.7), `processes-core` 22.8 to 22.9, and `processes-nested` 39.6 to 39.7, each against an 80-second fixture deadline. Single-process `documents-lifecycle` 5.7 to 5.9, `documents-failures` 5.6, `frames` 16.3 to 16.4, and `frame-paths` 16.8 to 16.9 (was 16.4 to 16.5), each against 30. All 26 runner tests passed.
 
-The [discarded result failure evidence](../experiments/phase3/document-discarded-javascript-url-failure-evidence-2026-12-09.json) records the previous checkpoint, from `3ea68d4`. The engine patch is unchanged (hash `bb0ebd07…`). The fixture, the runner, its tests, and the control manifest changed.
+The [discarded result failure evidence](../experiments/phase3/document-discarded-javascript-url-failure-evidence-2026-12-09.json) records an earlier checkpoint, from `3ea68d4`. The engine patch is unchanged (hash `bb0ebd07…`). The fixture, the runner, its tests, and the control manifest changed.
 It adds one shared case in `frames`, `javascript-url-discarded-failure`, for a top-level `javascript:` URL result that the engine discards before a failure of the view, and records no new control: the existing `discard-keeps-javascript-result` has a second run for it. See [Discarded JavaScript URL entry in a failure path](#discarded-javascript-url-entry-in-a-failure-path). The runner expects 23 cases in `frames` (was 22), 116 in single-process mode (was 115), and 201 in multiprocess mode (was 200).
 The native runs passed on the host in three repeats of each mode, on one build (binary `9ebdd031…`, fixture `5b42c93d…`). The control mode passed over all 18 controls (76 runs) with the changed fixture and manifest.
 Part times in seconds by runner elapsed time: multiprocess `documents-lifecycle` 35.6 to 36.2, `documents-failures` 25.7 to 25.9, `frames` 57.4 to 57.6 (was 55.6), `frame-paths` 56.6 to 56.7, `processes-core` 22.8, and `processes-nested` 39.6 to 39.8, each against an 80-second fixture deadline. Single-process `documents-lifecycle` 5.6, `documents-failures` 5.6, `frames` 16.3 (was 16.1 to 16.2), and `frame-paths` 16.4 to 16.5, each against 30. All 26 runner tests passed.
@@ -3832,7 +3867,7 @@ A `javascript:` URL document at a popup's `about:blank` now has evidence: its cr
 Crash recovery now removes an inactive `javascript:` URL history entry, at the top level and in a frame's history. History eviction and document discard now drop the result from the entry's load data, as the owner decided on 2026-12-06, so back fetches the entry's own URL. Shared cases cover an evicted top-level result, a discarded result in a cross-site frame, a frame's evicted result, a discarded top-level result that a later failure of the view meets, and a frame's discarded result that a later failure of the frame meets. Recovery keeps the last two entries, because discard already dropped their result. An evicted result in a failure path has no fixture.
 Failed `about:blank` views rely on the product's native error state.
 Shared-process views now have exit, kill, close, and one ordered close-kill race. Other teardown orders remain untested.
-The owner decided on 2026-11-30 that work which an interrupted script scheduled may still run. Two fixtures cover the decision. A page timer's call to a host callback of the evaluation has no fixture. See [Interruption of host-bound work](#interruption-of-host-bound-work).
+The owner decided on 2026-11-30 that work which an interrupted script scheduled may still run. Two fixtures cover the decision. A page timer's call to a host callback of the evaluation has no fixture. One case interrupts a running evaluation by lifecycle revocation, when a cross-site document activates. A close or a final handle release during a running evaluation has no fixture. [Lifecycle revocation of a running evaluation](#lifecycle-revocation-of-a-running-evaluation) See [Interruption of host-bound work](#interruption-of-host-bound-work).
 Constellation loss now has single-process and multiprocess evidence from the local fixture configuration. Its local shutdown contract needs upstream review.
 A view that fails before its first document cannot recover. The owner decided that the product shows a native error state until the user recovers or kills the buffer.
 The owner accepted the upstream recovery that replaces a healthy active document when its pending navigation fails.

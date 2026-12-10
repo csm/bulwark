@@ -1,0 +1,16 @@
+--- a/sources/servo/javascript_evaluator.rs
++++ b/sources/servo/javascript_evaluator.rs
+@@ -147,12 +147,7 @@
+             .pending_evaluations
+             .iter()
+             .filter_map(|(id, pending)| {
+-                (pending.webview_id == webview_id
+-                    && (active.is_none()
+-                        || pending
+-                            .expected_document
+-                            .is_some_and(|expected| Some(expected) != active)))
+-                .then_some(*id)
++                (pending.webview_id == webview_id && active.is_none()).then_some(*id)
+             })
+             .collect();
+         ids.into_iter()

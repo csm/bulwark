@@ -759,6 +759,30 @@
           "expect": "Back to the discarded first entry"
         }
       ]
+    },
+    {
+      "id": "activation-keeps-running-evaluation",
+      "diff": "activation-keeps-running-evaluation.diff",
+      "steps": [
+        29
+      ],
+      "evidence": [
+        "document-lifecycle-revocation-interruption-evidence-2026-12-10.json"
+      ],
+      "edit": "take_revoked: an activation change no longer revokes the view's scoped evaluations for another document; only Active(None) revokes",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "lifecycle-revocation-interruption",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "after": "uninterrupted-long-evaluation",
+          "expect": "Activation of the next page did not revoke the running evaluation"
+        }
+      ]
     }
   ],
   "not_moved": [

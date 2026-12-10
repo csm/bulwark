@@ -13473,6 +13473,138 @@ fn cross_origin_history(
     Ok(())
 }
 
+const REVOCATION_FIRST: &str = "/revocation-interrupt-a";
+const REVOCATION_NEXT: &str = "/revocation-interrupt-b";
+
+// Lifecycle revocation of a running evaluation. An embedder load of another site makes a pipeline
+// in a new event loop without a message to the busy script thread, so the next document activates
+// while the evaluation spins. The host then removes the evaluation's callback, which closes its
+// permit, and the script thread's watcher interrupts the loop. The console marker only orders the
+// fixture; it grants no host authority. Returns the time from the load to the revocation, and from
+// the revocation to the next result of the revoked document.
+fn lifecycle_revocation_interruption(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+) -> Result<(Duration, Duration)> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context)
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    load(servo, &view, deadline, REVOCATION_FIRST)?;
+    let first = identity(servo, &view, deadline)?;
+    let ticket = delegate.ticket(first)?;
+    let retained = scoped(servo, &view, deadline, first, "'before-revocation'")?;
+    ensure!(retained.is_ok(), "Expected a retained successful reply");
+
+    // The loop runs long enough for the next document to activate first. If it ends first, the
+    // callback runs before the activation and the check below names that order.
+    let calls = Rc::new(Cell::new(0));
+    let seen_active = Rc::new(Cell::new(None));
+    let (sender, running_reply) = mpsc::channel();
+    let (callback_calls, callback_seen, callback_delegate) =
+        (calls.clone(), seen_active.clone(), delegate.clone());
+    view.evaluate_javascript_in_document(
+        first,
+        "window.mutations++;console.log('s1-revocation-entered');\
+         try{const end=Date.now()+10000;while(Date.now()<end){}}\
+         catch(e){window.mutations+=100}finally{window.mutations+=1000}\
+         window.mutations++;'must-not-finish'",
+        move |result| {
+            callback_calls.set(callback_calls.get() + 1);
+            callback_seen.set(callback_delegate.active.get());
+            let _ = sender.send(result);
+        },
+    );
+    wait_console(servo, &delegate, deadline, "s1-revocation-entered")?;
+    ensure!(
+        calls.get() == 0
+            && view.pending_evaluations_for_document_scope_probe() == 1
+            && delegate.active.get() == Some(first),
+        "The running evaluation was not pending in an active scope before the navigation"
+    );
+
+    let loaded = Instant::now();
+    view.load(url::Url::parse(&format!(
+        "{FRAME_ORIGIN}{REVOCATION_NEXT}"
+    ))?);
+    drive_until(servo, deadline, || {
+        calls.get() > 0 || delegate.active.get() != Some(first)
+    })?;
+    let revoked = Instant::now();
+    if delegate.active.get() == Some(first) {
+        let early = running_reply.try_recv();
+        anyhow::bail!(
+            "The running evaluation finished before the navigation revoked it (the 10-second loop ended first): {early:?}"
+        );
+    }
+    let next = delegate
+        .active
+        .get()
+        .context("The navigation revoked the view without a next document")?;
+    ensure!(
+        next != first && next.pipeline_id() != first.pipeline_id(),
+        "The next document reused the running evaluation's pipeline"
+    );
+    ensure!(
+        calls.get() == 1,
+        "Activation of the next page did not revoke the running evaluation (calls {}, pending {})",
+        calls.get(),
+        view.pending_evaluations_for_document_scope_probe()
+    );
+    stale(running_reply.try_recv()?)?;
+    ensure!(
+        seen_active.get() == Some(next),
+        "The revoked callback ran before the host saw the activation: {:?}",
+        seen_active.get()
+    );
+    ensure!(
+        view.pending_evaluations_for_document_scope_probe() == 0,
+        "Revocation retained the running evaluation"
+    );
+    delegate.reject(ticket, retained)?;
+    wait_marker(servo, &view, deadline, REVOCATION_NEXT)?;
+    text(
+        scoped(servo, &view, deadline, next, "String(window.marker)")?,
+        next,
+        REVOCATION_NEXT,
+    )?;
+
+    // Back reaches the revoked document in its own pipeline. Its script thread answers only after
+    // the loop has ended, so the counter shows whether the loop was interrupted.
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    wait_marker(servo, &view, deadline, REVOCATION_FIRST)?;
+    let back = identity(servo, &view, deadline)?;
+    ensure!(back != first && back != next, "Back revived an old scope");
+    ensure!(
+        back.pipeline_id() == first.pipeline_id(),
+        "Back did not retain the revoked document's pipeline"
+    );
+    let counter = scoped(servo, &view, deadline, back, "String(window.mutations)")?;
+    let elapsed = revoked.elapsed();
+    text(counter, back, "1").context(
+        "Lifecycle revocation did not interrupt the running evaluation (expected only the increment before the loop)",
+    )?;
+    stale(scoped(servo, &view, deadline, first, "'obsolete'")?)?;
+    stale(scoped(servo, &view, deadline, next, "'obsolete'")?)?;
+    ensure!(
+        matches!(
+            running_reply.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ) && calls.get() == 1
+            && view.pending_evaluations_for_document_scope_probe() == 0
+            && delegate.active.get() == Some(back)
+            && !delegate.crashed.get(),
+        "The revoked evaluation's callback ran again, work stayed pending, or the view crashed"
+    );
+    Ok((revoked - loaded, elapsed))
+}
+
 // Replace a same-origin child document without changing the top-level scope.
 fn srcdoc_replacement(
     servo: &Servo,
@@ -15009,6 +15141,14 @@ fn run_documents_lifecycle(multiprocess: bool) -> Result<()> {
     println!(
         "S1 uninterrupted-long-evaluation: PASS ({} ms loop completed with an open permit)",
         long_elapsed.as_millis()
+    );
+
+    let (activation, revocation_elapsed) =
+        lifecycle_revocation_interruption(&servo, context.clone(), deadline)?;
+    println!(
+        "S1 lifecycle-revocation-interruption: PASS (StaleDocument after activation, loop and finally terminated, {} ms from the load to the revocation, {} ms to the revoked document's next result)",
+        activation.as_millis(),
+        revocation_elapsed.as_millis()
     );
 
     // A non-string JavaScript URL preserves the document. A string result replaces it.
@@ -18569,7 +18709,7 @@ fn process_nested_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_LIFECYCLE_CASES: usize = 49;
+const DOCUMENT_LIFECYCLE_CASES: usize = 50;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 23;
 const FRAME_PATH_CASES: usize = 23;

@@ -215,6 +215,7 @@ Three new cases cover queued mutations, cancellation after execution, and callba
 A per-script-thread watcher now interrupts running JavaScript when its permit closes.
 Four new cases cover a running loop, a serialization getter, scheduled work, and an uninterrupted control.
 Interruption cannot undo earlier effects or revoke promise reactions and timers that the script already scheduled. The owner's 2026-11-30 decision accepts that, and two further cases check that interruption revokes only the interrupted evaluation's host callback and reply.
+One more case closes the permit through lifecycle revocation: a cross-site document activates while a scoped evaluation runs, the callback receives `StaleDocument`, and the watcher interrupts the loop.
 Both process modes pass queued cancellation and active interruption.
 The process audit found that child reaping alone left host scope and callbacks live until another send failed.
 The experimental patch now connects the process lifeline to scope revocation and callback cleanup.
