@@ -34,6 +34,7 @@ DOCUMENT_LIFECYCLE_CASES = {
     "serialization-interruption", "interrupted-scheduled-work", "interruption-revokes-host-work",
     "interruption-spares-sibling-evaluations", "uninterrupted-long-evaluation",
     "lifecycle-revocation-interruption", "close-release-interruption",
+    "opener-close-spares-popup-evaluation",
     "javascript-url-replacement", "reload", "history", "parser-open-guard",
     "parser-active-open-reset", "parser-timer-open-reset", "parser-child-open-reset",
     "parser-blocking-open-reset", "srcdoc-replacement", "cross-origin-history", "redirect",

@@ -831,6 +831,30 @@
           "expect": "Final release of the view did not revoke the running evaluation before it returned"
         }
       ]
+    },
+    {
+      "id": "release-revokes-every-view",
+      "diff": "release-revokes-every-view.diff",
+      "steps": [
+        31
+      ],
+      "evidence": [
+        "document-lifecycle-opener-close-evidence-2026-12-10.json"
+      ],
+      "edit": "Drop of the last WebView handle: takes every view's pending evaluations (take_all) in place of the dropped view's own, so a release revokes other views' running evaluations",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "opener-close-spares-popup-evaluation",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "after": "close-release-interruption",
+          "expect": "Final release of the opener revoked or ended the popup's running evaluation"
+        }
+      ]
     }
   ],
   "not_moved": [

@@ -1,0 +1,14 @@
+--- a/sources/servo/webview.rs
++++ b/sources/servo/webview.rs
+@@ -148,10 +148,7 @@
+             .constellation_proxy()
+             .send(EmbedderToConstellationMessage::CloseWebView(self.id));
+         self.servo.paint_mut().remove_webview(self.id);
+-        let callbacks = self
+-            .servo
+-            .javascript_evaluator_mut()
+-            .take_revoked(self.id, embedder_traits::DocumentLifecycle::Active(None));
++        let callbacks = self.servo.javascript_evaluator_mut().take_all();
+         // A final handle cannot be reconstructed. Notify host scope state without a view.
+         let mut first_panic = None;
+         crate::javascript_evaluator::attempt_revocation(&mut first_panic, || {

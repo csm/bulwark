@@ -217,6 +217,7 @@ Four new cases cover a running loop, a serialization getter, scheduled work, and
 Interruption cannot undo earlier effects or revoke promise reactions and timers that the script already scheduled. The owner's 2026-11-30 decision accepts that, and two further cases check that interruption revokes only the interrupted evaluation's host callback and reply.
 One more case closes the permit through lifecycle revocation: a cross-site document activates while a scoped evaluation runs, the callback receives `StaleDocument`, and the watcher interrupts the loop.
 Another case closes it by the close of a view and by the release of its last handle: a popup's evaluation spins in its opener's script thread, and the opener answers before the loop's end time.
+A last case checks the other side: when the opener of such a popup closes or is released, the revocation takes only the opener's own evaluations, so the popup's evaluation runs to its end and delivers its result.
 Both process modes pass queued cancellation and active interruption.
 The process audit found that child reaping alone left host scope and callbacks live until another send failed.
 The experimental patch now connects the process lifeline to scope revocation and callback cleanup.
