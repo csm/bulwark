@@ -218,6 +218,7 @@ Interruption cannot undo earlier effects or revoke promise reactions and timers 
 One more case closes the permit through lifecycle revocation: a cross-site document activates while a scoped evaluation runs, the callback receives `StaleDocument`, and the watcher interrupts the loop.
 Another case closes it by the close of a view and by the release of its last handle: a popup's evaluation spins in its opener's script thread, and the opener answers before the loop's end time.
 A last case checks the other side: when the opener of such a popup closes or is released, the revocation takes only the opener's own evaluations, so the popup's evaluation runs to its end and delivers its result.
+The close case failed once in 54 multiprocess runs of its part (step 31). An instrumented scratch build did not reproduce the failure in 220 runs, so the cause is not established and the mechanism is unchanged (see [Close-case flake diagnosis](phase-3-document-scope.md#close-case-flake-diagnosis)).
 Both process modes pass queued cancellation and active interruption.
 The process audit found that child reaping alone left host scope and callbacks live until another send failed.
 The experimental patch now connects the process lifeline to scope revocation and callback cleanup.

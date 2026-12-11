@@ -1,0 +1,201 @@
+{
+  "scope": "Next step 32 of the handoff: a diagnosis of the intermittent failure that step 31 recorded in the existing close-release-interruption case (close variant, multiprocess mode). The case, the engine patch, the fixture, the runner, and the control manifest did not change. This file holds the evidence of the diagnosis only.",
+  "cross_reference": {
+    "step_31_evidence": "document-lifecycle-opener-close-evidence-2026-12-10.json",
+    "step_31_evidence_sha256": "9b6c90afea17ff7024e77ed0f62d49c67206a72919e7e9f327396995e904e0b0",
+    "step_31_field": "observed.existing_case_failure",
+    "step_31_content_unchanged": true,
+    "step_30_evidence": "document-lifecycle-close-interruption-evidence-2026-12-10.json"
+  },
+  "prediction_note": "No prediction file was written before the runs of this step, because the step did not change the patch and the method step that requires a prediction applies to a fix. The hypotheses were those of step 31 (a lost or late disconnect notice of the permit over ipc-channel in the content process, or a skipped or lost watcher interrupt request) and the four others that the step's task listed (begin_active_evaluation returned no watch because state.active was still set, the watcher served an earlier permit, the interrupt was requested but consumed or ignored, the permit sender was kept alive elsewhere). The observations below were not compared with a recorded prediction.",
+  "baseline": {
+    "head": "5b71d04",
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "patch_changed": false,
+    "pins_changed": false,
+    "ipc_channel": "0.23.1 (Cargo.lock), macOS Mach ports",
+    "servo": "0.7.0",
+    "mozjs_sys": "153.3.0-1"
+  },
+  "outcome": "The failure did not reproduce in 220 whole-part multiprocess runs and 4,800 in-process iterations of the case, so its cause is NOT established. No hypothesis was confirmed. No instrumented observation contradicts the patch's watcher logic, and one source reading (SpiderMonkey's handleInterrupt) shows a window in which a concurrent request can be lost, which was not demonstrated. The patch is unchanged and no fix was made.",
+  "method": {
+    "isolated_copy": "target/step32/work: a copy of the step 31 preparation (target/phase3-document-backend-31, patch applied without change) with an APFS clone of target/debug as its Cargo target directory. The installed product, target/debug, the preparation, and the checked-in patch were not edited. The copy is scratch and is not part of the working tree that the owner reviews (target/ is ignored).",
+    "instrumentation": [
+      "servo-script script_thread.rs, watch_evaluations: a timestamped line (microseconds since the epoch, process id) at watch-start, at every non-Empty result of try_recv_timeout (message, or a receive error), at watch-closed (with the active id), at watch-abandon, and at watch-request-interrupt.",
+      "servo-script script_thread.rs, begin_active_evaluation: a line for each begin (ok, or REFUSED with the active id), and in ActiveEvaluation::finish a line with the interrupted flag.",
+      "servo-script script_thread.rs, the interrupt callback: a line for each call while an interrupt was flagged (and, in the first 109 runs, for each call during an active evaluation).",
+      "servo javascript_evaluator.rs: a line at take_finished (the host removes the pending entry) and a line at the drop of the pending entry, which drops the permit sender."
+    ],
+    "scratch_only_hooks": [
+      "S32_LOOP=N: after the case's normal call in documents-lifecycle, the fixture calls close_release_interruption N more times in the same process and prints S32 LOOP FAIL or S32 LOOP DONE.",
+      "S32_DECOY=1: the watcher runs a thread that requests the interrupt callback (the CanWait kind) in a tight loop while the permit is open, and joins it before the real request, so that the real request can overlap a handleInterrupt call on the script thread."
+    ],
+    "command": "<scratch binary> --document-scope-multiprocess documents-lifecycle, with a 90-second limit, one run after another, stderr and stdout in one log per run (scratchpad)",
+    "scratch_binary_sha256": "d5382e4971d563c2eac8ac3ceb2033899c9a340f48e42c53f3a043aab2270ebb (last build, with the decoy code inert unless S32_DECOY is set)"
+  },
+  "runs": {
+    "whole_part_multiprocess_plain": {
+      "runs": 179,
+      "exit_0": 179,
+      "failures": 0,
+      "note": "109 runs of the first instrumented build, 70 of the last build with the decoy code inert. The host was not loaded (load average about 2 to 3). Each run took 41 to 42 seconds."
+    },
+    "whole_part_multiprocess_cpu_stress": {
+      "runs": 41,
+      "exit_0": 41,
+      "failures": 0,
+      "note": "16 busy-loop processes at nice 15 ran beside the part (16 cores). Each run took about 60 seconds."
+    },
+    "whole_part_total": {
+      "runs": 220,
+      "failures": 0,
+      "close_release_interruption_pass_lines": 220
+    },
+    "in_process_case_iterations": {
+      "plain": {
+        "iterations": 1500,
+        "failures": 0,
+        "revocations": 3000
+      },
+      "decoy_spam_short": {
+        "iterations": 300,
+        "failures": 0,
+        "revocations": 600
+      },
+      "decoy_spam_tight": {
+        "iterations": 3000,
+        "failures": 0,
+        "revocations": 6000
+      }
+    },
+    "reference_rates": {
+      "step_31": "1 failure in 54 multiprocess runs of the part, 0 in 24 single-process runs",
+      "step_30": "0 failures in 20 runs of each mode",
+      "combined_with_this_step": "1 failure in 294 multiprocess whole-part runs (54 + 20 + 220), so the rate is about 0.3 percent with a wide interval; at a true rate of 1 in 54, 0 failures in 220 runs has a probability of about 1.6 percent, so the rate at step 31 was probably lower than its estimate or the failing condition did not recur on this host",
+      "single_process": "not run again; the failure was multiprocess only"
+    }
+  },
+  "measurements": {
+    "revocation_events_observed": 12723,
+    "events_with_watcher_request_followed_by_interrupted_finish": 12723,
+    "events_without_finish": 0,
+    "begin_refused": 0,
+    "interrupt_callbacks_without_flag_during_evaluation": "1 observed, in the first 150 runs (109 plain and 41 stress), which logged every callback during an active evaluation (stress run 18): a request left pending by an evaluation that ended as the request arrived ran at the start of the next evaluation. The callback returned true and the next evaluation went on. Harmless, and it shows that leftover interrupt requests reach the callback. The later builds logged only callbacks with the flag set.",
+    "drop_to_watcher_closed_microseconds": {
+      "plain_whole_part": {
+        "n": 2578,
+        "median": 64,
+        "p99": 124,
+        "max": 3630,
+        "note": "first 109 runs and last 70 runs combined; the median and p99 are those of either group"
+      },
+      "in_process_plain": {
+        "n": 3011,
+        "median": 68,
+        "p99": 109,
+        "max": 3492
+      },
+      "in_process_decoy": {
+        "n": 6624,
+        "median": 84,
+        "p99": 150,
+        "max": 1685
+      },
+      "cpu_stress_whole_part": {
+        "n": 420,
+        "median": 7921,
+        "p99": 10155,
+        "max": 13978,
+        "reading": "Under stress the closure is noticed late: 209 of the 420 events (50 percent) came 8 to 10 ms after the permit drop (the watcher's 10 ms poll interval), so the wake-up on the closure notice is late under load, and bounded by about the poll interval (maximum 14.0 ms)."
+      }
+    },
+    "request_to_finish_microseconds": {
+      "plain_whole_part": {
+        "n": 2666,
+        "median": 94,
+        "p99": 6100,
+        "max": 7111
+      },
+      "in_process_plain": {
+        "n": 3012,
+        "median": 60,
+        "p99": 106,
+        "max": 3855
+      },
+      "in_process_decoy": {
+        "n": 6625,
+        "median": 58,
+        "p99": 141,
+        "max": 6518
+      },
+      "cpu_stress_whole_part": {
+        "n": 420,
+        "median": 198,
+        "p99": 12078,
+        "max": 14979
+      }
+    },
+    "reading": "In every observed revocation the watcher saw the closure and requested the interrupt, and the evaluation ended through it, within 15 ms in the worst case. No observation came near the 10 seconds of the failure. A failure needs a closure that is never seen, or a request that is never acted on, and neither was observed."
+  },
+  "ipc_channel_experiment": {
+    "program": "a standalone binary in the scratchpad (ipc-channel =0.23.1): the parent creates a channel, moves the receiver to a child process through a channel, keeps the sender, and drops it; the child polls with try_recv_timeout(10 ms), as the watcher does, and reports the first result that is not Empty.",
+    "plain": {
+      "iterations": 300,
+      "late_over_30_ms": 0,
+      "wrong_kind": 0,
+      "no_report_in_3_s": 0,
+      "worst_lag_microseconds": 201
+    },
+    "plain_drop_before_child_polls": {
+      "iterations": 300,
+      "late_over_30_ms": 0,
+      "wrong_kind": 0,
+      "no_report_in_3_s": 0,
+      "worst_lag_microseconds": 11
+    },
+    "cpu_stress": {
+      "iterations_wait": 300,
+      "iterations_immediate": 300,
+      "late_over_30_ms": 0,
+      "wrong_kind": 0,
+      "no_report_in_3_s": 0,
+      "worst_lag_microseconds": 9226
+    },
+    "reading": "ipc-channel 0.23.1 reports a cross-process sender drop as a disconnect in 1,200 of 1,200 trials, within 201 microseconds with no load and within 9.3 ms under CPU stress (the same late wake-up as in the fixture). This does not show that a miss cannot happen. It shows that the simple structure of one receiver moved to a child does not miss one in 1,200. The permit in the engine passes through the constellation and an event-loop channel before the content process receives it, which the experiment does not reproduce."
+  },
+  "hypotheses": [
+    {
+      "hypothesis": "A lost or late disconnect notice of the permit in the content process (ipc-channel, Mach no-senders notification)",
+      "status": "not observed, not excluded",
+      "evidence": "0 missed closures in 12,723 observed revocations and 1,200 standalone trials. A late notice under load is observed, bounded by about 10 ms."
+    },
+    {
+      "hypothesis": "begin_active_evaluation returned ActiveEvaluation(None) because state.active was still set",
+      "status": "not observed, not excluded",
+      "evidence": "0 REFUSED lines in all instrumented runs. The failing run had no instrumentation."
+    },
+    {
+      "hypothesis": "The watcher served an earlier evaluation's permit when the new one began",
+      "status": "not observed; by reading, the delay is bounded by one 10 ms poll",
+      "evidence": "The watcher leaves an earlier permit within one 10 ms poll after state.active changes, and every request in the logs got its closure and its interrupt. A permit whose evaluation is still active cannot belong to an earlier id, because begin_active_evaluation refuses a second active evaluation (0 refusals)."
+    },
+    {
+      "hypothesis": "The interrupt was requested but consumed or ignored (SpiderMonkey)",
+      "status": "open",
+      "evidence": "0 lost requests in 12,723, including 6,600 with a thread that hammers the request. Source reading of mozjs_sys 153.3.0-1 js/src/vm/Runtime.cpp shows that JSContext::handleInterrupt reads the pending bits, then clears all bits and resets the JIT stack limit in separate steps, so a request that another thread makes between the read and the clear is lost, and the loop is not interrupted until another request arrives. The window is a few instructions. The only other requesters in the engine are the background hang monitor's exit signal and SpiderMonkey's own garbage collection requests. The loss was not demonstrated, so this is a possible cause and not a finding."
+    },
+    {
+      "hypothesis": "The permit's sender was kept alive somewhere other than the host's pending entry",
+      "status": "not observed",
+      "evidence": "The host's pending entry is the only holder in the sources (PendingEvaluation::_execution_permit). In every observed revocation the watcher saw the closure after the entry's drop. A kept clone would show as a closure that never arrives."
+    }
+  ],
+  "controls": "None. The patch did not change, so no control edit applies.",
+  "checks": "No runner test, repeat, rustfmt, clippy, or control-mode run applies, because no tracked source changed. The checked-in patch hash is bb0ebd07\u2026 before and after (sha256 above).",
+  "open_item": "The failure of step 31 remains unexplained and unfixed. To capture it, run the instrumented scratch build (the points above) in a loop of whole-part multiprocess runs until one fails, and read the lines of the failing popup evaluation: the sequence watch-start, watch-closed, watch-request-interrupt, interrupt-cb, and finish. A missing watch-closed points to ipc-channel or the transport. A watch-request-interrupt without a following interrupt-cb or finish points to SpiderMonkey's request handling. A missing watch-start points to the watcher or the request channel.",
+  "options": [
+    "Keep measuring with the instrumented scratch build, accepting that the rate is below 1 in 200 on this host.",
+    "Harden the watcher without a captured cause: repeat the interrupt request at each poll interval for as long as the evaluation is active and its permit is closed. That covers a lost SpiderMonkey request, but not a missed closure, and it cannot be shown to remove a failure that does not reproduce.",
+    "Add an explicit cancel message from the host before it drops the permit. That covers a missed closure only if the message path is independent of the permit's receiver, and it changes the engine messages."
+  ]
+}
