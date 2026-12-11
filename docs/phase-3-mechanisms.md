@@ -219,6 +219,7 @@ One more case closes the permit through lifecycle revocation: a cross-site docum
 Another case closes it by the close of a view and by the release of its last handle: a popup's evaluation spins in its opener's script thread, and the opener answers before the loop's end time.
 A last case checks the other side: when the opener of such a popup closes or is released, the revocation takes only the opener's own evaluations, so the popup's evaluation runs to its end and delivers its result.
 One more case runs the close and the release with the loop in a result getter, during serialization: the revocation reaches it the same way, because the host never distinguishes execution from serialization.
+A final case closes a popup's view and releases its last handle while the opener's evaluation spins: the revocation takes only the popup's evaluations, so the opener's evaluation runs to its end, and an evaluation queued in the popup behind the loop receives `StaleDocument` and never runs.
 The close case failed once in 54 multiprocess runs of its part (step 31). An instrumented scratch build did not reproduce the failure in 220 runs, so the cause is not established and the mechanism is unchanged (see [Close-case flake diagnosis](phase-3-document-scope.md#close-case-flake-diagnosis)).
 Both process modes pass queued cancellation and active interruption.
 The process audit found that child reaping alone left host scope and callbacks live until another send failed.

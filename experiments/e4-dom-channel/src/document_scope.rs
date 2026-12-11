@@ -13971,6 +13971,173 @@ fn opener_close_spares_popup_evaluation(
     Ok((closed, released))
 }
 
+// One variant of the case below: close a popup's view with its handle kept, or release its only
+// handle, while its opener's evaluation spins in their shared script thread. Returns the time from
+// the close or release to the popup's revoked callback, and from there to the opener's callback.
+fn popup_close_spares_opener(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+    release: bool,
+) -> Result<(Duration, Duration)> {
+    let delegate = Rc::new(Delegate::default());
+    let view = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse("about:blank")?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.loads.get() > 0)?;
+    load(servo, &view, deadline, SPARED_OPENER)?;
+    let opener = identity(servo, &view, deadline)?;
+    let (popup, popup_delegate, popup_document) =
+        open_popup(servo, &view, &delegate, context, deadline, opener)?;
+    let entry = if release { 2 } else { 1 };
+    let marker = format!("s1-popup-close-entered-{entry}");
+    // The loop is the opener's own work and stores its state in the opener's global.
+    let script = format!(
+        "console.log({marker:?});window.entered=(window.entered||0)+1;\
+         const end=Date.now()+{SPARED_LOOP_MS};window.loopEnd=end;while(Date.now()<end){{}}\
+         window.after=(window.after||0)+1;\
+         'ran-to-end:'+(Date.now()>=end)"
+    );
+    let running = start_popup_script(servo, &view, &delegate, opener, deadline, &marker, &script)?;
+    // The popup's evaluation queues behind the loop in the shared script thread. If it ever ran,
+    // it would set a value in the opener.
+    let popup_calls = Rc::new(Cell::new(0));
+    let popup_seen = Rc::new(Cell::new(None));
+    let (sender, popup_reply) = mpsc::channel();
+    let (callback_calls, callback_seen, callback_delegate) = (
+        popup_calls.clone(),
+        popup_seen.clone(),
+        popup_delegate.clone(),
+    );
+    popup.evaluate_javascript_in_document(
+        popup_document,
+        "opener.popupRan=(opener.popupRan||0)+1;'must-not-run'",
+        move |result| {
+            callback_calls.set(callback_calls.get() + 1);
+            callback_seen.set(Some((
+                callback_delegate.active.get().is_none(),
+                callback_delegate.released.get(),
+            )));
+            let _ = sender.send(result);
+        },
+    );
+    ensure!(
+        popup_calls.get() == 0
+            && popup.pending_evaluations_for_document_scope_probe() == 1
+            && running.calls.get() == 0
+            && view.pending_evaluations_for_document_scope_probe() == 1,
+        "The popup's evaluation was not queued behind the opener's loop"
+    );
+    let events = delegate.events.borrow().len();
+    let opener_untouched = || {
+        running.calls.get() == 0
+            && view.pending_evaluations_for_document_scope_probe() == 1
+            && delegate.active.get() == Some(opener)
+            && delegate.events.borrow().len() == events
+            && !delegate.closed.get()
+            && !delegate.released.get()
+            && !delegate.crashed.get()
+    };
+    let started = Instant::now();
+    if release {
+        // The host revokes the popup's evaluations before `drop` returns, with no engine drive.
+        drop(popup);
+        ensure!(
+            popup_delegate.released.get() && popup_calls.get() == 1 && opener_untouched(),
+            "Final release of the popup did not revoke only its own evaluation (popup calls {}, popup released {}, opener calls {}, opener pending {})",
+            popup_calls.get(),
+            popup_delegate.released.get(),
+            running.calls.get(),
+            view.pending_evaluations_for_document_scope_probe()
+        );
+    } else {
+        popup.close_for_document_scope_probe();
+        // The constellation sends `Active(None)` for the popup before its close notice, and the
+        // loop is still running when the notice arrives.
+        drive_until(servo, deadline, || {
+            popup_delegate.closed.get() || running.calls.get() > 0
+        })?;
+        ensure!(
+            popup_delegate.closed.get()
+                && popup_delegate.active.get().is_none()
+                && popup_calls.get() == 1
+                && popup.pending_evaluations_for_document_scope_probe() == 0
+                && opener_untouched(),
+            "Close of the popup did not revoke only its own evaluation (popup calls {}, popup pending {}, popup closed {}, opener calls {}, opener pending {})",
+            popup_calls.get(),
+            popup.pending_evaluations_for_document_scope_probe(),
+            popup_delegate.closed.get(),
+            running.calls.get(),
+            view.pending_evaluations_for_document_scope_probe()
+        );
+    }
+    let revoked = started.elapsed();
+    stale(popup_reply.try_recv()?)?;
+    ensure!(
+        popup_seen.get() == Some((true, release)),
+        "The revoked callback ran before the host saw the close, or after a release: {:?}",
+        popup_seen.get()
+    );
+    // Nothing revokes the opener's permit, so the loop runs to its end.
+    drive_until(servo, deadline, || running.calls.get() > 0)?;
+    let finished = started.elapsed() - revoked;
+    text(running.reply.try_recv()?, opener, "ran-to-end:true")
+        .context("The opener's evaluation did not run to its end after the popup closed")?;
+    ensure!(
+        running.seen.get() == Some((false, false)),
+        "The callback saw a revoked or released opener: {:?}",
+        running.seen.get()
+    );
+    // The popup's queued script never ran, and the opener kept its scope.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            opener,
+            "String(window.entered)+':'+String(window.after)+':'+String(window.popupRan)",
+        )?,
+        opener,
+        "1:1:undefined",
+    )
+    .context("The popup's revoked evaluation ran, or the opener's loop did not complete once")?;
+    ensure!(
+        matches!(
+            running.reply.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ) && matches!(
+            popup_reply.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ) && running.calls.get() == 1
+            && popup_calls.get() == 1
+            && view.pending_evaluations_for_document_scope_probe() == 0
+            && delegate.active.get() == Some(opener)
+            && delegate.events.borrow().len() == events
+            && !delegate.closed.get()
+            && !delegate.released.get()
+            && !delegate.crashed.get(),
+        "A callback ran again, or the opener's scope changed or crashed"
+    );
+    Ok((revoked, finished))
+}
+
+// Close of a popup's view, and final release of its handle, while its opener's evaluation runs in
+// the same script thread. The revocation takes only the popup's own evaluations
+// (`take_revoked` filters by webview), so the opener's evaluation, which no revocation reaches,
+// runs to its end and delivers its result, while the popup's queued evaluation receives
+// `StaleDocument` and never runs. Returns the times from the close and from the release to the
+// popup's callbacks.
+fn popup_close_spares_opener_evaluation(
+    servo: &Servo,
+    context: Rc<SoftwareRenderingContext>,
+    deadline: Instant,
+) -> Result<(Duration, Duration)> {
+    let (closed, _) = popup_close_spares_opener(servo, context.clone(), deadline, false)?;
+    let (released, _) = popup_close_spares_opener(servo, context, deadline, true)?;
+    Ok((closed, released))
+}
+
 // Replace a same-origin child document without changing the top-level scope.
 fn srcdoc_replacement(
     servo: &Servo,
@@ -15542,6 +15709,14 @@ fn run_documents_lifecycle(multiprocess: bool) -> Result<()> {
         getter_revoked.as_secs_f64() * 1000.0,
         getter_close_answer.as_secs_f64() * 1000.0,
         getter_release_answer.as_secs_f64() * 1000.0
+    );
+
+    let (popup_close, popup_release) =
+        popup_close_spares_opener_evaluation(&servo, context.clone(), deadline)?;
+    println!(
+        "S1 popup-close-spares-opener-evaluation: PASS (the opener's evaluation ran to its end after the popup's close and release, the popup's queued evaluation received StaleDocument and never ran, {:.2} ms and {:.2} ms to the popup's callbacks)",
+        popup_close.as_secs_f64() * 1000.0,
+        popup_release.as_secs_f64() * 1000.0
     );
 
     // A non-string JavaScript URL preserves the document. A string result replaces it.
@@ -19102,7 +19277,7 @@ fn process_nested_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_LIFECYCLE_CASES: usize = 53;
+const DOCUMENT_LIFECYCLE_CASES: usize = 54;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 23;
 const FRAME_PATH_CASES: usize = 23;

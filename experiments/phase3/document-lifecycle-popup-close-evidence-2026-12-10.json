@@ -1,0 +1,62 @@
+{
+  "prediction": "Formed before the first run and before the case existed, after reading in the patched sources: servo-script/event_loop/script_thread.rs (handle_evaluate_javascript: find_window, the permit check by try_recv, the document check, then begin_active_evaluation and the script), servo/javascript_evaluator.rs (take_revoked keeps only pending evaluations whose webview_id equals the revoked view's, and removal of a PendingEvaluation drops its permit), servo/webview.rs (Drop of the last handle revokes before it returns), as for steps 29 to 33. Step 31 checked the filter with a popup's evaluation and the opener's close. This step checks it from the other side: the opener's scoped evaluation spins in the script thread that the popup shares, and the host closes the popup's view (handle kept), then releases a second popup's last handle. Prediction: the constellation's Active(None) and Drop revoke only the popup's evaluations, so the opener's callback does not run while the loop spins (no call, one pending evaluation, scope still active, delegate not closed, released, or crashed), and it then receives Ok 'ran-to-end:true' once. A second evaluation that the host queues in the popup while the opener's loop runs (it cannot start, because the script thread is blocked, and it would set opener.popupRan if it ran) is revoked by the close: its callback runs once with StaleDocument after the popup's delegate saw Active(None) (close) or before drop returns with the release notice (release), nothing stays pending in the popup, and when the script thread later reaches the queued message it finds the permit closed or the window gone, so the script never runs: a ping to the opener afterwards reads '1:1:undefined' (entered, after, popupRan). The popup's own close notice arrives while the loop spins (the constellation does not wait for the script thread). The opener's delegate sees no event from the popup's close and keeps its scope. Each callback runs once. So the case passes on the first native run with the unchanged patch, in both modes, in both variants; no baseline constant, patch change, or owner decision is expected. Controls: the filter that ignores the webview id is detected earlier by script-created-initial-document (step 31), and a Drop that revokes every view by release-revokes-every-view (step 31), which this case will also fail at its release variant (the opener's callback would be revoked by the popup's release); each edit will be tried and recorded either way. The open flake of close-release-interruption (step 32) is not attributed to the new case without evidence.",
+  "recorded_utc": "2026-12-11T04:57:51+00:00",
+  "provenance": "The file was created with only the prediction and recorded_utc fields, before the fixture case existed and before the first native run (sha256 4e571733\u2026 at that time). The fields below were added after the runs.",
+  "scope": "Next step 34 of the handoff: a close of a popup's view (handle kept), and a release of a second popup's last handle, while the opener's scoped host evaluation spins in the script thread that it shares with the popup, with a second evaluation queued in the popup behind the loop. Choice of item: step 33's remaining list (step 31's, without the serialization item) names first a close of a popup's view while its opener's evaluation spins. Step 31 ranked it behind the opener close and the serialization item, and both are done, so it is the first item that fits one case: no engine change, no new layout beyond step 30's popup and step 31's page, no part split (about 36 s of multiprocess headroom in documents-lifecycle after the case). It reaches take_revoked's webview filter from the popup's side. Step 32's open flake (close-release-interruption) is an owner decision, so no fix was chosen.",
+  "baseline": {
+    "head": "7a1e8d5",
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "patch_changed": false
+  },
+  "prediction_held": true,
+  "prediction_notes": "Held on the unchanged patch. The first native run (single-process, before the correction) failed at one assertion of the new fixture, a fixture error: the release variant's callback saw the popup's delegate as released and also as having no active document (seen = (true, true)), where the fixture had required (false, true). The close variant sees (true, false). The assertion was corrected to (true, release) and the preparation and build were repeated. On the corrected build every run passed in both modes and variants: each popup callback ran once with StaleDocument, the opener's callback ran once with ran-to-end:true, and the opener read 1:1:undefined (the popup's queued script never ran). The estimate that no control would be found held.",
+  "new_cases": {
+    "documents-lifecycle": [
+      "popup-close-spares-opener-evaluation"
+    ],
+    "case_counts": {
+      "single_process_total": 122,
+      "was_single_process_total": 121,
+      "multiprocess_total": 207,
+      "was_multiprocess_total": 206,
+      "documents-lifecycle": 54,
+      "was_documents-lifecycle": 53
+    }
+  },
+  "layout": "The view loads /opener-close-popup-loop (step 31's page) and the host opens a popup with window.open('about:blank'). The opener's scoped evaluation logs s1-popup-close-entered-N, adds 1 to window.entered, stores the loop end time in window.loopEnd, spins 2000 ms, adds 1 to window.after, and returns 'ran-to-end:'+(Date.now()>=end). After the marker the host queues in the popup \"opener.popupRan=(opener.popupRan||0)+1;'must-not-run'\"; it requires no callback call, one pending evaluation in each view. Variant 1 (N=1, close): close_for_document_scope_probe on the popup keeps the handle; at the popup's closed notice (the loop still runs) the popup callback has run once with StaleDocument after Active(None), the popup has nothing pending, and the opener is untouched (no call, one pending, same scope, no new event, not closed/released/crashed). Variant 2 (N=2, release): drop of a second popup's only handle; directly after drop the popup callback has run once with StaleDocument and the delegate is released, with the opener untouched. Then the opener callback runs once with ran-to-end:true and saw (false,false), and a scoped ping reads 1:1:undefined. No callback runs twice.",
+  "observed": {
+    "first_run_passed": false,
+    "first_run_note": "Failed at the fixture's own seen-assertion in the release variant (see prediction_notes); the corrected build passed on its first run in both modes.",
+    "callback_ms": "close to the popup's callback 0.02 to 0.82 ms, release to it 0.04 to 0.06 ms, over 50 direct runs (the loop is 2000 ms)",
+    "flake_measurement": {
+      "method": "documents-lifecycle has no case gates, so the whole part ran as direct runs of the final binary (target/debug/bulwark-experiment-e4 --document-scope documents-lifecycle [--multiprocess]).",
+      "single": "21 of 21 passed (the first run after the correction and 20 more), each with the 54-case summary, exit 0",
+      "multiprocess": "31 of 31 passed (the first run and 30 more), each with the 54-case summary, exit 0",
+      "existing_case": "close-release-interruption passed in all 52 direct runs (and in the 6 runner repeats). Step 31's one failure did not recur; with step 32's 220 runs and step 33's 34, it is 1 failure in 362 whole-part multiprocess runs (294 + 34 + 34).",
+      "runner": "three repeats of each mode passed, exit 0: 122 cases per repeat in single-process mode (wall 2:45) and 207 in multiprocess mode (wall 12:25)"
+    },
+    "timing": "documents-lifecycle by runner elapsed time, three repeats: multiprocess 44.3 to 44.4 s (was 40.5 to 40.6), single-process 13.8 to 14.0 s (was 9.8 to 9.9); the case adds about 4 s in each mode (two 2-second loops). Other parts: multiprocess documents-failures 25.3, frames 56.4, frame-paths 57.8 to 57.9, processes-core 22.5 to 22.6, processes-nested 39.2 to 39.5, each against 80; single-process documents-failures 5.5 to 5.6, frames 16.1 to 16.3, frame-paths 16.6 to 16.7, each against 30."
+  },
+  "controls": [],
+  "controls_not_recorded": [
+    {
+      "edit": "queued-permit-check: in handle_evaluate_javascript (servo-script/event_loop/script_thread.rs) the try_recv check of the cancellation permit, before the document check, removed, so a revoked queued evaluation is not stopped there",
+      "result": "Failed in both modes at the earlier case queued-engine-cancellation ('Unexpected result: DocumentJavaScriptResult ... value 1'), so it cannot fail the new case at its own assertion. Control-mode run with a temporary manifest entry: 0 of 1 controls passed (65 s). The entry and diff are not kept."
+    },
+    {
+      "edit": "release-revokes-every-view (step 31's diff: Drop of the last handle takes take_all) as a temporary entry naming the new case",
+      "result": "Failed in both modes in step 31's opener-close-spares-popup-evaluation, which runs earlier in the same part ('Final release of the opener revoked or ended the popup's running evaluation'), so the new case is never reached. 0 of 1 controls passed. The entry is not kept.",
+      "reading": "No edit that only the new case detects was found. Its own assertions are the check of the combination."
+    }
+  ],
+  "control_mode_full": "22 of 22 controls, 86 runs, exit 0, 22:18 (manifest unchanged)",
+  "checks": {
+    "binary_sha256_prefix": "e3df6803",
+    "fixture_sha256_prefix": "622bf96c",
+    "preparation": "fresh preparation in target/phase3-document-backend, patch applied without fuzz (repeated once after the fixture correction); build 49 seconds",
+    "rustfmt": "rustfmt --edition 2024 --check of the fixture: exit 0",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate: exit 0, with the servo crates' existing warnings",
+    "runner_tests": "26 tests passed in 160.5 s (exit 0)",
+    "py_compile_and_diff_check": "py_compile of the runner and its tests exit 0; git diff --check exit 0"
+  }
+}
