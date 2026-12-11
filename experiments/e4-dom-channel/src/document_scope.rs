@@ -55,6 +55,8 @@ struct Delegate {
     // For each intercepted request of the `javascript:` URL source page, whether it carried a
     // `Content-Type` request header.
     javascript_source_requests: RefCell<Vec<bool>>,
+    // Requests for the `javascript:` URL parent layout's source page. Only that layout reads it.
+    parent_source_requests: Cell<usize>,
     // The path of each intercepted request to the cross-site frame origin, and whether it carried
     // a `Content-Type` request header. A crash fetch skips interception, so it is not listed.
     frame_requests: RefCell<Vec<(String, bool)>>,
@@ -436,6 +438,10 @@ impl WebViewDelegate for Delegate {
                 url.path().to_owned(),
                 load.request().headers.contains_key("content-type"),
             ));
+        }
+        if url.path() == JS_PARENT_SOURCE {
+            self.parent_source_requests
+                .set(self.parent_source_requests.get() + 1);
         }
         if url.path() == JS_SOURCE {
             self.javascript_source_requests
@@ -6402,7 +6408,19 @@ enum FramePath {
     // The `History` layout, but the parent's iframe has `sandbox='allow-scripts'`, and the
     // frame's pages report their origin besides their path.
     SandboxedHistory,
+    // The `History` layout, but the top-level parent is itself a `javascript:` URL result. The
+    // view loads a source page, and a host evaluation navigates it to a result whose markup holds
+    // the message listener and the cross-site iframe. The frame's failure is contained, and its
+    // recovery must leave the parent's result alone.
+    JavaScriptUrlParent,
 }
+
+// The source page of the `javascript:` URL parent layout, and the marker and console message of
+// its result. The result keeps the source page's URL.
+const JS_PARENT_SOURCE: &str = "/frame-javascript-url-parent-source";
+const JS_PARENT_RESULT: &str = "frame-javascript-url-parent-result";
+const JS_PARENT_MESSAGE: &str = "frame-javascript-url-parent-result-ran";
+const JS_PARENT_TEXT: &str = "JS parent result";
 
 impl FramePath {
     // The paths of the frame's first and second documents in the history layouts.
@@ -6519,6 +6537,7 @@ impl FramePath {
             Self::HealthyPending => "/frame-healthy-pending-parent",
             Self::History => "/frame-history-parent",
             Self::SandboxedHistory => "/frame-sandboxed-history-parent",
+            Self::JavaScriptUrlParent => JS_PARENT_SOURCE,
             Self::Loaded => "/frame-send-parent",
             Self::ChildNavigation => "/frame-child-navigation-parent",
             Self::ChildSameSite => "/frame-child-same-site-parent",
@@ -6554,7 +6573,9 @@ impl FramePath {
             Self::HealthyPending | Self::ParentLoopPending => {
                 format!("{FRAME_ORIGIN}{FRAME_ACTIVE_CHILD}")
             }
-            Self::History => format!("{FRAME_ORIGIN}{FRAME_HISTORY_FIRST}"),
+            Self::History | Self::JavaScriptUrlParent => {
+                format!("{FRAME_ORIGIN}{FRAME_HISTORY_FIRST}")
+            }
             Self::SandboxedHistory => format!("{FRAME_ORIGIN}{SANDBOX_FIRST}"),
             Self::Loaded => format!("{FRAME_ORIGIN}{FRAME_SEND_CHILD}"),
             Self::ChildNavigation => format!("{FRAME_ORIGIN}{CHILD_NAV_CROSS}"),
@@ -6585,6 +6606,8 @@ impl FramePath {
                 "{SANDBOX_LISTENER}<iframe sandbox='allow-scripts' {FRAME_LOADS} src='{}'></iframe>",
                 self.frame_src()
             ),
+            // The source page holds nothing of the frame. The result does.
+            Self::JavaScriptUrlParent => "<p>source of a javascript: URL parent</p>".to_owned(),
             // The parent also counts the messages of the `javascript:` URL result.
             Self::JavaScriptUrl
             | Self::JavaScriptUrlEntry
@@ -6600,6 +6623,24 @@ impl FramePath {
                 self.frame_src()
             ),
         }
+    }
+
+    // The marker that the parent's document reports: the page's path, or the result's marker.
+    fn parent_marker(self) -> &'static str {
+        match self {
+            Self::JavaScriptUrlParent => JS_PARENT_RESULT,
+            _ => self.parent_path(),
+        }
+    }
+
+    // The `javascript:` URL of the parent layout. The result has a heading, the listener of the
+    // other layouts, a marker, one console message, and the cross-site iframe. The script's
+    // quotes are single, because the URL's string is double-quoted.
+    fn result_url(self) -> String {
+        format!(
+            "javascript:\"<h1>{JS_PARENT_TEXT}</h1>{FRAME_LISTENER}<script>window.marker='{JS_PARENT_RESULT}';console.log('{JS_PARENT_MESSAGE}')</script><iframe {FRAME_LOADS} src='{}'></iframe>\"",
+            self.frame_src()
+        )
     }
 
     // The script that reads the parent's view of its frames.
@@ -6624,7 +6665,9 @@ impl FramePath {
             Self::HealthyPending | Self::ParentLoopPending => {
                 format!("{FRAME_ACTIVE_CHILD}|1|1|SecurityError")
             }
-            Self::History => format!("{FRAME_HISTORY_SECOND}|2|2|SecurityError"),
+            Self::History | Self::JavaScriptUrlParent => {
+                format!("{FRAME_HISTORY_SECOND}|2|2|SecurityError")
+            }
             // The second page reported the origin `null` and ran its script.
             Self::SandboxedHistory => {
                 format!("{SANDBOX_SECOND}|2|2|SecurityError|{SANDBOX_SECOND}|null|0")
@@ -6657,7 +6700,9 @@ impl FramePath {
             Self::HealthyPending | Self::ParentLoopPending => {
                 format!("{FRAME_ACTIVE_CHILD}|2|1|SecurityError")
             }
-            Self::History => format!("{FRAME_HISTORY_SECOND}|3|2|SecurityError"),
+            Self::History | Self::JavaScriptUrlParent => {
+                format!("{FRAME_HISTORY_SECOND}|3|2|SecurityError")
+            }
             // The error page runs no script, so the last reported values stay.
             Self::SandboxedHistory => {
                 format!("{SANDBOX_SECOND}|3|2|SecurityError|{SANDBOX_SECOND}|null|0")
@@ -6720,7 +6765,36 @@ fn frame_path_failure(
         .build();
     drive_until(servo, deadline, || delegate.active.get().is_some())?;
     wait_marker(servo, &view, deadline, parent_path)?;
-    let parent = identity(servo, &view, deadline)?;
+    let mut parent = identity(servo, &view, deadline)?;
+    if path == FramePath::JavaScriptUrlParent {
+        // The host navigates the source page to a `javascript:` URL. The result replaces the
+        // source page's entry in a new document, which is the frame's parent from here on. It
+        // keeps the source page's URL, renders once, and its console message logs once.
+        let source = parent;
+        evaluate(
+            servo,
+            &view,
+            deadline,
+            &format!("location.href = {:?}; 'scheduled'", path.result_url()),
+        )?;
+        wait_marker(servo, &view, deadline, JS_PARENT_RESULT)?;
+        parent = identity(servo, &view, deadline)?;
+        ensure!(
+            parent != source && parent.pipeline_id() != source.pipeline_id(),
+            "The JavaScript URL result did not replace the source page in a new pipeline"
+        );
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                parent,
+                "String(location.href) + '|' + document.querySelector('h1')?.textContent + '|' + history.length",
+            )?,
+            parent,
+            &format!("{ORIGIN}{JS_PARENT_SOURCE}|{JS_PARENT_TEXT}|1"),
+        )?;
+    }
     let view_script = path.view();
     let mut first = None;
     // The child's record and, in multiprocess mode, its process before the `javascript:` URL.
@@ -7129,7 +7203,7 @@ fn frame_path_failure(
                 delegate.frame_requests.borrow()
             );
         }
-        FramePath::History | FramePath::SandboxedHistory => {
+        FramePath::History | FramePath::SandboxedHistory | FramePath::JavaScriptUrlParent => {
             let (first_page, second_page) = path.history_pages();
             wait_text(
                 servo,
@@ -7165,6 +7239,24 @@ fn frame_path_failure(
         }
     }
     wait_text(servo, &view, deadline, parent, view_script, &path.before())?;
+    // The result rendered once: its script logged once, and the frame's pages are the first and
+    // second only.
+    if path == FramePath::JavaScriptUrlParent {
+        settle(servo, deadline, 300)?;
+        ensure!(
+            delegate.console.borrow().as_slice() == [JS_PARENT_MESSAGE]
+                && delegate.parent_source_requests.get() == 1
+                && *delegate.frame_requests.borrow()
+                    == [
+                        (FRAME_HISTORY_FIRST.to_owned(), false),
+                        (FRAME_HISTORY_SECOND.to_owned(), false)
+                    ],
+            "The result did not render once before the failure: console={:?}, source requests={}, requests={:?}",
+            delegate.console.borrow(),
+            delegate.parent_source_requests.get(),
+            delegate.frame_requests.borrow()
+        );
+    }
     let parent_readiness: &[&str] = match path {
         FramePath::Initial => &["dom-ready"],
         _ => &["dom-ready", "load-complete"],
@@ -7620,6 +7712,7 @@ fn frame_path_failure(
         }
         FramePath::History
         | FramePath::SandboxedHistory
+        | FramePath::JavaScriptUrlParent
         | FramePath::Loaded
         | FramePath::JavaScriptUrl
         | FramePath::JavaScriptUrlEntry
@@ -8105,7 +8198,7 @@ fn frame_path_failure(
                 }
             }
         }
-        FramePath::History | FramePath::SandboxedHistory => {
+        FramePath::History | FramePath::SandboxedHistory | FramePath::JavaScriptUrlParent => {
             let (first_page, second_page) = path.history_pages();
             let sandboxed = path == FramePath::SandboxedHistory;
             let crash = crashed_frame.0;
@@ -8210,7 +8303,7 @@ fn frame_path_failure(
             drive_until(servo, deadline, || {
                 delegate.traversals.borrow().contains(&traversal)
             })?;
-            wait_marker(servo, &view, deadline, parent_path)?;
+            wait_marker(servo, &view, deadline, path.parent_marker())?;
             let restored = identity(servo, &view, deadline)?;
             ensure!(
                 restored != parent && restored != next,
@@ -8230,6 +8323,37 @@ fn frame_path_failure(
                     path.report_suffix(first_page, "null|1")
                 ),
             )?;
+            // The result stayed what it was: it rendered once in the whole case, the rebuilt first
+            // page was the only request after the failure, and recovery took no request for
+            // the source page's markup or the result's.
+            if path == FramePath::JavaScriptUrlParent {
+                settle(servo, deadline, 300)?;
+                ensure!(
+                    delegate.console.borrow().as_slice() == [JS_PARENT_MESSAGE]
+                        && delegate.parent_source_requests.get() == 1
+                        && *delegate.frame_requests.borrow()
+                            == [
+                                (first_page.to_owned(), false),
+                                (second_page.to_owned(), false),
+                                (first_page.to_owned(), false)
+                            ],
+                    "Recovery rendered the result again or requested an unexpected page: console={:?}, source requests={}, requests={:?}",
+                    delegate.console.borrow(),
+                    delegate.parent_source_requests.get(),
+                    delegate.frame_requests.borrow()
+                );
+                text(
+                    scoped(
+                        servo,
+                        &view,
+                        deadline,
+                        restored,
+                        "String(location.href) + '|' + document.querySelector('h1')?.textContent + '|' + history.length",
+                    )?,
+                    restored,
+                    &format!("{ORIGIN}{JS_PARENT_SOURCE}|{JS_PARENT_TEXT}|3"),
+                )?;
+            }
             if sandboxed {
                 // Reload of the view rebuilds the frame from the parent's markup, so the iframe's
                 // sandbox attribute applies again: the first page reports the origin `null`.
@@ -8260,6 +8384,8 @@ fn frame_path_failure(
                     "Reload kept the frame's crash page"
                 );
                 "the sandboxed frame's second page reported the origin null and ran its script in an event loop apart from the first page's, the second page's event loop failed, one notice, crash page replaced the second history entry, back reactivated the first page that was still alive in its own event loop (the rebuild path was not taken) with no new request and an answered ping that reported the origin null, forward restored the same crash page, top-level back restored the parent with the crash page, reload of the view rebuilt the frame from the parent's markup with the origin null and a running script"
+            } else if path == FramePath::JavaScriptUrlParent {
+                "the parent was a javascript: URL result that rendered once, the frame's crash page replaced the failed child's history entry, back rebuilt the first child in a new pipeline with one new request and no second console message, forward restored the same crash page, top-level back restored the parent result with the crash page and its heading, with no render of the result again"
             } else {
                 "crash page replaced the failed child's history entry, back rebuilt the first child in a new pipeline, forward restored the same crash page, top-level back restored the parent with the crash page"
             }
@@ -17720,6 +17846,22 @@ fn frame_path_cases(
         )?;
         println!("S1 frame-javascript-url-discarded-failure: PASS ({detail})");
     }
+    // The History layout with a parent that is a `javascript:` URL result: a cross-site frame
+    // with an earlier document in history fails, and recovery must leave the parent's result
+    // alone and rebuild only the frame's first page.
+    if case_selected("frame-javascript-url-parent-history-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::JavaScriptUrlParent,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-javascript-url-parent-history-failure: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -19280,7 +19422,7 @@ fn process_nested_cases(
 const DOCUMENT_LIFECYCLE_CASES: usize = 54;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 23;
-const FRAME_PATH_CASES: usize = 23;
+const FRAME_PATH_CASES: usize = 24;
 const PROCESS_CORE_CASES: usize = 38;
 const PROCESS_NESTED_CASES: usize = 47;
 

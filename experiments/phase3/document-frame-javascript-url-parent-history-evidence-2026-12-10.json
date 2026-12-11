@@ -1,0 +1,59 @@
+{
+  "prediction": "Formed before the case existed and before its first run, after reading the patch (servo-constellation/constellation.rs: contained_failed_frames, which reads only the pipelines of the failed event loop, reads each frame's parent from context.parent_pipeline_id and checks only that the parent's event loop is not the failed one, marks the frame's inactive entries NeedsToReload::Yes with their load data, and calls drop_javascript_url_entry only for an entry whose own load data holds a result; activate_history_entry_in_browsing_context, whose NeedsToReload::Yes arm builds the rebuilt frame entry from the stored load data and the frame's parent_pipeline_id, and never reads the parent's load data). The layout is new: the top-level parent is itself a javascript: URL result (the host evaluates location.href = javascript:'...' in a source page, and the result's markup holds the message listener and a cross-site iframe), the frame has the history layout of frame-history-failure (a first page, then a second page that the host sets as the iframe src), and the frame's script thread unwinds. Nothing in the contained path reads the parent's load data or its js_eval_result, so the prediction is the History layout's outcome with the parent's result untouched: one frame notice with one step naming the frame under the active parent; the parent (the result document) keeps its identity, scope, generation, and retained reply, and its 8 held callbacks complete; the crash page replaces the second history entry (history length 2, load events 3); back within the frame rebuilds the first page in a new pipeline with one new request to the frame's site (the requests are first, second, first), not in the failed process in multiprocess mode; forward restores the same crash page; a top-level navigation and back restore the parent with a fresh identity and the frame's crash page, with history length 3. The result renders exactly once in the whole case: its script logs once, and the source page is requested once (the result is never rendered again by recovery, by the frame's rebuild, or by the top-level back, because the result's pipeline stays alive in history and no recovery path takes its load data). No engine error, no second crash notification, no new notice. So the case passes on the first native run with the unchanged patch, in both modes; no baseline constant, patch change, or owner decision is expected. The uncertain points: (1) whether the result's frame, which loads in a document with no real parse of its own, fires its load events as in the History layout (the expected parent view is the History layout's: the second page 2|2, after the crash 3|2); (2) whether the rebuild request for the first page carries no Content-Type header, as in the History layout. Controls: the controls that apply (closed-frame-keeps-history-diffs, frame-history-entry-not-dropped) are detected by frame-history-failure first; a control that only this case detects is not expected, and the one-line edits will be tried and recorded either way.",
+  "recorded_utc": "2026-12-11T06:02:45+00:00",
+  "provenance": "The file was created with only the prediction and recorded_utc fields, before the fixture case existed and before the first native run (sha256 ab0c7f7a… at that time). The fields below were added after the runs.",
+  "scope": "Next step 35 of the handoff: a cross-site frame with an earlier document in its history whose script thread unwinds, under a top-level parent that is itself a javascript: URL result. Choice of item: step 34's remaining list names first frame history entries in a javascript: URL or about:blank parent. It is the first listed item that fits one case without a part split (frame-paths had about 22 s of multiprocess headroom). Only the javascript: URL half was taken; the about:blank parent needs a different setup and stays open. Not a duplicate: javascript: URL results as the top-level document failed only as a whole view (steps 8, 9), and the contained frame failures had an ordinary parent. Step 32's open flake (close-release-interruption) is an owner decision, so no fix was chosen.",
+  "baseline": {
+    "head": "a3ad204",
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "patch_changed": false
+  },
+  "prediction_held": true,
+  "prediction_notes": "Held on the unchanged patch, on the first native run in both modes. After review the fixture also measures the source page's requests (a delegate counter, asserted equal to 1 before the failure and after top-level back), which the first version had inferred from the console message and the heading; it was rebuilt (binary afc4fb50, fixture 31820a8a) and re-run: 6 of 6 isolated runs in each mode and one runner repeat of each mode passed (frame-paths 61.5 s multiprocess, 18.1 s single-process). Both uncertain points held: the load events and history lengths are the History layout's, and the rebuild request has no Content-Type header. No run of the new case failed.",
+  "new_cases": {
+    "frame-paths": [
+      "frame-javascript-url-parent-history-failure"
+    ],
+    "case_counts": {
+      "single_process_total": 123,
+      "was_single_process_total": 122,
+      "multiprocess_total": 208,
+      "was_multiprocess_total": 207,
+      "frame-paths": 24,
+      "was_frame-paths": 23
+    }
+  },
+  "layout": "FramePath::JavaScriptUrlParent in frame_path_failure, sharing the History checks. The view loads /frame-javascript-url-parent-source; a host evaluation sets location.href to a javascript: URL whose result has <h1>JS parent result</h1>, the message listener, window.marker='frame-javascript-url-parent-result', console.log('frame-javascript-url-parent-result-ran'), and an iframe (onload counter) for the cross-site /frame-history-first. The result must replace the source page in a new pipeline and read '<ORIGIN>/frame-javascript-url-parent-source|JS parent result|1'. The frame reports /frame-history-first|1|1|SecurityError; the host sets src to /frame-history-second (|2|2|); console holds one message; frame site requests are first, second. The frame's script thread unwinds: one notice, the parent keeps document/scope/generation/retained reply, 8 held callbacks complete, view reads /frame-history-second|3|2|SecurityError. Back rebuilds the first page (new pipeline, not in the failed process) and reads /frame-history-first|3|2|SecurityError; forward restores the same crash page; a top-level load of /after-frame-history-failure and back restore the parent result with a fresh identity and the crash page (|3|3|); the restored parent reads '<ORIGIN>/frame-javascript-url-parent-source|JS parent result|3'; console holds only the result's message; frame site requests are first, second, first, none with a Content-Type header.",
+  "observed": {
+    "first_run_passed": true,
+    "isolated_direct_runs": {
+      "single": "6 of 6 passed (first run plus 5 timed runs of 3.3 s)",
+      "multiprocess": "5 of 5 passed (3.5 s each)"
+    },
+    "runner": "three repeats of each mode passed, exit 0: 123 cases per repeat in single-process mode and 208 in multiprocess mode, frame-paths 24 cases",
+    "existing_case": "close-release-interruption passed in all six runner repeats and in 20 direct whole-part runs of documents-lifecycle (10 of 10 single-process, 10 of 10 multiprocess), after the control mode. Step 31's failure did not recur.",
+    "timing": "By runner elapsed time, three repeats. Multiprocess: documents-lifecycle 44.7 to 44.8 s (was 44.3 to 44.4), documents-failures 25.5 (25.3), frames 56.6 (56.4), frame-paths 61.3 to 61.5 (was 57.8 to 57.9; the case adds about 3.5), processes-core 22.9 to 23.0, processes-nested 39.9 to 40.0, each against 80. Single-process: documents-lifecycle 13.8, documents-failures 5.5 to 5.6, frames 16.2 to 16.3, frame-paths 18.0 to 18.1 (was 16.6 to 16.7; the case adds about 1.4), each against 30."
+  },
+  "controls": [],
+  "controls_not_recorded": [
+    {
+      "edit": "contained_failed_frames history loop: replace_reloader(NeedsToReload::No(pipeline_id), NeedsToReload::Yes(pipeline_id, load_data)) with NeedsToReload::No(pipeline_id) as the new value, so a frame's inactive entries are not marked for reload",
+      "result": "Detected in both modes, but only at the fixture deadline ('E4 process deadline exceeded', the wait after back, no named assertion). Temporary manifest entry naming the new case, case isolation; with the next entry, 0 of 2 controls passed in 3:13 (this entry's two runs failed at another assertion, the deadline). The entry and diff are not kept.",
+      "reading": "The frame path evidence records the same edit failing frame-history-failure at its deadline, and that case runs first."
+    },
+    {
+      "edit": "existing control frame-history-entry-not-dropped (if javascript_url && !frame) as a temporary entry naming the new case",
+      "result": "The case passed in both modes (the run passed, so the edit was not detected), which is expected: no entry of the frame holds a result. The entry is not kept."
+    }
+  ],
+  "control_mode_full": "22 of 22 controls, 86 runs, exit 0, 22:22 (manifest unchanged)",
+  "checks": {
+    "binary_sha256_prefix": "afc4fb50",
+    "fixture_sha256_prefix": "31820a8a",
+    "preparation": "fresh preparation in target/phase3-document-backend (old one removed), patch applied without fuzz; build 50 seconds",
+    "rustfmt": "rustfmt --edition 2024 --check of the fixture: exit 0",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate: exit 0",
+    "runner_tests": "26 tests passed twice: python3 -m unittest test_document_scope_runner from experiments (169.0 s) and python3 -m unittest discover -s experiments -p test_document_scope_runner.py (135.5 s), OK",
+    "py_compile_and_diff_check": "py_compile of the runner and its tests exit 0; git diff --check exit 0"
+  }
+}

@@ -258,6 +258,7 @@ A view whose own top-level document ran in the failed event loop still fails, so
 A frame's crash load always fetches the error page, so a `srcdoc` frame does not render its markup again.
 Containment also holds for a frame's first navigation, a failed frame with a healthy pending navigation, and frame history after the failure.
 These paths need no engine change. Back inside the frame rebuilds a closed history entry, and forward restores the error page.
+The same holds when the top-level parent is itself a `javascript:` URL result: recovery of the frame never reads the parent's load data, so the result renders once and is not rendered again by the frame's recovery, back, or forward.
 A contained failure now sends one frame failure notice for the surviving view. The notice revokes nothing.
 The notice names each failed frame by a path from the document that holds the frame tree, which can be an inactive back or forward entry. The path grants no scope.
 A failed send to a frame's pipeline now stays inside that frame. Servo's send-error path had replaced the whole view.
