@@ -55,7 +55,8 @@ struct Delegate {
     // For each intercepted request of the `javascript:` URL source page, whether it carried a
     // `Content-Type` request header.
     javascript_source_requests: RefCell<Vec<bool>>,
-    // Requests for the `javascript:` URL parent layout's source page. Only that layout reads it.
+    // Requests for the `javascript:` URL parent layout's source page, or for the `about:blank`
+    // parent layout's opener page. Only those layouts read it.
     parent_source_requests: Cell<usize>,
     // The path of each intercepted request to the cross-site frame origin, and whether it carried
     // a `Content-Type` request header. A crash fetch skips interception, so it is not listed.
@@ -439,7 +440,7 @@ impl WebViewDelegate for Delegate {
                 load.request().headers.contains_key("content-type"),
             ));
         }
-        if url.path() == JS_PARENT_SOURCE {
+        if url.path() == JS_PARENT_SOURCE || url.path() == BLANK_PARENT_OPENER {
             self.parent_source_requests
                 .set(self.parent_source_requests.get() + 1);
         }
@@ -6413,6 +6414,12 @@ enum FramePath {
     // the message listener and the cross-site iframe. The frame's failure is contained, and its
     // recovery must leave the parent's result alone.
     JavaScriptUrlParent,
+    // The `History` layout, but the top-level parent is a popup's initial `about:blank`. The view
+    // loads an opener page, whose `window.open()` creates the popup in the opener's event loop,
+    // and a host evaluation in the popup adds the message listener and the cross-site iframe. The
+    // popup is the view from there on. The parent's load data cannot rebuild that markup, so its
+    // recovery must leave the parent alive and alone.
+    BlankParent,
 }
 
 // The source page of the `javascript:` URL parent layout, and the marker and console message of
@@ -6421,6 +6428,16 @@ const JS_PARENT_SOURCE: &str = "/frame-javascript-url-parent-source";
 const JS_PARENT_RESULT: &str = "frame-javascript-url-parent-result";
 const JS_PARENT_MESSAGE: &str = "frame-javascript-url-parent-result-ran";
 const JS_PARENT_TEXT: &str = "JS parent result";
+// The opener page of the `about:blank` parent layout, and the marker and heading that the host
+// adds to the popup's initial `about:blank`. The top-level page after the failure is on a third
+// site: a same-site navigation from an initial `about:blank` reuses its window, and this layout
+// does not take that path.
+const BLANK_PARENT_OPENER: &str = "/frame-blank-parent-opener";
+const BLANK_PARENT_MARKER: &str = "frame-blank-parent";
+const BLANK_PARENT_TEXT: &str = "Blank parent";
+const BLANK_PARENT_NEXT: &str = "/after-frame-blank-parent-failure";
+// The popup's own state: its URL, origin, marker, heading, and joint session history length.
+const BLANK_PARENT_STATE: &str = "String(location.href) + '|' + String(window.origin) + '|' + String(window.marker) + '|' + document.querySelector('h1')?.textContent + '|' + history.length";
 
 impl FramePath {
     // The paths of the frame's first and second documents in the history layouts.
@@ -6538,6 +6555,7 @@ impl FramePath {
             Self::History => "/frame-history-parent",
             Self::SandboxedHistory => "/frame-sandboxed-history-parent",
             Self::JavaScriptUrlParent => JS_PARENT_SOURCE,
+            Self::BlankParent => BLANK_PARENT_OPENER,
             Self::Loaded => "/frame-send-parent",
             Self::ChildNavigation => "/frame-child-navigation-parent",
             Self::ChildSameSite => "/frame-child-same-site-parent",
@@ -6573,7 +6591,7 @@ impl FramePath {
             Self::HealthyPending | Self::ParentLoopPending => {
                 format!("{FRAME_ORIGIN}{FRAME_ACTIVE_CHILD}")
             }
-            Self::History | Self::JavaScriptUrlParent => {
+            Self::History | Self::JavaScriptUrlParent | Self::BlankParent => {
                 format!("{FRAME_ORIGIN}{FRAME_HISTORY_FIRST}")
             }
             Self::SandboxedHistory => format!("{FRAME_ORIGIN}{SANDBOX_FIRST}"),
@@ -6608,6 +6626,8 @@ impl FramePath {
             ),
             // The source page holds nothing of the frame. The result does.
             Self::JavaScriptUrlParent => "<p>source of a javascript: URL parent</p>".to_owned(),
+            // The opener holds nothing of the frame. Its popup does.
+            Self::BlankParent => "<p>opener of an about:blank parent</p>".to_owned(),
             // The parent also counts the messages of the `javascript:` URL result.
             Self::JavaScriptUrl
             | Self::JavaScriptUrlEntry
@@ -6629,7 +6649,39 @@ impl FramePath {
     fn parent_marker(self) -> &'static str {
         match self {
             Self::JavaScriptUrlParent => JS_PARENT_RESULT,
+            Self::BlankParent => BLANK_PARENT_MARKER,
             _ => self.parent_path(),
+        }
+    }
+
+    // The host's script that builds the `about:blank` parent: the listener of the other layouts,
+    // a marker, a heading, and the cross-site iframe with the load counter. It does not open the
+    // document, so the document stays the popup's initial `about:blank`.
+    fn blank_build(self) -> String {
+        let markup = format!(
+            "<h1>{BLANK_PARENT_TEXT}</h1><iframe {FRAME_LOADS} src='{}'></iframe>",
+            self.frame_src()
+        );
+        format!(
+            "addEventListener('message', event => {{ window.frameState = String(event.data) }}); window.marker = {BLANK_PARENT_MARKER:?}; document.body.insertAdjacentHTML('beforeend', {markup:?}); 'built'"
+        )
+    }
+
+    // The parent's lifecycle readiness before the frame's failure. The initial `about:blank`
+    // loads synchronously: it reports load completion and no DOM readiness.
+    fn readiness_before(self) -> &'static [&'static str] {
+        match self {
+            Self::Initial => &["dom-ready"],
+            Self::BlankParent => &["load-complete"],
+            _ => &["dom-ready", "load-complete"],
+        }
+    }
+
+    // The parent's lifecycle readiness after the frame's crash page loads.
+    fn readiness_after(self) -> &'static [&'static str] {
+        match self {
+            Self::BlankParent => &["load-complete"],
+            _ => &["dom-ready", "load-complete"],
         }
     }
 
@@ -6665,7 +6717,7 @@ impl FramePath {
             Self::HealthyPending | Self::ParentLoopPending => {
                 format!("{FRAME_ACTIVE_CHILD}|1|1|SecurityError")
             }
-            Self::History | Self::JavaScriptUrlParent => {
+            Self::History | Self::JavaScriptUrlParent | Self::BlankParent => {
                 format!("{FRAME_HISTORY_SECOND}|2|2|SecurityError")
             }
             // The second page reported the origin `null` and ran its script.
@@ -6700,7 +6752,7 @@ impl FramePath {
             Self::HealthyPending | Self::ParentLoopPending => {
                 format!("{FRAME_ACTIVE_CHILD}|2|1|SecurityError")
             }
-            Self::History | Self::JavaScriptUrlParent => {
+            Self::History | Self::JavaScriptUrlParent | Self::BlankParent => {
                 format!("{FRAME_HISTORY_SECOND}|3|2|SecurityError")
             }
             // The error page runs no script, so the last reported values stay.
@@ -6757,15 +6809,72 @@ fn frame_path_failure(
 ) -> Result<String> {
     let reason = failure.reason();
     let parent_path = path.parent_path();
-    let delegate = Rc::new(Delegate::default());
-    *delegate.frame_markup.borrow_mut() = Some((parent_path.into(), path.markup()));
-    let view = WebViewBuilder::new(servo, context.clone())
+    let top_delegate = Rc::new(Delegate::default());
+    *top_delegate.frame_markup.borrow_mut() = Some((parent_path.into(), path.markup()));
+    let top_view = WebViewBuilder::new(servo, context.clone())
         .url(url::Url::parse(&format!("{ORIGIN}{parent_path}"))?)
-        .delegate(delegate.clone())
+        .delegate(top_delegate.clone())
         .build();
-    drive_until(servo, deadline, || delegate.active.get().is_some())?;
-    wait_marker(servo, &view, deadline, parent_path)?;
-    let mut parent = identity(servo, &view, deadline)?;
+    drive_until(servo, deadline, || top_delegate.active.get().is_some())?;
+    wait_marker(servo, &top_view, deadline, parent_path)?;
+    let top_document = identity(servo, &top_view, deadline)?;
+    // In the `about:blank` parent layout the first view is the opener. Its `window.open()`
+    // creates a popup whose initial `about:blank` runs in the opener's event loop, and the popup
+    // is the view of the frame's parent from here on. The opener stays open beside it.
+    let (view, delegate, opener) = if path == FramePath::BlankParent {
+        let (popup, popup_delegate) = open_inherited_popup(
+            servo,
+            context.clone(),
+            deadline,
+            (&top_view, &*top_delegate, top_document),
+            "window.open(); 'opening'",
+        )?;
+        (
+            popup,
+            popup_delegate,
+            Some((top_view, top_delegate, top_document)),
+        )
+    } else {
+        (top_view, top_delegate, None)
+    };
+    let mut parent = if opener.is_some() {
+        identity(servo, &view, deadline)?
+    } else {
+        top_document
+    };
+    if path == FramePath::BlankParent {
+        // The host builds the parent in the popup's initial `about:blank`, which has the opener's
+        // origin and one history entry. The build keeps the document and its identity.
+        text(
+            scoped(servo, &view, deadline, parent, BLANK_PARENT_STATE)?,
+            parent,
+            &format!("about:blank|{ORIGIN}|undefined|undefined|1"),
+        )
+        .context("The popup's initial about:blank before the build")?;
+        text(
+            scoped(servo, &view, deadline, parent, &path.blank_build())?,
+            parent,
+            "built",
+        )?;
+        ensure!(
+            identity(servo, &view, deadline)? == parent && delegate.active.get() == Some(parent),
+            "Building the about:blank parent changed its document"
+        );
+        text(
+            scoped(servo, &view, deadline, parent, BLANK_PARENT_STATE)?,
+            parent,
+            &format!("about:blank|{ORIGIN}|{BLANK_PARENT_MARKER}|{BLANK_PARENT_TEXT}|1"),
+        )
+        .context("The about:blank parent after the build")?;
+        // The synchronous load of the initial `about:blank` reported its completion before the
+        // build. Nothing reports DOM readiness for it.
+        settle(servo, deadline, 300)?;
+        ensure!(
+            readiness(&delegate, parent) == path.readiness_before(),
+            "Unexpected about:blank parent readiness: {:?}",
+            readiness(&delegate, parent)
+        );
+    }
     if path == FramePath::JavaScriptUrlParent {
         // The host navigates the source page to a `javascript:` URL. The result replaces the
         // source page's entry in a new document, which is the frame's parent from here on. It
@@ -7203,7 +7312,10 @@ fn frame_path_failure(
                 delegate.frame_requests.borrow()
             );
         }
-        FramePath::History | FramePath::SandboxedHistory | FramePath::JavaScriptUrlParent => {
+        FramePath::History
+        | FramePath::SandboxedHistory
+        | FramePath::JavaScriptUrlParent
+        | FramePath::BlankParent => {
             let (first_page, second_page) = path.history_pages();
             wait_text(
                 servo,
@@ -7257,12 +7369,27 @@ fn frame_path_failure(
             delegate.frame_requests.borrow()
         );
     }
-    let parent_readiness: &[&str] = match path {
-        FramePath::Initial => &["dom-ready"],
-        _ => &["dom-ready", "load-complete"],
-    };
+    // The opener's page loaded once, and the frame's pages are the first and second only.
+    if path == FramePath::BlankParent {
+        settle(servo, deadline, 300)?;
+        let opener_requests = opener
+            .as_ref()
+            .map(|(_, opener_delegate, _)| opener_delegate.parent_source_requests.get());
+        ensure!(
+            opener_requests == Some(1)
+                && delegate.parent_source_requests.get() == 0
+                && *delegate.frame_requests.borrow()
+                    == [
+                        (FRAME_HISTORY_FIRST.to_owned(), false),
+                        (FRAME_HISTORY_SECOND.to_owned(), false)
+                    ],
+            "Unexpected requests before the about:blank parent's frame failed: opener requests={opener_requests:?}, requests={:?}",
+            delegate.frame_requests.borrow()
+        );
+    }
     ensure!(
-        delegate.active.get() == Some(parent) && readiness(&delegate, parent) == parent_readiness,
+        delegate.active.get() == Some(parent)
+            && readiness(&delegate, parent) == path.readiness_before(),
         "Unexpected parent lifecycle before the frame failure: {:?}",
         readiness(&delegate, parent)
     );
@@ -7297,6 +7424,13 @@ fn frame_path_failure(
                 && survivor.0.content_process_id_for_document_scope_probe() != failed_process,
             "The failed frame pipeline did not run in a process of its own"
         );
+        // The popup's initial `about:blank` shares its opener's event loop and process.
+        if let Some((opener, _, _)) = &opener {
+            ensure!(
+                opener.content_process_id_for_document_scope_probe() == parent_process,
+                "The about:blank parent did not share its opener's process"
+            );
+        }
         if matches!(path, FramePath::HealthyPending | FramePath::ChildNavigation) {
             let pending_process = view.pending_frame_content_process_id_for_document_scope_probe();
             ensure!(
@@ -7430,6 +7564,27 @@ fn frame_path_failure(
     let ticket = delegate.ticket(parent)?;
     let reply = scoped(servo, &view, deadline, parent, "'before-frame-failure'")?;
     ensure!(reply.is_ok(), "Frame path control failed");
+    // The opener of the `about:blank` parent shares the parent's event loop. It must keep its
+    // document and scope, and it must get no crash and no notice.
+    let opener_generation = opener
+        .as_ref()
+        .map(|(_, opener_delegate, _)| opener_delegate.generation.get());
+    let opener_kept = |when: &str| -> Result<()> {
+        if let Some((_, opener_delegate, opener_document)) = &opener {
+            ensure!(
+                opener_delegate.active.get() == Some(*opener_document)
+                    && Some(opener_delegate.generation.get()) == opener_generation
+                    && !opener_delegate.crashed.get()
+                    && !opener_delegate.closed.get()
+                    && opener_delegate.frame_failures.borrow().is_empty(),
+                "The opener of the about:blank parent changed {when}: active={:?}, crashes={:?}, notices={:?}",
+                opener_delegate.active.get(),
+                opener_delegate.crash_reasons.borrow(),
+                opener_delegate.frame_failures.borrow()
+            );
+        }
+        Ok(())
+    };
     let parent_loop_ticket = parent_loop_delegate.ticket(parent_loop_document)?;
     let parent_loop_reply = scoped(
         servo,
@@ -7568,6 +7723,7 @@ fn frame_path_failure(
         parent_loop_delegate.deliver(parent_loop_ticket, parent_loop_reply),
         "The parent loop's retained reply lost its scope"
     );
+    opener_kept("after the frame failure")?;
     // Only the failed frame shows an error state.
     let mut crashed_frame = None;
     drive_until(servo, deadline, || {
@@ -7663,7 +7819,7 @@ fn frame_path_failure(
         )
     })?;
     ensure!(
-        readiness(&delegate, parent) == ["dom-ready", "load-complete"]
+        readiness(&delegate, parent) == path.readiness_after()
             && delegate.active.get() == Some(parent)
             && delegate.generation.get() == ticket.generation
             && !delegate.crashed.get()
@@ -7713,6 +7869,7 @@ fn frame_path_failure(
         FramePath::History
         | FramePath::SandboxedHistory
         | FramePath::JavaScriptUrlParent
+        | FramePath::BlankParent
         | FramePath::Loaded
         | FramePath::JavaScriptUrl
         | FramePath::JavaScriptUrlEntry
@@ -7739,7 +7896,7 @@ fn frame_path_failure(
     ensure!(
         identity(servo, &view, deadline)? == parent
             && frame_state(&view)? == crashed_frame
-            && readiness(&delegate, parent) == ["dom-ready", "load-complete"]
+            && readiness(&delegate, parent) == path.readiness_after()
             && delegate.crash_reasons.borrow().is_empty()
             && !parent_loop_delegate.crashed.get(),
         "The late navigation response changed the parent or the frame's crash page: frame={:?}",
@@ -8198,7 +8355,10 @@ fn frame_path_failure(
                 }
             }
         }
-        FramePath::History | FramePath::SandboxedHistory | FramePath::JavaScriptUrlParent => {
+        FramePath::History
+        | FramePath::SandboxedHistory
+        | FramePath::JavaScriptUrlParent
+        | FramePath::BlankParent => {
             let (first_page, second_page) = path.history_pages();
             let sandboxed = path == FramePath::SandboxedHistory;
             let crash = crashed_frame.0;
@@ -8296,14 +8456,30 @@ fn frame_path_failure(
                     && !delegate.crashed.get(),
                 "Frame traversal changed the parent's scope"
             );
-            // A top-level navigation and back restore the parent with its frame's crash page.
-            load(servo, &view, deadline, "/after-frame-history-failure")?;
+            // A top-level navigation and back restore the parent with its frame's crash page. The
+            // `about:blank` parent's navigation goes to a third site, so no window is reused.
+            if path == FramePath::BlankParent {
+                view.load(url::Url::parse(&format!(
+                    "{INNER_ORIGIN}{BLANK_PARENT_NEXT}"
+                ))?);
+                wait_marker(servo, &view, deadline, BLANK_PARENT_NEXT)?;
+            } else {
+                load(servo, &view, deadline, "/after-frame-history-failure")?;
+            }
             let next = identity(servo, &view, deadline)?;
             let traversal = view.go_back(1);
             drive_until(servo, deadline, || {
                 delegate.traversals.borrow().contains(&traversal)
             })?;
-            wait_marker(servo, &view, deadline, path.parent_marker())?;
+            if path == FramePath::BlankParent {
+                // A parent rebuilt from its `about:blank` load data would have no marker, so the
+                // wait reads the activation and the check below names the state.
+                drive_until(servo, deadline, || {
+                    delegate.active.get().is_some_and(|id| id != next)
+                })?;
+            } else {
+                wait_marker(servo, &view, deadline, path.parent_marker())?;
+            }
             let restored = identity(servo, &view, deadline)?;
             ensure!(
                 restored != parent && restored != next,
@@ -8354,6 +8530,33 @@ fn frame_path_failure(
                     &format!("{ORIGIN}{JS_PARENT_SOURCE}|{JS_PARENT_TEXT}|3"),
                 )?;
             }
+            // The parent pipeline stayed alive: back reactivated the host-built document, not one
+            // rebuilt from its `about:blank` load data. The opener's page was not loaded again,
+            // and the rebuilt first page was the only request after the failure.
+            if path == FramePath::BlankParent {
+                text(
+                    scoped(servo, &view, deadline, restored, BLANK_PARENT_STATE)?,
+                    restored,
+                    &format!("about:blank|{ORIGIN}|{BLANK_PARENT_MARKER}|{BLANK_PARENT_TEXT}|3"),
+                )
+                .context("Back to the about:blank parent did not restore its document")?;
+                settle(servo, deadline, 300)?;
+                let opener_requests = opener
+                    .as_ref()
+                    .map(|(_, opener_delegate, _)| opener_delegate.parent_source_requests.get());
+                ensure!(
+                    opener_requests == Some(1)
+                        && *delegate.frame_requests.borrow()
+                            == [
+                                (first_page.to_owned(), false),
+                                (second_page.to_owned(), false),
+                                (first_page.to_owned(), false)
+                            ],
+                    "Recovery under the about:blank parent requested an unexpected page: opener requests={opener_requests:?}, requests={:?}",
+                    delegate.frame_requests.borrow()
+                );
+                opener_kept("after the traversals")?;
+            }
             if sandboxed {
                 // Reload of the view rebuilds the frame from the parent's markup, so the iframe's
                 // sandbox attribute applies again: the first page reports the origin `null`.
@@ -8386,6 +8589,8 @@ fn frame_path_failure(
                 "the sandboxed frame's second page reported the origin null and ran its script in an event loop apart from the first page's, the second page's event loop failed, one notice, crash page replaced the second history entry, back reactivated the first page that was still alive in its own event loop (the rebuild path was not taken) with no new request and an answered ping that reported the origin null, forward restored the same crash page, top-level back restored the parent with the crash page, reload of the view rebuilt the frame from the parent's markup with the origin null and a running script"
             } else if path == FramePath::JavaScriptUrlParent {
                 "the parent was a javascript: URL result that rendered once, the frame's crash page replaced the failed child's history entry, back rebuilt the first child in a new pipeline with one new request and no second console message, forward restored the same crash page, top-level back restored the parent result with the crash page and its heading, with no render of the result again"
+            } else if path == FramePath::BlankParent {
+                "the parent was a popup's initial about:blank that the host built, in its opener's event loop, the opener kept its scope with no crash and no notice, the frame's crash page replaced the failed child's history entry, back rebuilt the first child in a new pipeline with one new request, forward restored the same crash page, a third-site top-level load and back reactivated the host-built about:blank parent with the crash page, with no new request for the opener's page"
             } else {
                 "crash page replaced the failed child's history entry, back rebuilt the first child in a new pipeline, forward restored the same crash page, top-level back restored the parent with the crash page"
             }
@@ -8402,6 +8607,19 @@ fn frame_path_failure(
         parent_loop_document,
         "parent-loop-survivor",
     )?;
+    if let Some((opener, _, opener_document)) = &opener {
+        text(
+            scoped(
+                servo,
+                opener,
+                deadline,
+                *opener_document,
+                "'blank-parent-opener-survivor'",
+            )?,
+            *opener_document,
+            "blank-parent-opener-survivor",
+        )?;
+    }
     let (survivor, survivor_document) = survivor;
     text(
         scoped(
@@ -17862,6 +18080,22 @@ fn frame_path_cases(
         )?;
         println!("S1 frame-javascript-url-parent-history-failure: PASS ({detail})");
     }
+    // The History layout with a parent that is a popup's initial `about:blank`, which the host
+    // builds: a cross-site frame with an earlier document in history fails, and recovery must
+    // leave the parent and its opener alone and rebuild only the frame's first page.
+    if case_selected("frame-blank-parent-history-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::BlankParent,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-blank-parent-history-failure: PASS ({detail})");
+    }
     Ok(())
 }
 
@@ -19422,7 +19656,7 @@ fn process_nested_cases(
 const DOCUMENT_LIFECYCLE_CASES: usize = 54;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 23;
-const FRAME_PATH_CASES: usize = 24;
+const FRAME_PATH_CASES: usize = 25;
 const PROCESS_CORE_CASES: usize = 38;
 const PROCESS_NESTED_CASES: usize = 47;
 
