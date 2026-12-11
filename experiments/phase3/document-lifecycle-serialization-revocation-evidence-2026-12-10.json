@@ -1,0 +1,57 @@
+{
+  "prediction": "Formed before the first run and before the case existed, after reading in the patched sources: servo-script/script_thread.rs (evaluate_js: begin_active_evaluation after the execution check; jsval_to_webdriver runs result getters while the evaluation is still active; active.finish() after serialization reports a permit that closed during execution or serialization and maps it to Cancelled; the watcher's try_recv_timeout on the permit and its request_interrupt_callback; the interrupt callback that answers false, an uncatchable termination, while the evaluation is active and interrupted), servo/javascript_evaluator.rs (take_revoked and take_finished: removal of a PendingEvaluation drops its execution permit) and servo/webview.rs (Drop of the last handle revokes before it returns), as for steps 29 and 30. The existing serialization-interruption case already shows that a cancel during a getter terminates the getter. Prediction: the revocation path does not depend on the evaluation's phase, because the host revokes by webview and document and never learns whether the script thread is executing or serializing. So the case passes on the first native run with the unchanged patch, in both modes, in both variants. Close variant: a popup's scoped evaluation returns an object whose getter logs a marker and spins up to 10 s in the shared script thread (storing its state in the opener); the host closes the popup's view with the handle kept; the constellation's Active(None) arrives before the close notice, the callback runs once with StaleDocument after the delegate saw Active(None), nothing stays pending, and the opener's answer (it waits behind the getter) reads 'true:1:0:0:0': the getter was interrupted before its end time, with no catch, finally, or trailing statement run. Release variant: the release revokes before drop returns, with the callback seen after the release notice, and the opener reads 'true:2:0:0:0'. Each callback runs once. No baseline constant, patch change, or owner decision is expected. Controls: no edit that fails only this case is expected, because the revocation paths are shared with close-release-interruption and the interrupt path with serialization-interruption, both of which run earlier in documents-lifecycle; each edit will be tried and recorded either way. Flake caution: the new case shares its mechanism with close-release-interruption, whose intermittent failure is open (step 32), so a failure of either case in a repeat is recorded as such and not attributed to the new case without evidence.",
+  "recorded_utc": "2026-12-11T04:00:33+00:00",
+  "provenance": "The file was created with only the prediction and recorded_utc fields, before the fixture case existed and before the first native run (sha256 c79e037c\u2026 at that time). The fields below were added after the runs.",
+  "scope": "Next step 33 of the handoff: a close of a popup's view (handle kept), and a release of a second popup's last handle, while the popup's scoped host evaluation runs a result getter during serialization in the script thread that it shares with its opener. Choice of item: step 32's remaining list (step 31's list, unchanged) names first a close or a release during result serialization, then a close of a popup's view while its opener's evaluation spins. Step 31 ranked serialization second to the opener close, as a near duplicate of close-release-interruption and serialization-interruption. With the opener close done, it is the first item that fits one case. It needs no engine change, no new layout beyond step 30's popup, and no part split (documents-lifecycle has about 39 seconds of headroom in multiprocess mode). The close of a popup's view while its opener's evaluation spins reaches the same take_revoked filter as step 31 from the other side and ranks next. Step 32's open flake (close-release-interruption) is an owner decision, so no fix was chosen.",
+  "baseline": {
+    "head": "5710875",
+    "patch_sha256": "bb0ebd07547af6aec9e67a6e2d3687a8368ead76c3ffecd58524031a633f433c",
+    "patch_changed": false
+  },
+  "prediction_held": true,
+  "prediction_notes": "Held on the first native run in both modes, in both variants: the popup's callback ran once with StaleDocument after its delegate saw Active(None) (close) or before drop returned with the release notice (release), nothing stayed pending, and the opener read true:1:0:0:0 and true:2:0:0:0 (the getter was interrupted before its end time, with no catch, finally, or trailing statement run). The controls estimate held too: the one edit tried (the evaluation ends before serialization) is detected by the earlier serialization-interruption case, so no control is recorded.",
+  "new_cases": {
+    "documents-lifecycle": [
+      "serialization-close-release-interruption"
+    ],
+    "case_counts": {
+      "single_process_total": 121,
+      "was_single_process_total": 120,
+      "multiprocess_total": 206,
+      "was_multiprocess_total": 205,
+      "documents-lifecycle": 53,
+      "was_documents-lifecycle": 52
+    }
+  },
+  "layout": "close_release_interruption (step 30) now takes an in_getter flag, and the new case runs it with the flag set after opener-close-spares-popup-evaluation and before javascript-url-replacement. The view loads /close-interrupt-opener and the host opens a popup with window.open('about:blank'). With the flag, the popup's scoped evaluation is '({get value(){...}})': the expression returns at once, and the loop runs in the getter, which the host's result serialization invokes after the execution check. The getter logs s1-close-getter-entered-N (so the evaluation has returned when the host sees it), adds 1 to opener.entered, stores the loop's end time in opener.loopEnd, and spins up to 10 s in a try block whose catch and finally blocks add to opener.caught and opener.finalized, with opener.after after it. After the marker the host requires no callback call, one pending evaluation, and the popup's scope active. Variant 1 (N=1, close): close_for_document_scope_probe on the popup keeps the handle; the callback must run once with StaleDocument after the delegate saw Active(None); the opener's scoped ping must read true:1:0:0:0 (answered before the end time). Variant 2 (N=2, release): a second popup, drop of its only handle; directly after drop the callback must have run and the delegate be released; the opener must read true:2:0:0:0. The error text of the shared function is unchanged, and the new call adds the context 'During result serialization'.",
+  "observed": {
+    "first_run_passed": true,
+    "callback_ms": "0.01 to 0.98 ms from the close to the callback over the 51 direct runs (loops of 10 s, so the margin is about 10,000 times)",
+    "flake_measurement": {
+      "method": "documents-lifecycle has no case gates, so the whole part ran as direct runs of the final binary (target/debug/bulwark-experiment-e4 --document-scope documents-lifecycle [--multiprocess]).",
+      "single": "21 of 21 passed (the first run and 20 more), each with the 53-case summary, exit 0",
+      "multiprocess": "31 of 31 passed (the first run and 30 more), each with the 53-case summary, exit 0",
+      "existing_case": "close-release-interruption passed in all 52 of these runs (and in the 6 runner repeats). Step 31's one failure (1 of 54) did not recur; with step 32's 220 runs, 1 failure in 328 whole-part multiprocess runs (294 + 34) is recorded.",
+      "runner": "three repeats of each mode passed, exit 0: 121 cases per repeat in single-process mode (wall 2:33) and 206 in multiprocess mode (about 13 min)"
+    },
+    "timing": "documents-lifecycle by runner elapsed time, three repeats: multiprocess 40.5 to 40.6 s (was 41.0 to 41.3), single-process 9.8 to 9.9 s (was 9.7 to 10.0). The other parts: multiprocess documents-failures 25.5 to 25.6, frames 56.6 to 56.8, frame-paths 58.1 to 58.2, processes-core 22.8 to 22.9, processes-nested 39.7 to 39.9, each against 80; single-process documents-failures 5.5 to 5.6, frames 16.2, frame-paths 16.7, each against 30. The case adds under a second (the loops end by interrupt), within the run-to-run variation."
+  },
+  "controls": [],
+  "controls_not_recorded": [
+    {
+      "edit": "serialization-not-interruptible: in evaluate_js (servo-script/event_loop/script_thread.rs) the active evaluation ends before jsval_to_webdriver (let ended = active.finish(); the later check uses ended), so no result getter is interruptible",
+      "result": "Failed in both modes at the earlier case serialization-interruption ('Unexpected result: DocumentJavaScriptResult ... value 4': the cancelled getter ran to its end and the evaluation returned Ok), so it does not fail the new case at its own assertion and cannot be a control of it. Control-mode run: 0 of 1 controls passed (76 s). A temporary manifest entry and diff were used for the run and are not kept.",
+      "reading": "No edit that only this case detects was found: the host revokes by webview and document, never by the script thread's phase, and the permit drop and the watcher's interrupt path are the ones that close-release-interruption (revocation) and serialization-interruption (serialization) already check. The case's own assertions are the check of their combination."
+    }
+  ],
+  "control_mode_full": "22 of 22 controls, 86 runs, exit 0, 21:52 (manifest unchanged; the edited shared function keeps every error text that the controls expect)",
+  "checks": {
+    "binary_sha256_prefix": "33d11a09",
+    "fixture_sha256_prefix": "bad94e7d",
+    "preparation": "fresh preparation in target/phase3-document-backend, patch applied without fuzz (the first build ran on the preparation of the unchanged fixture; the fixture changed afterwards, so the preparation was repeated); build 50 seconds",
+    "rustfmt": "rustfmt --edition 2024 --check of the fixture: exit 0",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate: exit 0, with the servo crates' existing warnings",
+    "runner_tests": "26 tests passed in 160.2 s (exit 0)",
+    "py_compile_and_diff_check": "py_compile of the runner and its tests exit 0; git diff --check exit 0"
+  }
+}

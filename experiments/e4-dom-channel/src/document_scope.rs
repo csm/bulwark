@@ -13618,6 +13618,8 @@ struct PopupLoop {
     reply: Receiver<Evaluation>,
 }
 
+// The loop runs in the evaluation's own code, or, when `in_getter` is set, in a getter of the
+// evaluation's result, which runs during result serialization after the evaluation has returned.
 fn start_popup_loop(
     servo: &Servo,
     popup: &WebView,
@@ -13625,17 +13627,29 @@ fn start_popup_loop(
     popup_document: DocumentIdentity,
     deadline: Instant,
     entry: usize,
+    in_getter: bool,
 ) -> Result<PopupLoop> {
-    let marker = format!("s1-close-entered-{entry}");
+    let marker = if in_getter {
+        format!("s1-close-getter-entered-{entry}")
+    } else {
+        format!("s1-close-entered-{entry}")
+    };
     // The end time is stored before the loop starts, so the opener can tell an interrupt from a
     // loop that ran to its end. An interrupt cannot be caught and runs no finally block.
-    let script = format!(
+    let spin = format!(
         "console.log({marker:?});opener.entered=(opener.entered||0)+1;\
          try{{const end=Date.now()+10000;opener.loopEnd=end;while(Date.now()<end){{}}}}\
          catch(e){{opener.caught=(opener.caught||0)+1}}\
          finally{{opener.finalized=(opener.finalized||0)+1}}\
          opener.after=(opener.after||0)+1;'must-not-finish'"
     );
+    // The getter runs only when the host serializes the result, so the marker also shows that the
+    // evaluation itself has returned.
+    let script = if in_getter {
+        format!("({{get value(){{{spin}}}}})")
+    } else {
+        spin
+    };
     start_popup_script(
         servo,
         popup,
@@ -13714,6 +13728,7 @@ fn close_release_interruption(
     servo: &Servo,
     context: Rc<SoftwareRenderingContext>,
     deadline: Instant,
+    in_getter: bool,
 ) -> Result<(Duration, Duration, Duration)> {
     let delegate = Rc::new(Delegate::default());
     let view = WebViewBuilder::new(servo, context.clone())
@@ -13728,7 +13743,15 @@ fn close_release_interruption(
     // Close the view and keep the handle.
     let (popup, popup_delegate, popup_document) =
         open_popup(servo, &view, &delegate, context.clone(), deadline, opener)?;
-    let running = start_popup_loop(servo, &popup, &popup_delegate, popup_document, deadline, 1)?;
+    let running = start_popup_loop(
+        servo,
+        &popup,
+        &popup_delegate,
+        popup_document,
+        deadline,
+        1,
+        in_getter,
+    )?;
     let closing = Instant::now();
     popup.close_for_document_scope_probe();
     // The constellation sends `Active(None)` before the close notice, so the close notice without
@@ -13778,6 +13801,7 @@ fn close_release_interruption(
         second_document,
         deadline,
         2,
+        in_getter,
     )?;
     drop(second);
     ensure!(
@@ -15494,7 +15518,7 @@ fn run_documents_lifecycle(multiprocess: bool) -> Result<()> {
     );
 
     let (close_revoked, close_answer, release_answer) =
-        close_release_interruption(&servo, context.clone(), deadline)?;
+        close_release_interruption(&servo, context.clone(), deadline, false)?;
     println!(
         "S1 close-release-interruption: PASS (StaleDocument after the close and before the release returned, loops ended, {:.2} ms from the close to the callback, {:.2} ms and {:.2} ms to the opener's answers)",
         close_revoked.as_secs_f64() * 1000.0,
@@ -15508,6 +15532,16 @@ fn run_documents_lifecycle(multiprocess: bool) -> Result<()> {
         "S1 opener-close-spares-popup-evaluation: PASS (the popup's evaluation ran to its end after the opener's close and release, {:.0} ms and {:.0} ms to the callbacks)",
         spared_close.as_secs_f64() * 1000.0,
         spared_release.as_secs_f64() * 1000.0
+    );
+
+    let (getter_revoked, getter_close_answer, getter_release_answer) =
+        close_release_interruption(&servo, context.clone(), deadline, true)
+            .context("During result serialization")?;
+    println!(
+        "S1 serialization-close-release-interruption: PASS (StaleDocument after the close and before the release returned, getters ended, {:.2} ms from the close to the callback, {:.2} ms and {:.2} ms to the opener's answers)",
+        getter_revoked.as_secs_f64() * 1000.0,
+        getter_close_answer.as_secs_f64() * 1000.0,
+        getter_release_answer.as_secs_f64() * 1000.0
     );
 
     // A non-string JavaScript URL preserves the document. A string result replaces it.
@@ -19068,7 +19102,7 @@ fn process_nested_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_LIFECYCLE_CASES: usize = 52;
+const DOCUMENT_LIFECYCLE_CASES: usize = 53;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 23;
 const FRAME_PATH_CASES: usize = 23;
