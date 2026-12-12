@@ -13469,6 +13469,263 @@ fn inherited_sandbox_discarded_entry(
     ))
 }
 
+// Back to a popup's initial `about:blank` after a same-site embedder load. The embedder's load
+// goes straight to the constellation with push history handling, so the rule that a navigation
+// from an initial `about:blank` must replace (step 13 of navigate, which a script navigation
+// takes) does not apply. The new document runs in the popup's event loop, and the script thread
+// reuses the initial document's window for it (`window_for_replacement`) and detaches the old
+// document from that window. Session history keeps the old pipeline as a live entry, but the
+// script thread no longer finds its document. Back then sends only the cached identity from
+// before the load, no fresh activation follows, and the host cannot read the restored document.
+// The case records this upstream behavior as a baseline. It is not crash recovery, and the
+// patch does not change it. Whether the engine should change is an owner question.
+const BLANK_BACK_OPENER: &str = "/initial-blank-back-opener";
+const BLANK_BACK_NEXT: &str = "/initial-blank-back-next";
+const BLANK_BACK_RECOVERY: &str = "/initial-blank-back-recovery";
+const BLANK_BACK_SCRIPT: &str = "/initial-blank-back-script";
+const BLANK_BACK_MARKER: &str = "initial-blank-back";
+// The popup's URL, origin, marker, joint session history length, and a property that the host
+// sets on the initial document's window. The property survives only in a reused window.
+const BLANK_BACK_STATE: &str = "String(location.href) + '|' + String(window.origin) + '|' + String(window.marker) + '|' + history.length + '|' + String(window.blankKept)";
+
+fn initial_blank_same_site_back(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+) -> Result<String> {
+    let opener_delegate = Rc::new(Delegate::default());
+    let opener = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse(&format!("{ORIGIN}{BLANK_BACK_OPENER}"))?)
+        .delegate(opener_delegate.clone())
+        .build();
+    drive_until(servo, deadline, || opener_delegate.active.get().is_some())?;
+    wait_marker(servo, &opener, deadline, BLANK_BACK_OPENER)?;
+    let opener_document = identity(servo, &opener, deadline)?;
+    let (popup, delegate) = open_inherited_popup(
+        servo,
+        context.clone(),
+        deadline,
+        (&opener, &*opener_delegate, opener_document),
+        "window.open(); 'opening'",
+    )?;
+    let blank = identity(servo, &popup, deadline)?;
+    ensure!(
+        delegate.active.get() == Some(blank) && blank != opener_document,
+        "The popup's initial about:blank did not activate"
+    );
+    let state = |document: DocumentIdentity, expected: &str, context: &str| -> Result<()> {
+        text(
+            scoped(servo, &popup, deadline, document, BLANK_BACK_STATE)?,
+            document,
+            expected,
+        )
+        .with_context(|| context.to_owned())
+    };
+    state(
+        blank,
+        &format!("about:blank|{ORIGIN}|undefined|1|undefined"),
+        "The popup's initial about:blank before the build",
+    )?;
+    // The host marks the initial document's window, with no `document.open()`.
+    text(
+        scoped(
+            servo,
+            &popup,
+            deadline,
+            blank,
+            &format!("window.marker = {BLANK_BACK_MARKER:?}; window.blankKept = 'kept'; 'built'"),
+        )?,
+        blank,
+        "built",
+    )?;
+    ensure!(
+        identity(servo, &popup, deadline)? == blank,
+        "Marking the initial about:blank changed its document"
+    );
+    state(
+        blank,
+        &format!("about:blank|{ORIGIN}|{BLANK_BACK_MARKER}|1|kept"),
+        "The popup's initial about:blank after the build",
+    )?;
+    let blank_ticket = delegate.ticket(blank)?;
+    let blank_reply = scoped(servo, &popup, deadline, blank, "'before-load'")?;
+    ensure!(blank_reply.is_ok(), "Expected a retained successful reply");
+
+    // The same-site embedder load pushes an entry and reuses the initial document's window.
+    let next_url = format!("{ORIGIN}{BLANK_BACK_NEXT}");
+    let next_state = format!("{next_url}|{ORIGIN}|{BLANK_BACK_NEXT}|2|kept");
+    popup.load(url::Url::parse(&next_url)?);
+    wait_marker(servo, &popup, deadline, BLANK_BACK_NEXT)?;
+    let next = identity(servo, &popup, deadline)?;
+    ensure!(
+        next != blank && next.pipeline_id() != blank.pipeline_id(),
+        "The same-site load did not make a new document in a new pipeline"
+    );
+    state(
+        next,
+        &next_state,
+        "The same-site load from the initial about:blank",
+    )?;
+    stale(scoped(servo, &popup, deadline, blank, "'obsolete'")?)?;
+    delegate.reject(blank_ticket, blank_reply)?;
+
+    // Each back to the initial document's entry must give the recorded baseline.
+    let stuck_back = |departed: DocumentIdentity| -> Result<usize> {
+        let events_before = delegate.events.borrow().len();
+        let generation_before = delegate.generation.get();
+        let traversal = popup.go_back(1);
+        drive_until(servo, deadline, || {
+            delegate.traversals.borrow().contains(&traversal)
+                && delegate.active.get() != Some(departed)
+        })?;
+        settle(servo, deadline, 300)?;
+        let events = delegate.events.borrow()[events_before..].to_vec();
+        ensure!(
+            delegate.active.get() == Some(blank)
+                && !events.is_empty()
+                && events
+                    .iter()
+                    .all(|event| *event == DocumentLifecycle::Active(Some(blank)))
+                && delegate.generation.get() == generation_before + 1,
+            "Back to the initial about:blank after a same-site load no longer gives the recorded baseline (only the identity from before the load, with no fresh activation): active={:?}, events={events:?}",
+            delegate.active.get()
+        );
+        let (sender, receiver) = mpsc::channel();
+        popup.request_document_identity(move |result| {
+            let _ = sender.send(result);
+        });
+        let restored = receive(servo, deadline, receiver)?;
+        ensure!(
+            matches!(restored, Err(JavaScriptEvaluationError::WebViewNotReady)),
+            "The identity request after back no longer gives the recorded baseline (WebViewNotReady): {restored:?}"
+        );
+        // The host admits the cached identity, because it saw it activate. The engine does not
+        // run the script, so the reply cannot reach allocation.
+        let ticket = delegate.ticket(blank)?;
+        let reply = scoped(servo, &popup, deadline, blank, "'restored'")?;
+        ensure!(
+            matches!(reply, Err(JavaScriptEvaluationError::WebViewNotReady)),
+            "A scoped evaluation of the restored about:blank no longer gives the recorded baseline (WebViewNotReady): {reply:?}"
+        );
+        delegate.reject(ticket, reply)?;
+        stale(scoped(servo, &popup, deadline, departed, "'obsolete'")?)?;
+        ensure!(
+            delegate.crash_reasons.borrow().is_empty()
+                && delegate.frame_failures.borrow().is_empty()
+                && !delegate.closed.get(),
+            "Back to the initial about:blank raised a failure or closed the popup"
+        );
+        Ok(events.len())
+    };
+    let first_events = stuck_back(next)?;
+
+    // Forward reactivates the live next document with a fresh identity in its own pipeline.
+    let traversal = popup.go_forward(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+            && delegate
+                .active
+                .get()
+                .is_some_and(|id| id != blank && id != next)
+    })?;
+    let forward = identity(servo, &popup, deadline)?;
+    ensure!(
+        forward != next && forward.pipeline_id() == next.pipeline_id(),
+        "Forward did not reactivate the live next document with a fresh identity"
+    );
+    state(forward, &next_state, "Forward to the next document")?;
+    for old in [blank, next] {
+        stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
+    }
+    let second_events = stuck_back(forward)?;
+
+    // A new embedder load from the stuck entry works. The window is not reused, and the push
+    // prunes the forward entry.
+    let recovery_url = format!("{ORIGIN}{BLANK_BACK_RECOVERY}");
+    popup.load(url::Url::parse(&recovery_url)?);
+    wait_marker(servo, &popup, deadline, BLANK_BACK_RECOVERY)?;
+    let recovered = identity(servo, &popup, deadline)?;
+    ensure!(
+        delegate.active.get() == Some(recovered)
+            && ![blank.pipeline_id(), next.pipeline_id()].contains(&recovered.pipeline_id()),
+        "The load from the restored about:blank did not activate a new document"
+    );
+    state(
+        recovered,
+        &format!("{recovery_url}|{ORIGIN}|{BLANK_BACK_RECOVERY}|2|undefined"),
+        "The load from the restored about:blank",
+    )?;
+    for old in [blank, forward] {
+        stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
+    }
+
+    // Contrast: a script navigation from an initial about:blank replaces its entry, so no
+    // history entry keeps the detached document. The window is reused here too.
+    let (script_popup, script_delegate) = open_inherited_popup(
+        servo,
+        context,
+        deadline,
+        (&opener, &*opener_delegate, opener_document),
+        "window.open(); 'opening'",
+    )?;
+    let script_blank = identity(servo, &script_popup, deadline)?;
+    text(
+        scoped(
+            servo,
+            &script_popup,
+            deadline,
+            script_blank,
+            &format!(
+                "window.blankKept = 'kept'; location.href = {BLANK_BACK_SCRIPT:?}; 'navigating'"
+            ),
+        )?,
+        script_blank,
+        "navigating",
+    )?;
+    wait_marker(servo, &script_popup, deadline, BLANK_BACK_SCRIPT)?;
+    let navigated = identity(servo, &script_popup, deadline)?;
+    ensure!(
+        navigated != script_blank && script_delegate.active.get() == Some(navigated),
+        "The script navigation did not activate a new document"
+    );
+    text(
+        scoped(servo, &script_popup, deadline, navigated, BLANK_BACK_STATE)?,
+        navigated,
+        &format!("{ORIGIN}{BLANK_BACK_SCRIPT}|{ORIGIN}|{BLANK_BACK_SCRIPT}|1|kept"),
+    )
+    .context("The script navigation from the initial about:blank")?;
+    stale(scoped(
+        servo,
+        &script_popup,
+        deadline,
+        script_blank,
+        "'obsolete'",
+    )?)?;
+
+    // The opener is untouched.
+    text(
+        scoped(
+            servo,
+            &opener,
+            deadline,
+            opener_document,
+            "String(window.marker)",
+        )?,
+        opener_document,
+        BLANK_BACK_OPENER,
+    )?;
+    ensure!(
+        opener_delegate.active.get() == Some(opener_document)
+            && opener_delegate.crash_reasons.borrow().is_empty()
+            && !opener_delegate.closed.get()
+            && script_delegate.crash_reasons.borrow().is_empty(),
+        "The popups' history changed the opener or raised a failure"
+    );
+    Ok(format!(
+        "a same-site embedder load from a popup's initial about:blank reused its window and pushed an entry, back twice sent only the identity from before the load ({first_events} and {second_events} events) and left WebViewNotReady for the identity and the scoped evaluation, forward reactivated the live next document, a new load recovered with a new window, and a script navigation replaced the entry instead"
+    ))
+}
+
 fn redirect_fixture() -> Result<(u16, thread::JoinHandle<Result<()>>)> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
@@ -16944,6 +17201,9 @@ fn run_documents_lifecycle(multiprocess: bool) -> Result<()> {
         )?;
         println!("S1 inherited-sandbox-{name}-crash-reload: PASS ({detail})");
     }
+    // Back to a popup's initial about:blank after a same-site embedder load (recorded baseline).
+    let detail = initial_blank_same_site_back(&servo, context.clone(), deadline)?;
+    println!("S1 initial-blank-same-site-back: PASS ({detail})");
 
     // The later cases run in the failures part. Check that the recovered view survived this one.
     ensure!(
@@ -19653,7 +19913,7 @@ fn process_nested_cases(
 }
 
 // Case counts of each part. The runner checks each part and the total.
-const DOCUMENT_LIFECYCLE_CASES: usize = 54;
+const DOCUMENT_LIFECYCLE_CASES: usize = 55;
 const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CASES: usize = 23;
 const FRAME_PATH_CASES: usize = 25;

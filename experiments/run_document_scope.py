@@ -47,7 +47,7 @@ DOCUMENT_LIFECYCLE_CASES = {
     "inherited-sandbox-link-embedder-load", "inherited-sandbox-link-evicted-entry",
     "inherited-sandbox-csp-embedder-load", "inherited-sandbox-csp-evicted-entry",
     "inherited-sandbox-crash-reload", "inherited-sandbox-link-crash-reload",
-    "inherited-sandbox-csp-crash-reload",
+    "inherited-sandbox-csp-crash-reload", "initial-blank-same-site-back",
 }
 DOCUMENT_FAILURE_CASES = {
     "headers-before-parse-failure", "parser-blocked-failure", "about-blank-failure",

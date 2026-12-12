@@ -199,6 +199,7 @@ Both modes run three shared parts. Multiprocess mode runs one additional part. E
 The prototype checks document incarnations at execution and after serialization.
 Lifecycle snapshots identify the top document and invalidate obsolete replies at a host allocation check.
 History reactivation receives a fresh incarnation before script resumes.
+One upstream exception has a baseline case: back to a popup's initial `about:blank` after a same-site embedder load. The load pushed an entry and reused the initial document's window, so the script thread cannot find the restored document. The host sees only the identity from before the load, and every evaluation fails with `WebViewNotReady`. The engine is unchanged, and the owner decides whether it changes. [Back to a popup's initial about:blank](phase-3-document-scope.md#back-to-a-popups-initial-aboutblank-after-a-same-site-load)
 Redirects use a local HTTP fixture. Failed loads, close, nested frames, host cancellation, and injected crash recovery have dedicated cases.
 The actual script-thread unwind releases eight queued callbacks and accepts new work after recovery.
 JavaScript URLs and script-created initial documents have dedicated cases.
