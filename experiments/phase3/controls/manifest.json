@@ -855,6 +855,47 @@
           "expect": "Final release of the opener revoked or ended the popup's running evaluation"
         }
       ]
+    },
+    {
+      "id": "crash-load-from-current-pipeline",
+      "diff": "crash-load-from-current-pipeline.diff",
+      "steps": [
+        38
+      ],
+      "evidence": [
+        "document-sibling-failed-loop-error-url-evidence-2026-12-11.json"
+      ],
+      "edit": "contained_failed_frames: the crash load of a failed frame takes the load data of the frame's current pipeline (refresh_load_data(context.pipeline_id)) in place of the failed pipeline's, so a sibling whose pending pipeline failed gets an error page for its current document, not for the failed destination",
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-sibling-failed-loop-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The sibling's error page was not for the failed destination"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-failed-loop-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The sibling's error page was not for the failed destination"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-sibling-failed-loop-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The sibling's error page was not for the failed destination"
+        }
+      ]
     }
   ],
   "not_moved": [

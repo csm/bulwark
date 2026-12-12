@@ -9848,6 +9848,18 @@ fn frame_sibling_failed_loop_failure(
             }),
         "Unexpected child frames before the failure: {before:?}"
     );
+    // The load data probe reads the sibling's current pipeline, not its pending one.
+    let load_data = frame_load_data(&view)?;
+    ensure!(
+        load_data
+            == (
+                second.pipeline,
+                format!("{ORIGIN}{FAILED_LOOP_SECOND}"),
+                None,
+                None
+            ),
+        "The load data probe did not read the sibling's current document: {load_data:?}"
+    );
     // The notice names the failed frame by its current pipeline and the sibling by its pending
     // pipeline. Both paths start at the active top-level document.
     let expected = [
@@ -10040,6 +10052,19 @@ fn frame_sibling_failed_loop_failure(
         parent,
         "2",
     )?;
+    // Per the owner's rule, the sibling's error page is for the failed destination: its load
+    // data names the withheld navigation's URL, with no result and no `Content-Type` header.
+    let error_data = (
+        sibling_crash.pipeline,
+        format!("{FRAME_ORIGIN}{FAILED_LOOP_PENDING}"),
+        None,
+        None,
+    );
+    let load_data = frame_load_data(&view)?;
+    ensure!(
+        load_data == error_data,
+        "The sibling's error page was not for the failed destination: {load_data:?}"
+    );
     ensure!(
         readiness(&delegate, parent) == ["dom-ready", "load-complete"]
             && delegate.active.get() == Some(parent)
@@ -10087,6 +10112,11 @@ fn frame_sibling_failed_loop_failure(
         late_errors.is_empty(),
         "The late navigation response raised engine errors: {late_errors:?}"
     );
+    let load_data = frame_load_data(&view)?;
+    ensure!(
+        load_data == error_data,
+        "The late navigation response changed the sibling's error page load data: {load_data:?}"
+    );
     // Only the parent receives a frame notice, and only once.
     group_notice(
         &delegate.frame_failures.borrow(),
@@ -10114,6 +10144,17 @@ fn frame_sibling_failed_loop_failure(
             "The sibling's first document left the parent's process"
         );
     }
+    let load_data = frame_load_data(&view)?;
+    ensure!(
+        load_data
+            == (
+                first.pipeline,
+                format!("{ORIGIN}{FAILED_LOOP_FIRST}"),
+                None,
+                None
+            ),
+        "Back did not reach the load data of the sibling's first document: {load_data:?}"
+    );
     // Forward restores the sibling's crash page.
     let traversal = view.go_forward(1);
     drive_until(servo, deadline, || {
@@ -10131,6 +10172,11 @@ fn frame_sibling_failed_loop_failure(
     ensure!(
         same_frames(&forward, &[failed_crash.clone(), sibling_crash.clone()]),
         "Forward did not restore the sibling's crash page: frames={forward:?}"
+    );
+    let load_data = frame_load_data(&view)?;
+    ensure!(
+        load_data == error_data,
+        "Forward did not restore the sibling's error page for the failed destination: {load_data:?}"
     );
     ensure!(
         identity(servo, &view, deadline)? == parent
@@ -10214,7 +10260,7 @@ fn frame_sibling_failed_loop_failure(
         "Frame path recovery repeated callbacks"
     );
     Ok(format!(
-        "{}, loaded frame failed while its sibling's navigation waited in the same event loop, parent kept its document, scope, and retained reply, one frame notice ({reason:?}) with the failed frame's current pipeline and the sibling's pending pipeline, 8 held parent callbacks completed, parent-loop popup kept scope, {}both frames got separate crash pages, the sibling's crash page replaced its current history entry, late response ignored, back reached the sibling's first document and forward restored its crash page, reload and new URL recover, survivor usable",
+        "{}, loaded frame failed while its sibling's navigation waited in the same event loop, parent kept its document, scope, and retained reply, one frame notice ({reason:?}) with the failed frame's current pipeline and the sibling's pending pipeline, 8 held parent callbacks completed, parent-loop popup kept scope, {}both frames got separate crash pages, the sibling's crash page replaced its current history entry and its load data named the failed destination, late response ignored, back reached the sibling's first document and forward restored its crash page, reload and new URL recover, survivor usable",
         failure.how(),
         if processes.is_some() {
             "the sibling's pending pipeline ran in a process apart from the parent's, "
