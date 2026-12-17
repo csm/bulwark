@@ -7499,6 +7499,14 @@ fn frame_path_failure(
                 ),
         "Unexpected child frame state before the failure: {before:?}"
     );
+    // The load data probe reads the frame's current pipeline, not its pending one.
+    if path == FramePath::ChildSameSite {
+        let load_data = frame_load_data(&view)?;
+        ensure!(
+            load_data == (before.0, path.frame_src(), None, None),
+            "The load data probe did not read the frame's current document: {load_data:?}"
+        );
+    }
     // A sandboxed frame's second page runs in an event loop of its own, apart from the first
     // page's, although both pages are of the same site.
     if path == FramePath::SandboxedHistory {
@@ -7747,6 +7755,17 @@ fn frame_path_failure(
             && first.is_none_or(|first| crashed_frame.0 != first),
         "The failed frame did not get a crash page: {crashed_frame:?}"
     );
+    // Per the owner's rule, the error page of a frame whose current and pending pipelines failed
+    // together is for the current pipeline: its load data names the current document's URL, not
+    // the withheld navigation's, with no result and no `Content-Type` header.
+    let same_site_error = (crashed_frame.0, path.frame_src(), None, None);
+    if path == FramePath::ChildSameSite {
+        let load_data = frame_load_data(&view)?;
+        ensure!(
+            load_data == same_site_error,
+            "The error page was not for the current document: {load_data:?}"
+        );
+    }
     // The sibling keeps its document and its pending navigation, which still shares the parent's
     // process in multiprocess mode, or stays in its third process. Only the failed frame changed.
     let mut crash_loop = None;
@@ -7970,6 +7989,13 @@ fn frame_path_failure(
                 && load_data.2.is_none()
                 && load_data.3.is_none(),
             "The frame's error page kept the javascript: URL result or its header: {load_data:?}"
+        );
+    }
+    if path == FramePath::ChildSameSite {
+        let load_data = frame_load_data(&view)?;
+        ensure!(
+            load_data == same_site_error,
+            "The late navigation response changed the error page's load data: {load_data:?}"
         );
     }
     let late_errors = engine_errors.0.borrow()[errors_before_release..].to_vec();

@@ -896,6 +896,47 @@
           "expect": "The sibling's error page was not for the failed destination"
         }
       ]
+    },
+    {
+      "id": "crash-load-from-pending-pipeline",
+      "diff": "crash-load-from-pending-pipeline.diff",
+      "steps": [
+        39
+      ],
+      "evidence": [
+        "document-child-same-site-error-url-evidence-2026-12-16.json"
+      ],
+      "edit": "contained_failed_frames: the crash load of a failed frame takes the load data of the frame's newest pending pipeline, if it has one, in place of the failed pipeline's, so a frame whose current and pending pipelines failed together gets an error page for the withheld destination, not for its current document",
+      "runs": [
+        {
+          "part": "frame-paths",
+          "case": "frame-child-same-site-navigation-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The error page was not for the current document"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-child-same-site-navigation-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The error page was not for the current document"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-child-same-site-navigation-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The error page was not for the current document"
+        }
+      ]
     }
   ],
   "not_moved": [
