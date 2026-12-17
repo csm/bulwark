@@ -377,5 +377,12 @@ The review needs these decisions:
 - The Clojurust pin moves from `540e4218` to `50dbee1116af5ee2903decf4461c24b19067de2e`, the first upstream `main` commit with the fixes for issues #500 and #501. The two AOT workarounds in `completion/rank` and `mode/register!` are removed.
 - A view whose close request the constellation has not yet handled may get one crash notice when its content process fails, before its close notice. This is accepted, and the patch does not change. A crash notice after the close notice, or a second release of a callback, remains a failure.
 
+### Recorded decisions, 2026-12-17
+
+- When a frame's error page itself fails, recovery stops, as it does for a top-level crash page. The engine sends the frame failure notice and makes no new crash load. It marks the frame's history entry for reload, so that back rebuilds an error page. The frame stays empty until its parent navigates it or the view reloads. There is no retry count.
+- The multiprocess `frames` and `frame-paths` parts are each split in two, under the unchanged 80-second deadline. This replaces the 2026-12-07 decision to keep them whole.
+- When a same-site load reuses the window of a popup's initial `about:blank`, the engine discards the `about:blank` entry's document. Back then rebuilds an empty `about:blank` that the host can use. The history keeps both entries. The loss of content that script put in the old document is accepted.
+- The intermittent failure of `close-release-interruption` gets no engine change now. Measurement continues with the instrumented scratch build until a run fails. The repeated interrupt request and the explicit cancel message are not chosen.
+
 The contract review produces concrete ADRs and bounded schemas in P3.1.
 No new extension trust claim, engine pin, display scope, or failed acceptance criterion changes without a recorded decision.
