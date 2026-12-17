@@ -6366,6 +6366,9 @@ enum FramePath {
     History,
     // A loaded cross-site child in an event loop of its own, with no pending navigation.
     Loaded,
+    // The same layout. After the frame's error page is the current document, its event loop
+    // fails too, twice in a row. Each error page is the frame's current pipeline when it fails.
+    ErrorPage,
     // A loaded cross-site child starts a navigation to a third site, and the host withholds its
     // response. The pending pipeline runs in a third event loop when the child's fails.
     ChildNavigation,
@@ -6556,7 +6559,7 @@ impl FramePath {
             Self::SandboxedHistory => "/frame-sandboxed-history-parent",
             Self::JavaScriptUrlParent => JS_PARENT_SOURCE,
             Self::BlankParent => BLANK_PARENT_OPENER,
-            Self::Loaded => "/frame-send-parent",
+            Self::Loaded | Self::ErrorPage => "/frame-send-parent",
             Self::ChildNavigation => "/frame-child-navigation-parent",
             Self::ChildSameSite => "/frame-child-same-site-parent",
             Self::ParentLoopPending => "/frame-parent-loop-pending-parent",
@@ -6595,7 +6598,7 @@ impl FramePath {
                 format!("{FRAME_ORIGIN}{FRAME_HISTORY_FIRST}")
             }
             Self::SandboxedHistory => format!("{FRAME_ORIGIN}{SANDBOX_FIRST}"),
-            Self::Loaded => format!("{FRAME_ORIGIN}{FRAME_SEND_CHILD}"),
+            Self::Loaded | Self::ErrorPage => format!("{FRAME_ORIGIN}{FRAME_SEND_CHILD}"),
             Self::ChildNavigation => format!("{FRAME_ORIGIN}{CHILD_NAV_CROSS}"),
             Self::ChildSameSite => format!("{FRAME_ORIGIN}{CHILD_NAV_SAME}"),
             Self::SiblingPending | Self::SiblingThirdLoop => {
@@ -6724,7 +6727,7 @@ impl FramePath {
             Self::SandboxedHistory => {
                 format!("{SANDBOX_SECOND}|2|2|SecurityError|{SANDBOX_SECOND}|null|0")
             }
-            Self::Loaded => format!("{FRAME_SEND_CHILD}|1|1|SecurityError"),
+            Self::Loaded | Self::ErrorPage => format!("{FRAME_SEND_CHILD}|1|1|SecurityError"),
             Self::ChildNavigation => format!("{CHILD_NAV_CROSS}|1|1|SecurityError"),
             Self::ChildSameSite => format!("{CHILD_NAV_SAME}|1|1|SecurityError"),
             Self::SiblingPending | Self::SiblingThirdLoop => {
@@ -6759,7 +6762,7 @@ impl FramePath {
             Self::SandboxedHistory => {
                 format!("{SANDBOX_SECOND}|3|2|SecurityError|{SANDBOX_SECOND}|null|0")
             }
-            Self::Loaded => format!("{FRAME_SEND_CHILD}|2|1|SecurityError"),
+            Self::Loaded | Self::ErrorPage => format!("{FRAME_SEND_CHILD}|2|1|SecurityError"),
             Self::ChildNavigation => format!("{CHILD_NAV_CROSS}|2|1|SecurityError"),
             Self::ChildSameSite => format!("{CHILD_NAV_SAME}|2|1|SecurityError"),
             // The sibling's navigation still waits. Only the failed frame's page changed.
@@ -6794,6 +6797,12 @@ impl FramePath {
         }
     }
 }
+
+// The error pages of the `ErrorPage` layout: the first fails with the frame's page, and the later
+// ones fail one after another. Each script-thread panic of a content process takes about 2 seconds
+// in multiprocess mode, so the shared case there stops at two pages. The process variants and
+// single-process mode go on to three.
+const ERROR_PAGE_REPEATS: usize = 3;
 
 // Fail a child frame in another event loop than its parent's, and check the contained result.
 #[allow(clippy::too_many_arguments)]
@@ -6959,7 +6968,7 @@ fn frame_path_failure(
             )?;
             drive_until(servo, deadline, || held_count(&delegate, held_path) == 1)?;
         }
-        FramePath::Loaded => {
+        FramePath::Loaded | FramePath::ErrorPage => {
             wait_text(servo, &view, deadline, parent, view_script, &path.before())?;
             drive_until(servo, deadline, || {
                 readiness(&delegate, parent).contains(&"load-complete")
@@ -7890,6 +7899,7 @@ fn frame_path_failure(
         | FramePath::JavaScriptUrlParent
         | FramePath::BlankParent
         | FramePath::Loaded
+        | FramePath::ErrorPage
         | FramePath::JavaScriptUrl
         | FramePath::JavaScriptUrlEntry
         | FramePath::JavaScriptUrlFirst
@@ -8344,6 +8354,159 @@ fn frame_path_failure(
                 "loaded child failed while its own navigation to a third site waited in a third event loop, pending navigation closed, history unchanged, crash page replaced the child, frame load event fired, late response ignored, reload and new URL recover"
             } else {
                 "loaded child failed while its own same-site navigation waited in the failed event loop, the notice named the current pipeline in the path and the pending pipeline beside it, pending navigation closed with it, history unchanged, crash page replaced the child, frame load event fired, late response ignored, reload and new URL recover"
+            }
+        }
+        FramePath::ErrorPage => {
+            // The error page is the frame's current document and the parent has seen its load
+            // event. Its event loop fails, and then the next error page's, in turn.
+            let mut previous = crashed_frame.clone();
+            let mut pages = vec![before.0, crashed_frame.0];
+            let first_frames = child_frames(&view);
+            ensure!(
+                first_frames.len() == 1,
+                "Unexpected frames: {first_frames:?}"
+            );
+            let mut loops = vec![first_frames[0].event_loop.clone()];
+            let repeats = if multiprocess && failure == ParseFailure::ScriptThread {
+                ERROR_PAGE_REPEATS - 1
+            } else {
+                ERROR_PAGE_REPEATS
+            };
+            for page in 2..=repeats {
+                if let Some((parent_process, _)) = processes {
+                    let process = view.frame_content_process_id_for_document_scope_probe();
+                    ensure!(
+                        process != parent_process && process != std::process::id(),
+                        "The error page shares the parent's or the host's process"
+                    );
+                }
+                let notices_before = delegate.frame_failures.borrow().len();
+                match failure {
+                    ParseFailure::ScriptThread => ensure!(
+                        view.crash_frame_script_thread_for_document_scope_probe() == Some(true),
+                        "Probe did not reach the error page in a separate event loop"
+                    ),
+                    ParseFailure::ProcessExit => {
+                        view.with_terminating_frame_content_process_for_document_scope_probe(|| ())
+                    }
+                    ParseFailure::ProcessKill => {
+                        view.with_killed_frame_content_process_for_document_scope_probe(|| ())
+                    }
+                    _ => unreachable!("Only a probe fails the error page"),
+                }
+                let mut next = None;
+                // A recovery that leaves the frame without a new error page waits here, so the
+                // wait is short and names itself.
+                let barrier = deadline.min(Instant::now() + Duration::from_secs(10));
+                drive_until(servo, barrier, || {
+                    next = frame_state(&view)
+                        .ok()
+                        .filter(|state| state.0 != previous.0 && state.1 && state.2.is_some() && !state.3);
+                    next.is_some()
+                })
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "Error page {} failed and was not replaced by a new crash page: {error}; frame={:?}, notices={:?}",
+                        page - 1,
+                        frame_state(&view).ok(),
+                        delegate.frame_failures.borrow()
+                    )
+                })?;
+                let next = next.unwrap();
+                // The parent sees one more load event, and its frame stays one history entry.
+                wait_text(
+                    servo,
+                    &view,
+                    deadline,
+                    parent,
+                    view_script,
+                    &format!("{FRAME_SEND_CHILD}|{}|1|SecurityError", page + 1),
+                )?;
+                settle(servo, deadline, 300)?;
+                let expected = frame_at(
+                    parent,
+                    true,
+                    &[(failed_frame.browsing_context_id, previous.0)],
+                );
+                {
+                    let notices = delegate.frame_failures.borrow();
+                    ensure!(
+                        notices.len() == notices_before + 1
+                            && notices[notices_before].document == Some(parent)
+                            && notices[notices_before].frames.as_slice()
+                                == std::slice::from_ref(&expected)
+                            && expected.path.is_complete()
+                            && failure.reported(&notices[notices_before].reason),
+                        "Unexpected notice for the failure that made error page {page}: {notices:?}; expected {expected:?}"
+                    );
+                }
+                ensure!(
+                    frame_state(&view)? == next
+                        && next
+                            .2
+                            .as_deref()
+                            .is_some_and(|crash| crash.starts_with(reason))
+                        && !pages.contains(&next.0),
+                    "Error page {page} is not a new crash page: {next:?}, earlier pages {pages:?}"
+                );
+                let frames = child_frames(&view);
+                ensure!(
+                    frames.len() == 1
+                        && frames[0].pipeline == next.0
+                        && frames[0].live
+                        && frames[0].event_loop.is_some()
+                        && !loops.contains(&frames[0].event_loop),
+                    "Unexpected frames after error page {page}: {frames:?}, earlier loops {loops:?}"
+                );
+                loops.push(frames[0].event_loop.clone());
+                let load_data = frame_load_data(&view)?;
+                ensure!(
+                    load_data == (next.0, path.frame_src(), None, None),
+                    "The error page {page} was not for the frame's own document: {load_data:?}"
+                );
+                ensure!(
+                    delegate.active.get() == Some(parent)
+                        && delegate.generation.get() == ticket.generation
+                        && !delegate.crashed.get()
+                        && delegate.crash_reasons.borrow().is_empty()
+                        && readiness(&delegate, parent) == path.readiness_after()
+                        && view.pending_evaluations_for_document_scope_probe() == 0,
+                    "The failure that made error page {page} changed the parent: active={:?}, crashes={:?}",
+                    delegate.active.get(),
+                    delegate.crash_reasons.borrow()
+                );
+                pages.push(next.0);
+                previous = next;
+            }
+            text(
+                scoped(servo, &view, deadline, parent, "'still-scoped'")?,
+                parent,
+                "still-scoped",
+            )?;
+            view.reload();
+            drive_until(servo, deadline, || {
+                delegate.active.get().is_some_and(|id| id != parent)
+            })?;
+            wait_marker(servo, &view, deadline, parent_path)?;
+            let reloaded = identity(servo, &view, deadline)?;
+            ensure!(reloaded != parent, "Reload kept the parent scope");
+            wait_text(
+                servo,
+                &view,
+                deadline,
+                reloaded,
+                view_script,
+                &path.before(),
+            )?;
+            ensure!(
+                frame_state(&view)?.2.is_none(),
+                "Reload kept the frame's crash page"
+            );
+            load(servo, &view, deadline, "/after-frame-error-page-failure")?;
+            if repeats == 2 {
+                "the frame's error page failed once, each error page was the current pipeline: one notice for each page with its own pipeline and no pending pipeline, a new crash page in a new event loop each time, the frame's own URL in each load data, one more parent load event each time, history unchanged, the parent kept its document and scope, the engine set no limit, reload and new URL recover"
+            } else {
+                "the frame's error page failed twice, each error page was the current pipeline: one notice for each page with its own pipeline and no pending pipeline, a new crash page in a new event loop each time, the frame's own URL in each load data, one more parent load event each time, history unchanged, the parent kept its document and scope, the engine set no limit, reload and new URL recover"
             }
         }
         FramePath::Loaded => {
@@ -17936,6 +18099,20 @@ fn frame_cases(
         )?;
         println!("S1 frame-send-dead-thread: PASS ({detail})");
     }
+    // The frame's error page is its current document, and its event loop fails in turn.
+    if case_selected("frame-error-page-failure") {
+        let detail = frame_path_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            multiprocess,
+            (failure, recovered),
+            FramePath::ErrorPage,
+            ParseFailure::ScriptThread,
+        )?;
+        println!("S1 frame-error-page-failure: PASS ({detail})");
+    }
     // A loaded child's `javascript:` URL result is the frame's current document when its event
     // loop fails.
     if case_selected("frame-javascript-url-failure") {
@@ -19808,6 +19985,19 @@ fn process_nested_cases(
                 println!("S1 {name}-process-{kind}: PASS ({detail})");
             }
         }
+        if case_selected(&format!("frame-error-page-process-{kind}")) {
+            let detail = frame_path_failure(
+                servo,
+                context.clone(),
+                deadline,
+                engine_errors,
+                multiprocess,
+                (failure, recovered),
+                FramePath::ErrorPage,
+                mode,
+            )?;
+            println!("S1 frame-error-page-process-{kind}: PASS ({detail})");
+        }
         if case_selected(&format!("frame-sibling-failed-loop-process-{kind}")) {
             let detail = frame_sibling_failed_loop_failure(
                 servo,
@@ -19987,10 +20177,10 @@ fn process_nested_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_LIFECYCLE_CASES: usize = 55;
 const DOCUMENT_FAILURE_CASES: usize = 22;
-const FRAME_CASES: usize = 23;
+const FRAME_CASES: usize = 24;
 const FRAME_PATH_CASES: usize = 25;
 const PROCESS_CORE_CASES: usize = 38;
-const PROCESS_NESTED_CASES: usize = 47;
+const PROCESS_NESTED_CASES: usize = 49;
 
 // A negative control runs one case alone (`run_document_scope.py --controls`). It names the case in
 // S1_ONLY_CASE. Then every case of the part that has a `case_selected` gate is skipped except that
