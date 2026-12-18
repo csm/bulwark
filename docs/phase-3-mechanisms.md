@@ -259,6 +259,7 @@ A view whose own top-level document ran in the failed event loop still fails, so
 A frame's crash load always fetches the error page, so a `srcdoc` frame does not render its markup again.
 Containment also holds for a frame's first navigation, a failed frame with a healthy pending navigation, and frame history after the failure.
 These paths need no engine change. Back inside the frame rebuilds a closed history entry, and forward restores the error page.
+A frame's error page that itself fails is not recovered again, as the top-level path does not recover its crash page. The frame gets the notice and no crash load, and its history entry is marked for reload, so that back rebuilds an error page. The frame stays empty until its parent navigates it or the view reloads.
 The same holds when the top-level parent is itself a `javascript:` URL result: recovery of the frame never reads the parent's load data, so the result renders once and is not rendered again by the frame's recovery, back, or forward.
 It holds too when the top-level parent is a popup's initial `about:blank` that script filled: the parent pipeline stays alive in its opener's event loop, and back after a top-level load reactivates it, so its load data, which cannot rebuild the frame, is never used.
 A contained failure now sends one frame failure notice for the surviving view. The notice revokes nothing.

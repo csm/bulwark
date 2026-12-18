@@ -1,0 +1,13 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -6580,9 +6580,7 @@
+                 // closed error page whose recovery stopped. Its entry is marked for reload.
+                 let old_reloader = match self.failed_frame_pages.remove(&change.browsing_context_id)
+                 {
+-                    Some((id, load_data)) if id == old_pipeline_id => {
+-                        NeedsToReload::Yes(id, load_data)
+-                    },
++                    Some((id, _)) if id == old_pipeline_id => NeedsToReload::No(id),
+                     _ => NeedsToReload::No(old_pipeline_id),
+                 };
+                 // Deactivate the old pipeline, and activate the new one.

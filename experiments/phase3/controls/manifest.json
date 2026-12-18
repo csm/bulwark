@@ -937,6 +937,111 @@
           "expect": "The error page was not for the current document"
         }
       ]
+    },
+    {
+      "id": "error-page-failure-recovers-again",
+      "diff": "error-page-failure-recovers-again.diff",
+      "steps": [
+        43
+      ],
+      "evidence": [
+        "document-frame-error-page-guard-evidence-2026-12-17.json"
+      ],
+      "edit": "contained_failed_frames: a frame whose failed pipeline is itself an error page is treated like any failed frame page again (no guard): it gets a crash load, a new error page, with no history mark",
+      "runs": [
+        {
+          "part": "frames-core",
+          "case": "frame-error-page-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failed error page was replaced by a new crash page"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-error-page-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failed error page was replaced by a new crash page"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-error-page-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The failed error page was replaced by a new crash page"
+        }
+      ]
+    },
+    {
+      "id": "error-page-entry-not-marked-for-reload",
+      "diff": "error-page-entry-not-marked-for-reload.diff",
+      "steps": [
+        43
+      ],
+      "evidence": [
+        "document-frame-error-page-guard-evidence-2026-12-17.json"
+      ],
+      "edit": "change_session_history: the guard stays, but the diff that the frame's next navigation creates starts from NeedsToReload::No(closed error page) and not Yes with the error page's load data, so back activates a closed pipeline",
+      "runs": [
+        {
+          "part": "frames-core",
+          "case": "frame-error-page-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back over the closed entry did not rebuild an error page"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-error-page-process-exit",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back over the closed entry did not rebuild an error page"
+        },
+        {
+          "part": "processes-nested",
+          "case": "frame-error-page-process-kill",
+          "modes": [
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back over the closed entry did not rebuild an error page"
+        }
+      ]
+    },
+    {
+      "id": "error-page-failure-keeps-load-blocker",
+      "diff": "error-page-failure-keeps-load-blocker.diff",
+      "steps": [
+        43
+      ],
+      "evidence": [
+        "document-frame-error-page-guard-evidence-2026-12-17.json"
+      ],
+      "edit": "handle_event_loop_failure: the guard stays, but the UpdatePipelineId that releases the parent's iframe load blocker is never sent, so a frame's error page that fails before its load event leaves the parent's load waiting",
+      "runs": [
+        {
+          "part": "frames-core",
+          "case": "frame-error-page-load-blocker",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The parent's load did not complete after the frame's error page failed before its load event"
+        }
+      ]
     }
   ],
   "not_moved": [

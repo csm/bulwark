@@ -923,10 +923,11 @@
      JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
      MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
      NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails, WakeLockDelegate, WakeLockType,
-@@ -190,6 +192,22 @@
+@@ -189,6 +191,30 @@
+ use crate::pipeline::Pipeline;
  use crate::serviceworker::ServiceWorkerUnprivilegedContent;
  use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
-
++
 +/// Experimental S1 record of a failed child frame in a view that keeps its document.
 +struct ContainedFrame {
 +    webview_id: WebViewId,
@@ -941,28 +942,41 @@
 +    path: FramePath,
 +    /// The crash load for the frame's error page.
 +    load_data: LoadData,
++    /// The load data of the failed pipeline, when that pipeline is itself a frame's error page.
++    /// Recovery stops then, as the top-level path's "crash page crashed" rule does. The frame
++    /// gets the notice and no crash load, and its history entry is marked for reload with this
++    /// load data, so back to it builds a new error page.
++    failed_error_page: Option<LoadData>,
++    /// Whether the failed pipeline had not finished loading. The parent's frame element then
++    /// still holds its load blocker for that pipeline.
++    load_pending: bool,
 +}
-+
+
  struct PendingApprovalNavigation {
      load_data: LoadData,
-     history_behaviour: NavigationHistoryBehavior,
-@@ -346,6 +364,7 @@
+@@ -346,6 +372,12 @@
 
      /// Bookkeeping data for all webviews in the constellation.
      webviews: FxHashMap<WebViewId, ConstellationWebView>,
 +    document_identities: FxHashMap<PipelineId, DocumentIdentity>,
++    /// Experimental S1 change: the error page of a frame whose recovery stopped because that
++    /// error page failed. The frame's current pipeline is closed, and the entry is in no history
++    /// diff until the next navigation of the frame. That navigation's diff starts from this
++    /// pipeline, and it takes the load data here, so back rebuilds the error page.
++    failed_frame_pages: FxHashMap<BrowsingContextId, (PipelineId, LoadData)>,
 
      /// Channels for the constellation to send messages to the public
      /// resource-related threads. There are two groups of resource threads: one
-@@ -679,6 +698,7 @@
+@@ -679,6 +711,8 @@
                      constellation_to_embedder_proxy: state.constellation_to_embedder_proxy,
                      paint_proxy: state.paint_proxy,
                      webviews: Default::default(),
 +                    document_identities: Default::default(),
++                    failed_frame_pages: Default::default(),
                      devtools_sender: state.devtools_sender,
                      script_to_devtools_callback: Default::default(),
                      #[cfg(feature = "bluetooth")]
-@@ -1040,6 +1060,13 @@
+@@ -1040,6 +1074,13 @@
              .get(&webview_id)
              .and_then(|webview| webview.user_content_manager_id);
 
@@ -976,7 +990,7 @@
          let new_pipeline_info = NewPipelineInfo {
              webview_state,
              parent_info: parent_pipeline_id,
-@@ -1280,7 +1307,11 @@
+@@ -1280,7 +1321,11 @@
                  self.handle_request_from_background_hang_monitor(message);
              },
              #[cfg(feature = "multiprocess")]
@@ -989,7 +1003,7 @@
              #[cfg(not(feature = "multiprocess"))]
              Request::RemoveProcess(_) => {},
          }
-@@ -1326,6 +1357,18 @@
+@@ -1326,6 +1371,18 @@
                          return warn!("{}: LoadUrl for unknown browsing context", webview_id);
                      },
                  };
@@ -1008,7 +1022,7 @@
                  // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                  // bypassing schedule_navigation.
                  self.load_url(
-@@ -1333,7 +1376,10 @@
+@@ -1333,7 +1390,10 @@
                      pipeline_id,
                      load_data,
                      NavigationHistoryBehavior::Push,
@@ -1020,7 +1034,7 @@
                  );
              },
              // Create a new top level browsing context. Will use response_chan to return
-@@ -1342,6 +1388,296 @@
+@@ -1342,6 +1402,296 @@
                  self.handle_new_top_level_browsing_context(url, new_webview_details);
              },
              // Close a top level browsing context.
@@ -1317,7 +1331,7 @@
              EmbedderToConstellationMessage::CloseWebView(webview_id) => {
                  self.handle_close_top_level_browsing_context(webview_id);
              },
-@@ -1408,10 +1744,18 @@
+@@ -1408,10 +1758,18 @@
              EmbedderToConstellationMessage::EvaluateJavaScript(
                  webview_id,
                  evaluation_id,
@@ -1338,7 +1352,7 @@
              EmbedderToConstellationMessage::CreateMemoryReport(sender) => {
                  self.mem_profiler_chan.send(ProfilerMsg::Report(sender));
              },
-@@ -1576,6 +1920,8 @@
+@@ -1576,6 +1934,8 @@
          &mut self,
          webview_id: WebViewId,
          evaluation_id: JavaScriptEvaluationId,
@@ -1347,7 +1361,7 @@
          script: String,
      ) {
          let browsing_context_id = BrowsingContextId::from(webview_id);
-@@ -1591,12 +1937,22 @@
+@@ -1591,12 +1951,22 @@
              return;
          };
 
@@ -1370,7 +1384,7 @@
                  script,
              ))
              .is_err()
-@@ -1795,8 +2151,37 @@
+@@ -1795,8 +2165,37 @@
                  self.handle_joint_session_history_length(webview_id, response_sender);
              },
              // Notification that the new document is ready to become active
@@ -1409,7 +1423,7 @@
              },
              // Update pipeline url after redirections
              ScriptToConstellationMessage::SetFinalUrl(final_url) => {
-@@ -2025,6 +2410,20 @@
+@@ -2025,6 +2424,20 @@
                      .send(mem::ProfilerMsg::Report(sender));
              },
              ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
@@ -1430,7 +1444,7 @@
                  self.handle_finish_javascript_evaluation(evaluation_id, result)
              },
              ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
-@@ -2569,7 +2968,7 @@
+@@ -2569,7 +2982,7 @@
 
                      if let Ok(process) = content.spawn_multiprocess() {
                          let crossbeam_receiver = receiver.route_preserving_errors();
@@ -1439,7 +1453,7 @@
                      } else {
                          return warn!("Failed to spawn process for SW manager.");
                      }
-@@ -2968,10 +3367,20 @@
+@@ -2968,10 +3381,20 @@
      fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
          debug!("{}: Exited", pipeline_id);
          self.remove_worker_animation_frame_providers_for_pipeline(pipeline_id);
@@ -1460,7 +1474,7 @@
 
          // Clean up any registered interests for this pipeline.
          self.pipeline_interests.retain(|_, set| {
-@@ -2989,6 +3398,34 @@
+@@ -2989,6 +3412,34 @@
          ));
      }
 
@@ -1495,13 +1509,13 @@
      #[servo_tracing::instrument(skip_all)]
      fn handle_send_error(&mut self, pipeline_id: PipelineId, error: SendError) {
          error!("Error sending message to {pipeline_id:?}: {error}",);
-@@ -2997,13 +3434,19 @@
+@@ -2997,13 +3448,19 @@
          let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
              return;
          };
 +        let (webview_id, event_loop_id) = (pipeline.webview_id, pipeline.event_loop.id());
 +        let reason = format!("Send failed ({error})");
-+
+
 +        // Experimental S1 change: a failed send to a pipeline that the view's own top-level
 +        // document does not share an event loop with stays inside the affected frames. The
 +        // panic handler's rules apply to the pipelines of this view in that event loop. As
@@ -1509,7 +1523,7 @@
 +        if !self.top_level_failed(webview_id, event_loop_id) {
 +            return self.handle_event_loop_failure(event_loop_id, Some(webview_id), reason, None);
 +        }
-
++
          // Treat send error the same as receiving a panic message
 -        self.handle_panic_in_webview(
 -            pipeline.webview_id,
@@ -1520,14 +1534,13 @@
      }
 
      #[servo_tracing::instrument(skip_all)]
-@@ -3024,17 +3467,44 @@
+@@ -3024,17 +3481,44 @@
              return;
          };
          debug!("Panic handler for {event_loop_id:?}: {reason:?}",);
--
 +        self.handle_event_loop_failure(event_loop_id, None, reason, backtrace);
 +    }
-+
+
 +    /// Experimental S1 change: recover from a failure of one event loop. With `only`, this
 +    /// handles only that view's pipelines in the event loop, as the send-error path does.
 +    fn handle_event_loop_failure(
@@ -1568,7 +1581,7 @@
              self.handle_panic_in_webview(webview_id, &reason, &backtrace);
          }
 
-@@ -3050,6 +3520,415 @@
+@@ -3050,15 +3534,533 @@
              // confirmation from the event loop.
              self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
          }
@@ -1617,6 +1630,41 @@
 +            let Some(parent) = self.pipelines.get(&frame.parent_pipeline_id) else {
 +                continue;
 +            };
++            if let Some(error_page) = frame.failed_error_page {
++                // The error page failed: no crash load. The frame's current pipeline stays the
++                // closed error page, and the frame's next navigation records its entry for
++                // reload (`change_session_history`).
++                let Some(current) = self
++                    .browsing_contexts
++                    .get(&frame.browsing_context_id)
++                    .map(|context| context.pipeline_id)
++                else {
++                    continue;
++                };
++                self.failed_frame_pages
++                    .insert(frame.browsing_context_id, (current, error_page));
++                // The parent's frame element holds a load blocker from the error page's
++                // navigation until its load event. With no crash load to take it over, a
++                // failure before that event would leave the parent's load waiting. The same
++                // pipeline id with the traversal reason releases the blocker and fires no
++                // load event. A pending navigation that goes on owns the blocker.
++                let pending = self.webviews.get(&frame.webview_id).is_some_and(|webview| {
++                    webview
++                        .pending_changes
++                        .iter()
++                        .any(|change| change.browsing_context_id == frame.browsing_context_id)
++                });
++                if frame.load_pending && !pending {
++                    let _ = parent.event_loop.send(ScriptThreadMessage::UpdatePipelineId(
++                        frame.parent_pipeline_id,
++                        frame.browsing_context_id,
++                        frame.webview_id,
++                        current,
++                        UpdatePipelineIdReason::Traversal,
++                    ));
++                }
++                continue;
++            }
 +            let _ = parent.event_loop.send(ScriptThreadMessage::NavigateIframe(
 +                frame.parent_pipeline_id,
 +                frame.browsing_context_id,
@@ -1712,7 +1760,8 @@
 +    /// Experimental S1 policy: find the outermost child frames of surviving views whose active
 +    /// or pending pipeline ran in the failed event loop. Each gets a crash load of its failed
 +    /// pipeline. This also closes the frame's other pending pipelines. Inactive history entries
-+    /// in the failed event loop are marked for reload before they close.
++    /// in the failed event loop are marked for reload before they close. A frame whose failed
++    /// pipeline is an error page gets no crash load, and its history entry is marked for reload.
 +    fn contained_failed_frames(
 +        &mut self,
 +        contained_webviews: &HashSet<WebViewId>,
@@ -1758,6 +1807,19 @@
 +                continue;
 +            };
 +            let path = self.frame_path(pipeline.webview_id, context.id, *pipeline_id);
++            // Experimental S1 change: a frame's error page that fails is not recovered again, as
++            // the top-level path does not recover its crash page ("crash page crashed"). The
++            // frame keeps its notice and gets no crash load. Its history entry is marked for
++            // reload with the error page's load data, so back to it builds a new error page.
++            let failed_error_page = old_load_data.crash.is_some().then(|| old_load_data.clone());
++            if let Some(error_page) = &failed_error_page {
++                history.push((
++                    pipeline.webview_id,
++                    context.id,
++                    context.pipeline_id,
++                    error_page.clone(),
++                ));
++            }
 +            let candidate = ContainedFrame {
 +                webview_id: pipeline.webview_id,
 +                browsing_context_id: context.id,
@@ -1778,6 +1840,8 @@
 +                    ),
 +                    ..Self::without_javascript_result(old_load_data)
 +                },
++                failed_error_page,
++                load_pending: !pipeline.completely_loaded,
 +            };
 +            // The crashed pipelines come in hash-map order, so a frame's pipelines merge by a
 +            // fixed rule. The current pipeline names the frame and supplies the error page's
@@ -1854,8 +1918,12 @@
 +                }
 +            }
 +        }
-+        // A healthy pending navigation in a failed frame must not replace the crash page.
-+        for frame in &frames {
++        // A healthy pending navigation in a failed frame must not replace the crash page. A
++        // frame whose error page failed gets no crash page, so its pending navigation goes on.
++        for frame in frames
++            .iter()
++            .filter(|frame| frame.failed_error_page.is_none())
++        {
 +            let pending: Vec<_> = contained_webviews
 +                .iter()
 +                .filter_map(|webview_id| self.webviews.get(webview_id))
@@ -1886,8 +1954,8 @@
 +            load_data.headers.remove("content-type");
 +        }
 +        load_data
-+    }
-+
+     }
+
 +    /// Experimental S1 helper: the history documents of a browsing context whose reload data
 +    /// keeps a `javascript:` URL result.
 +    fn javascript_url_documents(
@@ -1981,10 +2049,11 @@
 +            }
 +        }
 +        found
-     }
-
++    }
++
      fn handle_panic_in_webview(
-@@ -3058,6 +3937,60 @@
+         &mut self,
+         webview_id: WebViewId,
          reason: &String,
          backtrace: &Option<String>,
      ) {
@@ -2037,15 +2106,16 @@
 +                }
 +            }
 +        }
-+        self.constellation_to_embedder_proxy
+         self.constellation_to_embedder_proxy
 +            .send(ConstellationToEmbedderMsg::DocumentLifecycle(
 +                webview_id,
 +                DocumentLifecycle::Active(None),
 +            ));
-         self.constellation_to_embedder_proxy
++        self.constellation_to_embedder_proxy
              .send(ConstellationToEmbedderMsg::Panic(
                  webview_id,
-@@ -3104,7 +4037,8 @@
+                 reason.clone(),
+@@ -3104,7 +4106,8 @@
                      .unwrap_or_else(|| reason.clone()),
              ),
              creation_sandboxing_flag_set: SandboxingFlagSet::all(),
@@ -2055,7 +2125,7 @@
          };
 
          let is_private = false;
-@@ -3402,6 +4336,11 @@
+@@ -3402,6 +4405,11 @@
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
          debug!("{webview_id}: Closing");
@@ -2067,7 +2137,7 @@
          let browsing_context_id = BrowsingContextId::from(webview_id);
          // Step 5. Remove traversable from the user agent's top-level traversable set.
          let browsing_context =
-@@ -3471,7 +4410,7 @@
+@@ -3471,7 +4479,7 @@
      fn handle_finish_javascript_evaluation(
          &mut self,
          evaluation_id: JavaScriptEvaluationId,
@@ -2076,7 +2146,7 @@
      ) {
          self.constellation_to_embedder_proxy.send(
              ConstellationToEmbedderMsg::FinishJavaScriptEvaluation(evaluation_id, result),
-@@ -3707,6 +4646,10 @@
+@@ -3707,6 +4715,10 @@
              opener_pipeline_id,
              response_sender,
          } = load_info;
@@ -2087,7 +2157,7 @@
 
          let Some((webview_id_sender, webview_id_receiver)) = generic_channel::channel() else {
              warn!("Failed to create channel");
-@@ -3779,6 +4722,8 @@
+@@ -3779,6 +4791,8 @@
              new_browsing_context_id,
              user_content_manager_id,
          );
@@ -2096,10 +2166,11 @@
 
          // Inherit the opener's theme, which is also what script does. This
          // ensures that the two states are in sync.
-@@ -4739,6 +5684,15 @@
+@@ -4738,6 +5752,15 @@
+                 let opener = match self.pipelines.get(&old_pipeline_id) {
                      Some(pipeline) => pipeline.opener,
                      None => None,
-                 };
++                };
 +                // Experimental S1: crash recovery and document discard close a pipeline that
 +                // history keeps, so the rebuilt entry must keep its own sandboxing: a popup's
 +                // inherited flags, or the flags of a frame's sandbox attribute.
@@ -2108,11 +2179,10 @@
 +                        .target_snapshot_sandboxing_flag_set
 +                        .unwrap_or(SandboxingFlagSet::empty()),
 +                    ..TargetSnapshotParams::default()
-+                };
+                 };
                  let new_pipeline_id = PipelineId::new();
                  self.new_pipeline(
-                     new_pipeline_id,
-@@ -4752,7 +5706,7 @@
+@@ -4752,7 +5775,7 @@
                      // TODO(jdm): We need to store the original target snapshot params
                      // with the pipeline when it's created, so we can support reloading
                      // a discarded document properly.
@@ -2121,7 +2191,7 @@
                      None,
                  );
 
-@@ -4947,6 +5901,37 @@
+@@ -4947,6 +5970,37 @@
                  return warn!("{}: Got reload event after closure", browsing_context_id);
              },
          };
@@ -2159,7 +2229,32 @@
          self.send_message_to_pipeline(
              pipeline_id,
              ScriptThreadMessage::Reload(pipeline_id),
-@@ -5698,7 +6683,7 @@
+@@ -5522,6 +6576,15 @@
+                 self.update_activity(change.new_pipeline_id);
+             },
+             Some(old_pipeline_id) => {
++                // Experimental S1 change: the entry that the frame navigates away from is a
++                // closed error page whose recovery stopped. Its entry is marked for reload.
++                let old_reloader = match self.failed_frame_pages.remove(&change.browsing_context_id)
++                {
++                    Some((id, load_data)) if id == old_pipeline_id => {
++                        NeedsToReload::Yes(id, load_data)
++                    },
++                    _ => NeedsToReload::No(old_pipeline_id),
++                };
+                 // Deactivate the old pipeline, and activate the new one.
+                 let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
+                     change.replace
+@@ -5539,7 +6602,7 @@
+                     let diff = SessionHistoryDiff::BrowsingContext {
+                         browsing_context_id: change.browsing_context_id,
+                         new_reloader: NeedsToReload::No(change.new_pipeline_id),
+-                        old_reloader: NeedsToReload::No(old_pipeline_id),
++                        old_reloader,
+                     };
+
+                     let mut pipelines_to_close = vec![];
+@@ -5698,7 +6761,7 @@
                  continue;
              };
 
@@ -2168,7 +2263,7 @@
              self.close_pipeline(
                  evicted_id,
                  DiscardBrowsingContext::No,
-@@ -5840,10 +6825,65 @@
+@@ -5840,10 +6903,65 @@
          }
      }
 
@@ -2234,7 +2329,15 @@
      }
 
      /// Handle updating the size of a browsing context.
-@@ -6059,7 +7099,7 @@
+@@ -5954,6 +7072,7 @@
+         exit_mode: ExitPipelineMode,
+     ) -> Option<BrowsingContext> {
+         debug!("{}: Closing", browsing_context_id);
++        self.failed_frame_pages.remove(&browsing_context_id);
+
+         self.close_browsing_context_children(
+             webview_id,
+@@ -6059,7 +7178,7 @@
              Some(webview) => {
                  webview.session_history.replace_reloader(
                      NeedsToReload::No(pipeline_id),

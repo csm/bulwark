@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -3603,7 +3603,7 @@
+                         .iter()
+                         .any(|change| change.browsing_context_id == frame.browsing_context_id)
+                 });
+-                if frame.load_pending && !pending {
++                if false && frame.load_pending && !pending {
+                     let _ = parent.event_loop.send(ScriptThreadMessage::UpdatePipelineId(
+                         frame.parent_pipeline_id,
+                         frame.browsing_context_id,

@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -3760,7 +3760,7 @@
+             // the top-level path does not recover its crash page ("crash page crashed"). The
+             // frame keeps its notice and gets no crash load. Its history entry is marked for
+             // reload with the error page's load data, so back to it builds a new error page.
+-            let failed_error_page = old_load_data.crash.is_some().then(|| old_load_data.clone());
++            let failed_error_page: Option<LoadData> = None;
+             if let Some(error_page) = &failed_error_page {
+                 history.push((
+                     pipeline.webview_id,

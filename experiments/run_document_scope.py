@@ -69,7 +69,7 @@ FRAME_CORE_CASES = {
     "same-site-frame-pending-navigation-failure", "cross-site-frame-pending-navigation-failure",
     "cross-site-lone-frame-pending-navigation-failure", "frame-initial-navigation-failure",
     "frame-healthy-pending-navigation-failure", "frame-history-failure", "frame-send-failure",
-    "frame-send-dead-thread", "frame-error-page-failure",
+    "frame-send-dead-thread", "frame-error-page-failure", "frame-error-page-load-blocker",
 }
 FRAME_JAVASCRIPT_URL_CASES = {
     "frame-javascript-url-failure",
