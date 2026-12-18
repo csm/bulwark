@@ -3451,17 +3451,20 @@ Fixture markers establish test order, without authentication claims.
 | Shutdown delegate panics | Both retained views receive revocation despite delegate panics. Engine shutdown completes. |
 
 Each scope part runs in its own engine process with its own deadline.
-Both modes run `documents-lifecycle` (55 cases), `documents-failures` (22), `frames` (23), and `frame-paths` (25), in that order.
-Multiprocess mode then runs `processes-core` (38) and `processes-nested` (47).
+Both modes run `documents-lifecycle` (55 cases), `documents-failures` (22), `frames-core` (11), `frames-javascript-url` (13), `frame-paths-core` (11), and `frame-paths-results` (14), in that order.
+Multiprocess mode then runs `processes-core` (38) and `processes-nested` (49).
 The 2026-12-06 part split divided two parts that had reached about 59 and 62 seconds of their 80-second multiprocess deadline.
 `documents-lifecycle` holds the cases through `initial-blank-same-site-back`: lifecycle, host gate, cancellation, interruption, history, parser open, crash recovery history, inherited sandboxing, and back to a popup's initial `about:blank` after a same-site load.
 `documents-failures` holds the cases from `headers-before-parse-failure` on: failure after response headers and in documents that Servo constructs, `javascript:` URL crash recovery, release, callback and delegate panics, and explicit shutdown.
 `processes-core` holds the process, pending navigation, cross-site parsing, sandboxed srcdoc, and first frame exit and kill cases, through `frame-nested-cross-process-kill`, `content-process-kill-during-javascript`, and `content-process-kill-during-page-script`. Its two kill-before-close cases follow the exit and kill loop.
 `processes-nested` holds the exit and kill cases under healthy ancestor frames, inactive and future parents, pending frame navigation, `javascript:` URL results, frame history, and inherited sandboxing, and `frame-send-dead-process`.
-Earlier sections of this document name the single `documents` and `processes` parts that existed when they were written.
-The `frames`, `frame-paths`, `processes-core`, `processes-nested`, and `documents-failures` parts each start a fresh view at the fixture origin. Their cases check that view as the independent view.
+The 2026-12-17 part split (next step 42) divided the `frames` part (24 cases, about 69.7 seconds in one timestamped direct run) and the `frame-paths` part (25 cases, about 67.1 seconds), which had reached about 70 and 67 seconds of their 80-second multiprocess deadline. The cuts follow existing case groups and balance the halves by the time of each case.
+`frames-core` holds the failures during frame parsing, pending navigation, and sends, through `frame-error-page-failure`. `frames-javascript-url` holds the `javascript:` URL results, from `frame-javascript-url-failure` through `javascript-url-discarded-failure`: results of frames, of popups, and of top-level documents with frames of their own.
+`frame-paths-core` holds the frame groups, nested frames, inactive and future parents, child navigation, traversal, and the three-step path, through `frame-three-step-path-failure`. `frame-paths-results` holds the pending navigations of the parent's event loop and of siblings, from `frame-parent-loop-pending-failure`, and the `javascript:` URL, sandboxed, and `about:blank` results in frame history, through `frame-blank-parent-history-failure`.
+Earlier sections of this document name the single `documents`, `processes`, `frames`, and `frame-paths` parts that existed when they were written.
+The four frame parts, `processes-core`, `processes-nested`, and `documents-failures` each start a fresh view at the fixture origin. Their cases check that view as the independent view.
 Each part must print exactly its own markers. Its summary marker must report its own case count.
-Each repeat must cover each case once. Single-process mode runs 125 cases. Multiprocess mode runs 210 cases.
+Each repeat must cover each case once. Single-process mode runs 126 cases. Multiprocess mode runs 213 cases.
 Each repeat also runs the two backend loss cases in a separate engine process.
 Both modes retain the existing Servo contract and E4 baseline results.
 The host-ticket fixture suppresses allocation after delivery. Engine cancellation separately rejects closed permits before and during execution.
@@ -4283,8 +4286,8 @@ python3 experiments/run_document_scope.py \
 ```
 
 Run the multiprocess cases with independent 90-second process deadlines.
-Each repeat starts a separate process for `documents-lifecycle`, `documents-failures`, `frames`, `frame-paths`, `processes-core`, and `processes-nested`, in that order.
-Single-process mode runs the first four.
+Each repeat starts a separate process for `documents-lifecycle`, `documents-failures`, `frames-core`, `frames-javascript-url`, `frame-paths-core`, `frame-paths-results`, `processes-core`, and `processes-nested`, in that order.
+Single-process mode runs the first six.
 
 ```sh
 python3 experiments/run_document_scope.py \
@@ -4315,7 +4318,7 @@ A run names the part, the case, the modes (`single`, `multiprocess`), how the ca
 The manifest also lists the recorded controls that did not move to the mode, with the reason.
 The mode applies each diff with no fuzz and no offset: the old lines of every hunk must match the file at the line that the hunk names, so a control that the sources outgrew stops with an error.
 Each control starts from the preparation's files. The runner restores the edited files, with a new modification time so that Cargo rebuilds them, and checks their hashes.
-A case runs alone (`isolation` `case`) through `S1_ONLY_CASE=<case>` in the part `frames`, `frame-paths`, or `processes-nested`, whose cases are each one helper call behind a `case_selected` gate.
+A case runs alone (`isolation` `case`) through `S1_ONLY_CASE=<case>` in the part `frames-core`, `frames-javascript-url`, `frame-paths-core`, `frame-paths-results`, or `processes-nested`, whose cases are each one helper call behind a `case_selected` gate.
 Every other case of the part is skipped, the part still starts its engine and its survivor view, and the part prints `S1 document-scope <part>: PASS (isolated case <case>; no case count)` in place of its count, which the normal runner rejects.
 The fixture fails a run that names no case of the part, and it rejects the variable for the other parts.
 The other parts, the two document parts, run whole (`isolation` `part`). The run must fail at the named assertion, the case before it in the manifest (`after`) must have printed its PASS marker, and the named case must not have.
@@ -4327,7 +4330,7 @@ The runner rejects a preparation whose patch, product manifests, or probe files 
 Only candidate manifests reference the copied packages.
 The runner records the binary hash, probe hashes, case markers, each part's summary marker, exit statuses, and log hashes.
 It also records each repeat's total case count across its parts.
-A single part runs directly, for example `target/debug/bulwark-experiment-e4 --document-scope-multiprocess frames`.
+A single part runs directly, for example `target/debug/bulwark-experiment-e4 --document-scope-multiprocess frames-core`.
 The fixture rejects a missing part and the two processes parts in single-process mode.
 Both document-scope features require the patched candidate and cannot compile against the product engine.
 The normal E4 feature and the portable workspace retain their existing build commands.

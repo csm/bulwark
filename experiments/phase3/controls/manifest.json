@@ -14,7 +14,7 @@
       "edit": "handle_panic_in_webview: the top-level crash load keeps the failed document's load data, with its javascript: URL result",
       "runs": [
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-blank-failure",
           "modes": [
             "single",
@@ -42,7 +42,7 @@
           "expect": "The popup's crash document"
         },
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-nested-frame-failure",
           "modes": [
             "single",
@@ -92,7 +92,7 @@
       "edit": "handle_panic_in_webview: no inactive top-level javascript: URL entry is dropped",
       "runs": [
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-nested-frame-history-failure",
           "modes": [
             "single",
@@ -133,7 +133,7 @@
       "edit": "contained_failed_frames: a contained frame's crash load keeps the failed document's load data, with the result and its Content-Type header",
       "runs": [
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "frame-javascript-url-failure",
           "modes": [
             "single",
@@ -174,7 +174,7 @@
       "edit": "contained_failed_frames: the close loop selects every pending change of the view, not the failed frame's",
       "runs": [
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-sibling-pending-failure",
           "modes": [
             "single",
@@ -184,7 +184,7 @@
           "expect": "The failure changed the sibling frame"
         },
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-sibling-third-loop-failure",
           "modes": [
             "single",
@@ -243,7 +243,7 @@
       "edit": "contained_failed_frames: a failed pending pipeline is sent to the history list, as an inactive entry",
       "runs": [
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-sibling-failed-loop-failure",
           "modes": [
             "single",
@@ -399,7 +399,7 @@
       "edit": "trim_history: an evicted entry keeps its javascript: URL result in its load data",
       "runs": [
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-evicted-entry",
           "modes": [
             "single",
@@ -409,7 +409,7 @@
           "expect": "Back to the evicted entry did not behave as recorded"
         },
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-javascript-url-evicted-entry",
           "modes": [
             "single",
@@ -436,7 +436,7 @@
       "edit": "handle_discard_document: a discarded entry keeps its javascript: URL result in its load data",
       "runs": [
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-javascript-url-discarded-entry",
           "modes": [
             "single",
@@ -446,7 +446,7 @@
           "expect": "The rebuilt discarded entry rendered the javascript: URL result again"
         },
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-discarded-failure",
           "modes": [
             "single",
@@ -456,7 +456,7 @@
           "expect": "Crash recovery did not keep the discarded entry"
         },
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-javascript-url-discarded-failure",
           "modes": [
             "single",
@@ -479,7 +479,7 @@
       "edit": "activate_history_entry_in_browsing_context: a rebuilt frame entry takes no stored sandboxing flags",
       "runs": [
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-sandboxed-discarded-entry",
           "modes": [
             "single",
@@ -502,7 +502,7 @@
       "edit": "pre_page_load: a popup's crash document at about:blank takes the opener's origin again",
       "runs": [
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-blank-failure",
           "modes": [
             "single",
@@ -547,7 +547,7 @@
       "edit": "close_browsing_context: closing a frame's browsing context leaves its history diffs",
       "runs": [
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-nested-frame-navigated-failure",
           "modes": [
             "single",
@@ -557,7 +557,7 @@
           "expect": "The history length of the crash document after the frame navigated"
         },
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-frame-history-failure",
           "modes": [
             "single",
@@ -567,7 +567,7 @@
           "expect": "The crash document's history length"
         },
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "javascript-url-frame-about-history-failure",
           "modes": [
             "single",
@@ -608,7 +608,7 @@
       "edit": "get_event_loop_for_new_pipeline and get_or_create_event_loop_for_new_pipeline: a sandboxed-origin load may reuse an event loop of its site",
       "runs": [
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-sandboxed-history-failure",
           "modes": [
             "single",
@@ -631,7 +631,7 @@
       "edit": "contained_failed_frames: recovery never drops a frame's inactive javascript: URL history entry",
       "runs": [
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "frame-javascript-url-entry-failure",
           "modes": [
             "single",
@@ -672,7 +672,7 @@
       "edit": "drop_javascript_url_entry: a first entry that no diff enters keeps the result in its reload data",
       "runs": [
         {
-          "part": "frames",
+          "part": "frames-javascript-url",
           "case": "frame-javascript-url-first-failure",
           "modes": [
             "single",
@@ -715,7 +715,7 @@
       "edit": "contained_failed_frames selects no frame diff of the result's frame (Vec::new() for descendant_browsing_contexts), and close_browsing_context leaves a closed frame's diffs; the two paths that remove the frame's diff are both off",
       "runs": [
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-javascript-url-nested-failure",
           "modes": [
             "single",
@@ -725,7 +725,7 @@
           "expect": "The parent's view of the frame after the failure did not reach /frame-javascript-url-entry-last|5|2|SecurityError|1"
         },
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-javascript-url-nested-cross-failure",
           "modes": [
             "single",
@@ -868,7 +868,7 @@
       "edit": "contained_failed_frames: the crash load of a failed frame takes the load data of the frame's current pipeline (refresh_load_data(context.pipeline_id)) in place of the failed pipeline's, so a sibling whose pending pipeline failed gets an error page for its current document, not for the failed destination",
       "runs": [
         {
-          "part": "frame-paths",
+          "part": "frame-paths-results",
           "case": "frame-sibling-failed-loop-failure",
           "modes": [
             "single",
@@ -909,7 +909,7 @@
       "edit": "contained_failed_frames: the crash load of a failed frame takes the load data of the frame's newest pending pipeline, if it has one, in place of the failed pipeline's, so a frame whose current and pending pipelines failed together gets an error page for the withheld destination, not for its current document",
       "runs": [
         {
-          "part": "frame-paths",
+          "part": "frame-paths-core",
           "case": "frame-child-same-site-navigation-failure",
           "modes": [
             "single",

@@ -17984,9 +17984,10 @@ fn run_documents_failures(multiprocess: bool) -> Result<()> {
     Ok(())
 }
 
-// The frames part: failures during frame parsing, navigation, and sends.
+// The frames-core part: failures during frame parsing, navigation, and sends, and a failure of the
+// frame's error page.
 #[allow(clippy::too_many_arguments)]
-fn frame_cases(
+fn frame_core_cases(
     servo: &Servo,
     context: Rc<dyn RenderingContext>,
     deadline: Instant,
@@ -18113,6 +18114,21 @@ fn frame_cases(
         )?;
         println!("S1 frame-error-page-failure: PASS ({detail})");
     }
+    Ok(())
+}
+
+// The frames-javascript-url part: `javascript:` URL results of frames, of popups, and of top-level
+// documents with frames of their own, as the current document, an inactive entry, or an evicted or
+// discarded entry.
+#[allow(clippy::too_many_arguments)]
+fn frame_javascript_url_cases(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    multiprocess: bool,
+    (failure, recovered): (&WebView, DocumentIdentity),
+) -> Result<()> {
     // A loaded child's `javascript:` URL result is the frame's current document when its event
     // loop fails.
     if case_selected("frame-javascript-url-failure") {
@@ -18277,8 +18293,8 @@ fn frame_cases(
     Ok(())
 }
 
-// The frame-paths part: frame groups, nested frames, and frame history.
-fn frame_path_cases(
+// The frame-paths-core part: frame groups, nested frames, and frame history.
+fn frame_path_core_cases(
     servo: &Servo,
     context: Rc<dyn RenderingContext>,
     deadline: Instant,
@@ -18407,6 +18423,19 @@ fn frame_path_cases(
         )?;
         println!("S1 frame-three-step-path-failure: PASS ({detail})");
     }
+    Ok(())
+}
+
+// The frame-paths-results part: pending navigations of the failed frame's siblings and of the
+// parent's event loop, and `javascript:` URL, sandboxed, and `about:blank` results in frame history.
+fn frame_path_result_cases(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    multiprocess: bool,
+    (failure, recovered): (&WebView, DocumentIdentity),
+) -> Result<()> {
     // The failed child's pending navigation is healthy in the top-level document's event loop.
     if case_selected("frame-parent-loop-pending-failure") {
         let detail = frame_path_failure(
@@ -20177,8 +20206,10 @@ fn process_nested_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_LIFECYCLE_CASES: usize = 55;
 const DOCUMENT_FAILURE_CASES: usize = 22;
-const FRAME_CASES: usize = 24;
-const FRAME_PATH_CASES: usize = 25;
+const FRAME_CORE_CASES: usize = 11;
+const FRAME_JAVASCRIPT_URL_CASES: usize = 13;
+const FRAME_PATH_CORE_CASES: usize = 11;
+const FRAME_PATH_RESULT_CASES: usize = 14;
 const PROCESS_CORE_CASES: usize = 38;
 const PROCESS_NESTED_CASES: usize = 49;
 
@@ -20186,7 +20217,7 @@ const PROCESS_NESTED_CASES: usize = 49;
 // S1_ONLY_CASE. Then every case of the part that has a `case_selected` gate is skipped except that
 // one, and the part prints an isolated summary in place of its case count, so a normal run's
 // check cannot accept it. Without the variable every gate is open and a part runs as before.
-// Only the parts whose cases are one helper call each have gates: frames, frame-paths, and
+// Only the parts whose cases are one helper call each have gates: the four frame parts and
 // processes-nested.
 fn only_case() -> Option<&'static str> {
     static ONLY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -20214,8 +20245,10 @@ fn case_selected(name: &str) -> bool {
 }
 
 enum ScopePart {
-    Frames,
-    FramePaths,
+    FramesCore,
+    FramesJavaScriptUrl,
+    FramePathsCore,
+    FramePathsResults,
     ProcessesCore,
     ProcessesNested,
 }
@@ -20224,15 +20257,26 @@ enum ScopePart {
 pub(super) fn run(multiprocess: bool, part: Option<&str>) -> Result<()> {
     if let Some(only) = only_case() {
         ensure!(
-            matches!(part, Some("frames" | "frame-paths" | "processes-nested")),
-            "S1_ONLY_CASE ({only}) isolates a case of frames, frame-paths, or processes-nested only"
+            matches!(
+                part,
+                Some(
+                    "frames-core"
+                        | "frames-javascript-url"
+                        | "frame-paths-core"
+                        | "frame-paths-results"
+                        | "processes-nested"
+                )
+            ),
+            "S1_ONLY_CASE ({only}) isolates a case of a frame part or processes-nested only"
         );
     }
     match part {
         Some("documents-lifecycle") => run_documents_lifecycle(multiprocess),
         Some("documents-failures") => run_documents_failures(multiprocess),
-        Some("frames") => run_part(multiprocess, ScopePart::Frames),
-        Some("frame-paths") => run_part(multiprocess, ScopePart::FramePaths),
+        Some("frames-core") => run_part(multiprocess, ScopePart::FramesCore),
+        Some("frames-javascript-url") => run_part(multiprocess, ScopePart::FramesJavaScriptUrl),
+        Some("frame-paths-core") => run_part(multiprocess, ScopePart::FramePathsCore),
+        Some("frame-paths-results") => run_part(multiprocess, ScopePart::FramePathsResults),
         Some("processes-core") if multiprocess => run_part(multiprocess, ScopePart::ProcessesCore),
         Some("processes-nested") if multiprocess => {
             run_part(multiprocess, ScopePart::ProcessesNested)
@@ -20241,8 +20285,9 @@ pub(super) fn run(multiprocess: bool, part: Option<&str>) -> Result<()> {
             anyhow::bail!("The processes parts require multiprocess mode")
         }
         _ => anyhow::bail!(
-            "Select a document-scope part: documents-lifecycle, documents-failures, frames, \
-             frame-paths, processes-core, or processes-nested"
+            "Select a document-scope part: documents-lifecycle, documents-failures, frames-core, \
+             frames-javascript-url, frame-paths-core, frame-paths-results, processes-core, or \
+             processes-nested"
         ),
     }
 }
@@ -20263,8 +20308,8 @@ fn run_part(multiprocess: bool, part: ScopePart) -> Result<()> {
     drive_until(&servo, deadline, || survivor_delegate.loads.get() > 0)?;
     let survivor_document = identity(&servo, &survivor, deadline)?;
     let (name, count) = match part {
-        ScopePart::Frames => {
-            frame_cases(
+        ScopePart::FramesCore => {
+            frame_core_cases(
                 &servo,
                 context,
                 deadline,
@@ -20272,10 +20317,10 @@ fn run_part(multiprocess: bool, part: ScopePart) -> Result<()> {
                 multiprocess,
                 (&survivor, survivor_document),
             )?;
-            ("frames", FRAME_CASES)
+            ("frames-core", FRAME_CORE_CASES)
         }
-        ScopePart::FramePaths => {
-            frame_path_cases(
+        ScopePart::FramesJavaScriptUrl => {
+            frame_javascript_url_cases(
                 &servo,
                 context,
                 deadline,
@@ -20283,7 +20328,29 @@ fn run_part(multiprocess: bool, part: ScopePart) -> Result<()> {
                 multiprocess,
                 (&survivor, survivor_document),
             )?;
-            ("frame-paths", FRAME_PATH_CASES)
+            ("frames-javascript-url", FRAME_JAVASCRIPT_URL_CASES)
+        }
+        ScopePart::FramePathsCore => {
+            frame_path_core_cases(
+                &servo,
+                context,
+                deadline,
+                &engine_errors,
+                multiprocess,
+                (&survivor, survivor_document),
+            )?;
+            ("frame-paths-core", FRAME_PATH_CORE_CASES)
+        }
+        ScopePart::FramePathsResults => {
+            frame_path_result_cases(
+                &servo,
+                context,
+                deadline,
+                &engine_errors,
+                multiprocess,
+                (&survivor, survivor_document),
+            )?;
+            ("frame-paths-results", FRAME_PATH_RESULT_CASES)
         }
         ScopePart::ProcessesCore => {
             process_core_cases(

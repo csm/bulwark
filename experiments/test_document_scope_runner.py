@@ -73,10 +73,11 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         status, report = self.run_markers(False)
         self.assertEqual(status, 0)
         self.assertFalse(report["multiprocess"])
-        self.assertEqual([case["command"][1:] for case in report["cases"][:5]], [
+        self.assertEqual([case["command"][1:] for case in report["cases"][:7]], [
             ["--document-scope", "documents-lifecycle"],
-            ["--document-scope", "documents-failures"], ["--document-scope", "frames"],
-            ["--document-scope", "frame-paths"],
+            ["--document-scope", "documents-failures"], ["--document-scope", "frames-core"],
+            ["--document-scope", "frames-javascript-url"],
+            ["--document-scope", "frame-paths-core"], ["--document-scope", "frame-paths-results"],
             ["--document-scope-backend"]])
         self.assertEqual(report["repeats"], [{
             "repeat": 1, "cases": len(runner.SHARED_CASES), "assertions_complete": True}])
@@ -85,11 +86,13 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         status, report = self.run_markers(True)
         self.assertEqual(status, 0)
         self.assertTrue(report["multiprocess"])
-        self.assertEqual([case["command"][1:] for case in report["cases"][:7]], [
+        self.assertEqual([case["command"][1:] for case in report["cases"][:9]], [
             ["--document-scope-multiprocess", "documents-lifecycle"],
             ["--document-scope-multiprocess", "documents-failures"],
-            ["--document-scope-multiprocess", "frames"],
-            ["--document-scope-multiprocess", "frame-paths"],
+            ["--document-scope-multiprocess", "frames-core"],
+            ["--document-scope-multiprocess", "frames-javascript-url"],
+            ["--document-scope-multiprocess", "frame-paths-core"],
+            ["--document-scope-multiprocess", "frame-paths-results"],
             ["--document-scope-multiprocess", "processes-core"],
             ["--document-scope-multiprocess", "processes-nested"],
             ["--document-scope-backend-multiprocess"]])
@@ -109,10 +112,10 @@ class DocumentScopeRunnerTests(unittest.TestCase):
 
     def test_backend_markers_cannot_satisfy_scope_case(self):
         outputs = self.outputs(False)
-        outputs["--document-scope frames"] = self.backend_markers()
+        outputs["--document-scope frames-core"] = self.backend_markers()
         status, report = self.run_markers(False, outputs)
         self.assertEqual(status, 1)
-        self.assertFalse(self.case(report, "document-scope-frames-1")["assertions_complete"])
+        self.assertFalse(self.case(report, "document-scope-frames-core-1")["assertions_complete"])
         self.assertTrue(self.case(report, "backend-loss-1")["assertions_complete"])
         self.assertFalse(report["repeats"][0]["assertions_complete"])
 
@@ -143,7 +146,9 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         # A part cannot pass by printing another part's markers, even when the total is right.
         for multiprocess in (False, True):
             for source, destination in (
-                ("frames", "documents-lifecycle"), ("frame-paths", "frames"),
+                ("frames-core", "documents-lifecycle"), ("frames-javascript-url", "frames-core"),
+                ("frame-paths-core", "frames-javascript-url"),
+                ("frame-paths-results", "frame-paths-core"),
                 ("documents-failures", "documents-lifecycle"),
                 ("processes-nested", "processes-core"),
             ):
@@ -166,9 +171,11 @@ class DocumentScopeRunnerTests(unittest.TestCase):
 
     def test_processes_parts_run_only_in_multiprocess_mode(self):
         self.assertEqual(runner.parts(False), [
-            "documents-lifecycle", "documents-failures", "frames", "frame-paths"])
+            "documents-lifecycle", "documents-failures", "frames-core", "frames-javascript-url",
+            "frame-paths-core", "frame-paths-results"])
         self.assertEqual(runner.parts(True), [
-            "documents-lifecycle", "documents-failures", "frames", "frame-paths",
+            "documents-lifecycle", "documents-failures", "frames-core", "frames-javascript-url",
+            "frame-paths-core", "frame-paths-results",
             "processes-core", "processes-nested"])
         status, report = self.run_markers(False)
         self.assertEqual(status, 0)
@@ -205,7 +212,11 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         self.assertEqual(len(runner.DOCUMENT_LIFECYCLE_CASES), 55)
         self.assertEqual(len(runner.DOCUMENT_FAILURE_CASES), 22)
         self.assertEqual(len(runner.DOCUMENT_CASES), 77)
+        self.assertEqual(len(runner.FRAME_CORE_CASES), 11)
+        self.assertEqual(len(runner.FRAME_JAVASCRIPT_URL_CASES), 13)
         self.assertEqual(len(runner.FRAME_CASES), 24)
+        self.assertEqual(len(runner.FRAME_PATH_CORE_CASES), 11)
+        self.assertEqual(len(runner.FRAME_PATH_RESULT_CASES), 14)
         self.assertEqual(len(runner.FRAME_PATH_CASES), 25)
         self.assertEqual(len(runner.PROCESS_CORE_CASES), 38)
         self.assertEqual(len(runner.PROCESS_NESTED_CASES), 49)
@@ -219,7 +230,10 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         for constant, cases in (
             ("DOCUMENT_LIFECYCLE_CASES", runner.DOCUMENT_LIFECYCLE_CASES),
             ("DOCUMENT_FAILURE_CASES", runner.DOCUMENT_FAILURE_CASES),
-            ("FRAME_CASES", runner.FRAME_CASES), ("FRAME_PATH_CASES", runner.FRAME_PATH_CASES),
+            ("FRAME_CORE_CASES", runner.FRAME_CORE_CASES),
+            ("FRAME_JAVASCRIPT_URL_CASES", runner.FRAME_JAVASCRIPT_URL_CASES),
+            ("FRAME_PATH_CORE_CASES", runner.FRAME_PATH_CORE_CASES),
+            ("FRAME_PATH_RESULT_CASES", runner.FRAME_PATH_RESULT_CASES),
             ("PROCESS_CORE_CASES", runner.PROCESS_CORE_CASES),
             ("PROCESS_NESTED_CASES", runner.PROCESS_NESTED_CASES),
         ):
@@ -262,7 +276,7 @@ class ControlModeTests(unittest.TestCase):
         return result.stdout
 
     @staticmethod
-    def run_entry(case="frames", name="javascript-url-blank-failure", **extra):
+    def run_entry(case="frames-javascript-url", name="javascript-url-blank-failure", **extra):
         return {"part": case, "case": name, "modes": ["single", "multiprocess"],
                 "isolation": "case", "expect": "The named assertion", **extra}
 
@@ -285,7 +299,7 @@ class ControlModeTests(unittest.TestCase):
             self.assertEqual(runner.check_manifest({"controls": [good]}, root), [])
             cases = {
                 "unknown case": self.run_entry(name="no-such-case"),
-                "wrong part": self.run_entry(case="frame-paths"),
+                "wrong part": self.run_entry(case="frame-paths-results"),
                 "case isolation in a whole part": self.run_entry(
                     case="documents-lifecycle", name="reload"),
                 "single-process processes part": self.run_entry(

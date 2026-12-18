@@ -61,12 +61,18 @@ DOCUMENT_FAILURE_CASES = {
     "shutdown-callback-panics", "shutdown-delegate-panics",
 }
 DOCUMENT_CASES = DOCUMENT_LIFECYCLE_CASES | DOCUMENT_FAILURE_CASES
-FRAME_CASES = {
+# The frames part is two parts. The core part fails frames during parsing, navigation, and sends, and
+# fails a frame's error page. The javascript-url part runs the `javascript:` URL results of frames,
+# popups, and top-level documents with frames of their own.
+FRAME_CORE_CASES = {
     "cross-site-subframe-parser-blocked-failure", "sandboxed-srcdoc-parser-blocked-failure",
     "same-site-frame-pending-navigation-failure", "cross-site-frame-pending-navigation-failure",
     "cross-site-lone-frame-pending-navigation-failure", "frame-initial-navigation-failure",
     "frame-healthy-pending-navigation-failure", "frame-history-failure", "frame-send-failure",
-    "frame-send-dead-thread", "frame-error-page-failure", "frame-javascript-url-failure",
+    "frame-send-dead-thread", "frame-error-page-failure",
+}
+FRAME_JAVASCRIPT_URL_CASES = {
+    "frame-javascript-url-failure",
     "frame-javascript-url-entry-failure", "frame-javascript-url-first-failure",
     "javascript-url-evicted-entry", "javascript-url-blank-failure",
     "javascript-url-nested-frame-failure", "javascript-url-nested-frame-history-failure",
@@ -75,13 +81,19 @@ FRAME_CASES = {
     "javascript-url-frame-blank-failure", "javascript-url-frame-history-failure",
     "javascript-url-frame-about-history-failure", "javascript-url-discarded-failure",
 }
-FRAME_PATH_CASES = {
+FRAME_CASES = FRAME_CORE_CASES | FRAME_JAVASCRIPT_URL_CASES
+# The frame-paths part is two parts. The core part fails frame groups, nested frames, inactive and
+# future parents, and frame history. The results part runs pending navigations of siblings and of the
+# parent's event loop, and the `javascript:` URL, sandboxed, and `about:blank` results in frame history.
+FRAME_PATH_CORE_CASES = {
     "frame-siblings-failure", "frame-nested-failure",
     "frame-nested-cross-failure", "frame-in-healthy-frame-failure",
     "frame-inactive-parent-failure", "frame-future-parent-failure",
     "frame-child-navigation-failure",
     "frame-child-same-site-navigation-failure", "frame-traversal-failure",
     "frame-view-crash-history", "frame-three-step-path-failure",
+}
+FRAME_PATH_RESULT_CASES = {
     "frame-parent-loop-pending-failure", "frame-sibling-pending-failure",
     "frame-sibling-failed-loop-failure", "frame-sibling-third-loop-failure",
     "frame-javascript-url-nested-failure",
@@ -91,6 +103,7 @@ FRAME_PATH_CASES = {
     "frame-javascript-url-discarded-failure", "frame-javascript-url-parent-history-failure",
     "frame-blank-parent-history-failure",
 }
+FRAME_PATH_CASES = FRAME_PATH_CORE_CASES | FRAME_PATH_RESULT_CASES
 # The processes part is two parts. The core part ends the content process of top-level documents and
 # of the first frame cases. The nested part ends it under healthy ancestor frames, and in the
 # javascript: URL, history, and inherited sandboxing frame cases.
@@ -149,8 +162,10 @@ PROCESS_CASES = PROCESS_CORE_CASES | PROCESS_NESTED_CASES
 PARTS = {
     "documents-lifecycle": DOCUMENT_LIFECYCLE_CASES,
     "documents-failures": DOCUMENT_FAILURE_CASES,
-    "frames": FRAME_CASES,
-    "frame-paths": FRAME_PATH_CASES,
+    "frames-core": FRAME_CORE_CASES,
+    "frames-javascript-url": FRAME_JAVASCRIPT_URL_CASES,
+    "frame-paths-core": FRAME_PATH_CORE_CASES,
+    "frame-paths-results": FRAME_PATH_RESULT_CASES,
     "processes-core": PROCESS_CORE_CASES,
     "processes-nested": PROCESS_NESTED_CASES,
 }
@@ -208,7 +223,10 @@ def run_case(command, log, timeout, env=None):
 # other parts run whole, and the control must fail at the named assertion of the named case.
 # `expect` is a text of the fixture's error report, or a list of texts that all appear in it.
 CONTROL_MODES = ("single", "multiprocess")
-ISOLATED_PARTS = {"frames", "frame-paths", "processes-nested"}
+ISOLATED_PARTS = {
+    "frames-core", "frames-javascript-url", "frame-paths-core", "frame-paths-results",
+    "processes-nested",
+}
 
 
 def load_manifest(path=None):
