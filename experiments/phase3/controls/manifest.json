@@ -1042,6 +1042,30 @@
           "expect": "The parent's load did not complete after the frame's error page failed before its load event"
         }
       ]
+    },
+    {
+      "id": "blank-reuse-keeps-entry",
+      "diff": "blank-reuse-keeps-entry.diff",
+      "steps": [
+        44
+      ],
+      "evidence": [
+        "document-initial-blank-discard-evidence-2026-12-17.json"
+      ],
+      "edit": "script_thread load: a reused window of a top-level initial about:blank no longer records the old document, so its history entry is not discarded when the new document activates, and back is stuck on the detached document as before step 44",
+      "runs": [
+        {
+          "part": "documents-lifecycle",
+          "case": "initial-blank-same-site-back",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "part",
+          "expect": "Back to the initial about:blank after a same-site load did not rebuild an empty about:blank",
+          "after": "inherited-sandbox-csp-crash-reload"
+        }
+      ]
     }
   ],
   "not_moved": [

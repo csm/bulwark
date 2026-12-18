@@ -1,6 +1,6 @@
 --- a/sources/servo-script/event_loop/script_thread.rs
 +++ b/sources/servo-script/event_loop/script_thread.rs
-@@ -4264,13 +4264,7 @@
+@@ -4282,13 +4282,7 @@
          if !frame_crash &&
              (url_str == "about:blank" || incomplete.load_data.js_eval_result.is_some())
          {

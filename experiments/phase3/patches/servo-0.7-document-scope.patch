@@ -3186,7 +3186,26 @@
              ScriptThreadMessage::SendImageKeysBatch(pipeline_id, image_keys) => {
                  if let Some(window) = self.documents.borrow().find_window(pipeline_id) {
                      window
-@@ -3766,7 +3939,7 @@
+@@ -3485,12 +3658,18 @@
+         // <https://html.spec.whatwg.org/multipage/#initialise-the-document-object>
+         // Step 3. Let creationURL be navigationParams's response's URL.
+         let creation_url = final_url.clone();
++        // Experimental S1 change: the document that a top-level browsing context's reused window
++        // served until now. Its history entry is discarded once the new document is active.
++        let mut discarded_blank = None;
+         let window = match window_for_replacement(
+             &self.window_proxies,
+             incomplete.browsing_context_id,
+             &origin,
+         ) {
+             Some(window) => {
++                if incomplete.parent_info.is_none() {
++                    discarded_blank = Some(window.pipeline_id());
++                }
+                 window.set_up_a_window_environment_settings_object(
+                     self.layout_factory.create(layout_config),
+                     creation_url,
+@@ -3766,10 +3945,22 @@
              .send((
                  webview_id,
                  incomplete.pipeline_id,
@@ -3195,7 +3214,22 @@
              ))
              .unwrap();
 
-@@ -4084,12 +4257,24 @@
++        // Experimental S1 change: the old document is detached from its window, so the script
++        // thread can no longer find it. The constellation keeps its entry for reload instead:
++        // back rebuilds an empty `about:blank` from the entry's load data. The message follows
++        // the activation, which pushed the entry, on the same channel.
++        if let Some(blank_pipeline_id) = discarded_blank {
++            let _ = self.senders.pipeline_to_constellation_sender.send((
++                webview_id,
++                blank_pipeline_id,
++                ScriptToConstellationMessage::DiscardDocument,
++            ));
++        }
++
+         // Notify devtools that a new script global exists.
+         let incomplete_browsing_context_id: BrowsingContextId = webview_id.into();
+         let is_top_level_global = incomplete_browsing_context_id == incomplete.browsing_context_id;
+@@ -4084,12 +4275,24 @@
          };
 
          let url_str = incomplete.load_data.url.as_str();
@@ -3223,7 +3257,7 @@
              let source_origin = preserved_origin().or(origin_from_snapshot());
              self.page_load_about_srcdoc(cx, incomplete, source_origin);
              return;
-@@ -4522,6 +4707,8 @@
+@@ -4522,6 +4725,8 @@
          webview_id: WebViewId,
          pipeline_id: PipelineId,
          evaluation_id: JavaScriptEvaluationId,
@@ -3232,7 +3266,7 @@
          script: String,
          cx: &mut js::context::JSContext,
      ) {
-@@ -4537,10 +4724,42 @@
+@@ -4537,10 +4742,42 @@
              return;
          };
 
@@ -3275,7 +3309,7 @@
          rooted!(&in(cx) let mut return_value = UndefinedValue());
          if let Err(err) = global_scope.evaluate_js_on_global(
              cx,
-@@ -4549,6 +4768,11 @@
+@@ -4549,6 +4786,11 @@
              None, // No known `introductionType` for JS code from embedder
              Some(return_value.handle_mut()),
          ) {
@@ -3287,7 +3321,7 @@
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4558,6 +4782,19 @@
+@@ -4558,6 +4800,19 @@
          };
 
          let result = jsval_to_webdriver(cx, global_scope, return_value.handle());

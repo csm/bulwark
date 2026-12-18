@@ -13585,6 +13585,32 @@ fn inherited_sandbox_embedder_load(
         );
     }
 
+    // The initial about:blank of a sandboxed popup has an opaque origin, which is not same
+    // origin-domain with the next document, so no window is reused and no entry is discarded.
+    // Back twice reactivates the live initial document: its pipeline, under a fresh identity,
+    // with the inherited flags.
+    if source.blank_script().is_some() {
+        let mut departed = same_site;
+        for _ in 0..2 {
+            let traversal = popup.go_back(1);
+            drive_until(servo, deadline, || {
+                delegate.traversals.borrow().contains(&traversal)
+                    && delegate.active.get().is_some_and(|id| id != departed)
+            })?;
+            departed = identity(servo, &popup, deadline)?;
+        }
+        ensure!(
+            departed != blank && departed.pipeline_id() == blank.pipeline_id(),
+            "Back to a sandboxed popup's initial about:blank did not reactivate its own pipeline"
+        );
+        text(
+            scoped(servo, &popup, deadline, departed, &sandbox_state())?,
+            departed,
+            &first_state,
+        )
+        .context("Back to a sandboxed popup's initial about:blank discarded its entry")?;
+    }
+
     // A popup of the same opener that no sandbox applies to keeps an ordinary origin. The CSP
     // opener's own document is sandboxed, so it has no such popup.
     let plain_script = match source {
@@ -13900,15 +13926,17 @@ fn inherited_sandbox_discarded_entry(
 // from an initial `about:blank` must replace (step 13 of navigate, which a script navigation
 // takes) does not apply. The new document runs in the popup's event loop, and the script thread
 // reuses the initial document's window for it (`window_for_replacement`) and detaches the old
-// document from that window. Session history keeps the old pipeline as a live entry, but the
-// script thread no longer finds its document. Back then sends only the cached identity from
-// before the load, no fresh activation follows, and the host cannot read the restored document.
-// The case records this upstream behavior as a baseline. It is not crash recovery, and the
-// patch does not change it. Whether the engine should change is an owner question.
+// document from that window, so it can no longer find that document. Upstream kept the entry
+// live, and back then sent only the identity from before the load, so the host could not read
+// the restored document. The 2026-12-17 decision (option 3) discards the entry when its window
+// is reused: the patch marks it for reload, so back rebuilds an empty `about:blank` from its
+// load data, with a fresh identity in a new pipeline. The case asserts the new rule. A cross-site
+// load never reuses the window, and a script navigation replaces the entry, so neither changes.
 const BLANK_BACK_OPENER: &str = "/initial-blank-back-opener";
 const BLANK_BACK_NEXT: &str = "/initial-blank-back-next";
 const BLANK_BACK_RECOVERY: &str = "/initial-blank-back-recovery";
 const BLANK_BACK_SCRIPT: &str = "/initial-blank-back-script";
+const BLANK_BACK_CROSS: &str = "/initial-blank-back-cross";
 const BLANK_BACK_MARKER: &str = "initial-blank-back";
 // The popup's URL, origin, marker, joint session history length, and a property that the host
 // sets on the initial document's window. The property survives only in a reused window.
@@ -13995,64 +14023,89 @@ fn initial_blank_same_site_back(
     stale(scoped(servo, &popup, deadline, blank, "'obsolete'")?)?;
     delegate.reject(blank_ticket, blank_reply)?;
 
-    // Each back to the initial document's entry must give the recorded baseline.
-    let stuck_back = |departed: DocumentIdentity| -> Result<usize> {
+    // The engine discarded the entry when the new document reused its window. Back to it
+    // rebuilds an empty about:blank from the entry's load data: a new pipeline with a fresh
+    // identity that the host can read. Nothing of the old window survives.
+    let rebuilt_state = format!("about:blank|{ORIGIN}|undefined|2|undefined");
+    let go_back = |departed: DocumentIdentity| -> Result<(DocumentIdentity, usize, u64)> {
         let events_before = delegate.events.borrow().len();
         let generation_before = delegate.generation.get();
         let traversal = popup.go_back(1);
         drive_until(servo, deadline, || {
             delegate.traversals.borrow().contains(&traversal)
-                && delegate.active.get() != Some(departed)
+                && delegate.active.get().is_some_and(|id| id != departed)
         })?;
+        let restored = identity(servo, &popup, deadline)?;
         settle(servo, deadline, 300)?;
-        let events = delegate.events.borrow()[events_before..].to_vec();
-        ensure!(
-            delegate.active.get() == Some(blank)
-                && !events.is_empty()
-                && events
-                    .iter()
-                    .all(|event| *event == DocumentLifecycle::Active(Some(blank)))
-                && delegate.generation.get() == generation_before + 1,
-            "Back to the initial about:blank after a same-site load no longer gives the recorded baseline (only the identity from before the load, with no fresh activation): active={:?}, events={events:?}",
-            delegate.active.get()
-        );
-        let (sender, receiver) = mpsc::channel();
-        popup.request_document_identity(move |result| {
-            let _ = sender.send(result);
-        });
-        let restored = receive(servo, deadline, receiver)?;
-        ensure!(
-            matches!(restored, Err(JavaScriptEvaluationError::WebViewNotReady)),
-            "The identity request after back no longer gives the recorded baseline (WebViewNotReady): {restored:?}"
-        );
-        // The host admits the cached identity, because it saw it activate. The engine does not
-        // run the script, so the reply cannot reach allocation.
-        let ticket = delegate.ticket(blank)?;
-        let reply = scoped(servo, &popup, deadline, blank, "'restored'")?;
-        ensure!(
-            matches!(reply, Err(JavaScriptEvaluationError::WebViewNotReady)),
-            "A scoped evaluation of the restored about:blank no longer gives the recorded baseline (WebViewNotReady): {reply:?}"
-        );
-        delegate.reject(ticket, reply)?;
-        stale(scoped(servo, &popup, deadline, departed, "'obsolete'")?)?;
-        ensure!(
-            delegate.crash_reasons.borrow().is_empty()
-                && delegate.frame_failures.borrow().is_empty()
-                && !delegate.closed.get(),
-            "Back to the initial about:blank raised a failure or closed the popup"
-        );
-        Ok(events.len())
+        Ok((restored, events_before, generation_before))
     };
-    let first_events = stuck_back(next)?;
+    let (rebuilt, events_before, generation_before) = go_back(next).context(
+        "Back to the initial about:blank after a same-site load did not rebuild an empty about:blank",
+    )?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, rebuilt).contains(&"load-complete")
+    })?;
+    let events = delegate.events.borrow()[events_before..].to_vec();
+    ensure!(
+        rebuilt != blank
+            && ![blank.pipeline_id(), next.pipeline_id()].contains(&rebuilt.pipeline_id())
+            && delegate.active.get() == Some(rebuilt)
+            && !events.is_empty()
+            && events.iter().all(|event| matches!(
+                event,
+                DocumentLifecycle::Active(Some(id))
+                    | DocumentLifecycle::DomReady(id)
+                    | DocumentLifecycle::LoadComplete(id) if *id == rebuilt
+            ))
+            && delegate.generation.get() == generation_before + 1,
+        "Back to the initial about:blank after a same-site load did not rebuild an empty about:blank in a new pipeline: active={:?}, events={events:?}",
+        delegate.active.get()
+    );
+    // The host can read it: the identity request succeeded, the state is empty, and a scoped
+    // reply reaches allocation. Nothing of the old window (marker, property) is left.
+    state(
+        rebuilt,
+        &rebuilt_state,
+        "Back to the initial about:blank after a same-site load did not rebuild an empty about:blank",
+    )?;
+    let ticket = delegate.ticket(rebuilt)?;
+    let reply = scoped(servo, &popup, deadline, rebuilt, "'restored'")?;
+    ensure!(
+        delegate.deliver(ticket, reply),
+        "A scoped evaluation of the rebuilt about:blank did not reach allocation"
+    );
+    // The host marks the rebuilt document, to tell it from a second rebuild after forward.
+    text(
+        scoped(
+            servo,
+            &popup,
+            deadline,
+            rebuilt,
+            "window.rebuiltKept = 'rebuilt'; 'marked'",
+        )?,
+        rebuilt,
+        "marked",
+    )?;
+    for old in [blank, next] {
+        stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
+    }
+    ensure!(
+        delegate.crash_reasons.borrow().is_empty()
+            && delegate.frame_failures.borrow().is_empty()
+            && !delegate.closed.get(),
+        "Back to the initial about:blank raised a failure or closed the popup"
+    );
+    let first_events = events.len();
 
-    // Forward reactivates the live next document with a fresh identity in its own pipeline.
+    // Forward reactivates the live next document with a fresh identity in its own pipeline. Its
+    // window is the initial document's reused window, so the host's property is still there.
     let traversal = popup.go_forward(1);
     drive_until(servo, deadline, || {
         delegate.traversals.borrow().contains(&traversal)
             && delegate
                 .active
                 .get()
-                .is_some_and(|id| id != blank && id != next)
+                .is_some_and(|id| id != blank && id != next && id != rebuilt)
     })?;
     let forward = identity(servo, &popup, deadline)?;
     ensure!(
@@ -14060,30 +14113,122 @@ fn initial_blank_same_site_back(
         "Forward did not reactivate the live next document with a fresh identity"
     );
     state(forward, &next_state, "Forward to the next document")?;
-    for old in [blank, next] {
+    for old in [blank, next, rebuilt] {
         stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
     }
-    let second_events = stuck_back(forward)?;
 
-    // A new embedder load from the stuck entry works. The window is not reused, and the push
-    // prunes the forward entry.
+    // A second back reaches the rebuilt entry, now live: the same pipeline and the host's mark,
+    // under a fresh identity. It is not rebuilt again. As for any live entry, the engine first
+    // sends the cached identity from before the traversal, and then the fresh one.
+    let (again, events_before, generation_before) = go_back(forward)?;
+    let events = delegate.events.borrow()[events_before..].to_vec();
+    ensure!(
+        again != rebuilt
+            && again.pipeline_id() == rebuilt.pipeline_id()
+            && delegate.active.get() == Some(again)
+            && !events.is_empty()
+            && events.last() == Some(&DocumentLifecycle::Active(Some(again)))
+            && events.iter().all(|event| matches!(
+                event,
+                DocumentLifecycle::Active(Some(id)) if *id == rebuilt || *id == again
+            ))
+            && delegate.generation.get() > generation_before,
+        "The second back to the rebuilt about:blank did not reactivate it with a fresh identity: active={:?}, events={events:?}",
+        delegate.active.get()
+    );
+    state(
+        again,
+        &rebuilt_state,
+        "The second back to the rebuilt about:blank",
+    )?;
+    text(
+        scoped(servo, &popup, deadline, again, "String(window.rebuiltKept)")?,
+        again,
+        "rebuilt",
+    )
+    .context("The second back rebuilt the about:blank again")?;
+    for old in [blank, rebuilt, forward] {
+        stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
+    }
+    let second_events = events.len();
+
+    // A new embedder load from the rebuilt entry works. The push prunes the forward entry.
     let recovery_url = format!("{ORIGIN}{BLANK_BACK_RECOVERY}");
     popup.load(url::Url::parse(&recovery_url)?);
     wait_marker(servo, &popup, deadline, BLANK_BACK_RECOVERY)?;
     let recovered = identity(servo, &popup, deadline)?;
     ensure!(
         delegate.active.get() == Some(recovered)
-            && ![blank.pipeline_id(), next.pipeline_id()].contains(&recovered.pipeline_id()),
-        "The load from the restored about:blank did not activate a new document"
+            && ![blank.pipeline_id(), next.pipeline_id(), again.pipeline_id()]
+                .contains(&recovered.pipeline_id()),
+        "The load from the rebuilt about:blank did not activate a new document"
     );
     state(
         recovered,
         &format!("{recovery_url}|{ORIGIN}|{BLANK_BACK_RECOVERY}|2|undefined"),
-        "The load from the restored about:blank",
+        "The load from the rebuilt about:blank",
     )?;
-    for old in [blank, forward] {
+    for old in [blank, again, forward] {
         stale(scoped(servo, &popup, deadline, old, "'obsolete'")?)?;
     }
+
+    // Contrast: a cross-site embedder load from a popup's initial about:blank runs in another
+    // event loop and reuses no window, so nothing is discarded. Back reactivates the live
+    // entry: the same pipeline under a fresh identity, with the host's property still set.
+    let (cross_popup, cross_delegate) = open_inherited_popup(
+        servo,
+        context.clone(),
+        deadline,
+        (&opener, &*opener_delegate, opener_document),
+        "window.open(); 'opening'",
+    )?;
+    let cross_blank = identity(servo, &cross_popup, deadline)?;
+    text(
+        scoped(
+            servo,
+            &cross_popup,
+            deadline,
+            cross_blank,
+            "window.blankKept = 'kept'; 'built'",
+        )?,
+        cross_blank,
+        "built",
+    )?;
+    let cross_url = format!("{FRAME_ORIGIN}{BLANK_BACK_CROSS}");
+    cross_popup.load(url::Url::parse(&cross_url)?);
+    wait_marker(servo, &cross_popup, deadline, BLANK_BACK_CROSS)?;
+    let cross = identity(servo, &cross_popup, deadline)?;
+    text(
+        scoped(servo, &cross_popup, deadline, cross, BLANK_BACK_STATE)?,
+        cross,
+        &format!("{cross_url}|{FRAME_ORIGIN}|{BLANK_BACK_CROSS}|2|undefined"),
+    )
+    .context("The cross-site load from the initial about:blank")?;
+    let traversal = cross_popup.go_back(1);
+    drive_until(servo, deadline, || {
+        cross_delegate.traversals.borrow().contains(&traversal)
+            && cross_delegate.active.get().is_some_and(|id| id != cross)
+    })?;
+    let cross_back = identity(servo, &cross_popup, deadline)?;
+    ensure!(
+        cross_back != cross_blank
+            && cross_back.pipeline_id() == cross_blank.pipeline_id()
+            && cross_delegate.active.get() == Some(cross_back),
+        "Back after a cross-site load did not reactivate the initial about:blank's pipeline"
+    );
+    text(
+        scoped(servo, &cross_popup, deadline, cross_back, BLANK_BACK_STATE)?,
+        cross_back,
+        &format!("about:blank|{ORIGIN}|undefined|2|kept"),
+    )
+    .context("Back after a cross-site load discarded the initial about:blank")?;
+    stale(scoped(
+        servo,
+        &cross_popup,
+        deadline,
+        cross_blank,
+        "'obsolete'",
+    )?)?;
 
     // Contrast: a script navigation from an initial about:blank replaces its entry, so no
     // history entry keeps the detached document. The window is reused here too.
@@ -14144,11 +14289,12 @@ fn initial_blank_same_site_back(
         opener_delegate.active.get() == Some(opener_document)
             && opener_delegate.crash_reasons.borrow().is_empty()
             && !opener_delegate.closed.get()
-            && script_delegate.crash_reasons.borrow().is_empty(),
+            && script_delegate.crash_reasons.borrow().is_empty()
+            && cross_delegate.crash_reasons.borrow().is_empty(),
         "The popups' history changed the opener or raised a failure"
     );
     Ok(format!(
-        "a same-site embedder load from a popup's initial about:blank reused its window and pushed an entry, back twice sent only the identity from before the load ({first_events} and {second_events} events) and left WebViewNotReady for the identity and the scoped evaluation, forward reactivated the live next document, a new load recovered with a new window, and a script navigation replaced the entry instead"
+        "a same-site embedder load from a popup's initial about:blank reused its window and discarded its entry, back rebuilt an empty about:blank in a new pipeline with a fresh identity ({first_events} events) that the host could read, forward reactivated the live next document, a second back reactivated the rebuilt entry ({second_events} events) without a new rebuild, a new load worked, a cross-site load kept its entry and a script navigation replaced it"
     ))
 }
 

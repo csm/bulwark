@@ -1,0 +1,81 @@
+{
+  "prediction": "Formed before any edit, build, or run, after reading the prepared Servo 0.7.0 sources with the unchanged patch (hash 1645a5aa) and the step 37 diagnosis. Design (option 3 of the 2026-12-17 decision): the script thread's load (servo-script script_thread.rs) calls window_for_replacement. In the arm that reuses the window of an initial about:blank, the patch records the pipeline of the document that the window still serves (window.pipeline_id() before set_up_a_window_environment_settings_object), only for a top-level browsing context (parent_info is none), and after it sends ActivateDocument for the new pipeline it sends ScriptToConstellationMessage::DiscardDocument from the old pipeline (the same channel, so the constellation sees the activation, which pushes the entry, first). The constellation is unchanged: handle_discard_document replaces NeedsToReload::No(old) by Yes(old, load data without a javascript: result) in the history diffs and closes the old pipeline. handle_exit_pipeline_msg already skips layout and the JavaScript runtime for a document whose window is detached, so the reused window is not touched (a replacing script navigation takes the same exit today). A replaced entry (script navigation) gets a second, harmless exit, because handle_pipeline_exited ignores a pipeline that it already removed. A frame's initial about:blank and a cross-site load are not affected: a frame has parent_info, and a cross-site document runs in another event loop and never reuses the window. A sandboxed popup's opaque origin is not same origin-domain with the next document, so no window is reused and nothing is discarded. Predicted observations for initial-blank-same-site-back: (1) up to the load nothing changes: B reads https://bulwark.invalid/initial-blank-back-next|https://bulwark.invalid|/initial-blank-back-next|2|kept, A is stale, the retained reply is rejected. (2) Back rebuilds the entry: the delegate's active document becomes a fresh identity A2 in a new pipeline (not A's pipeline, not B's), no event names A again, the identity request succeeds and returns A2, and the state reads about:blank|<origin>|undefined|2|undefined (the marker and blankKept are gone, history length 2). The origin is uncertain: I expect the opener's origin https://bulwark.invalid, because the rebuilt pipeline takes the stored load data of the initial document, but it may be null. A and B are stale (StaleDocument for a scoped evaluation). A scoped evaluation of A2 works. No crash notification, frame notice, or close. The number of events after back and the generation step are uncertain (at least one Active(Some(A2)); the exit of the old pipeline may add one Active event for the unchanged active document of the view). (3) Forward reactivates B's live pipeline with a fresh identity and reads the same state as before (...|2|kept). (4) A second back reaches the rebuilt entry's live pipeline (A2's pipeline, a fresh identity in it, no new pipeline), reading about:blank|<origin>|undefined|2|undefined. Uncertain: whether the rebuilt about:blank keeps the is initial about:blank flag, so that a later same-site load reuses its window and discards it again; the case cannot observe this directly, and the recovery load reads ...|2|undefined either way. (5) The recovery load from the restored about:blank gives a new document in a new pipeline reading https://bulwark.invalid/initial-blank-back-recovery|https://bulwark.invalid|/initial-blank-back-recovery|2|undefined. (6) The contrast (a script navigation from a second popup's initial about:blank) is unchanged: ...|1|kept. (7) A cross-site embedder load from a popup's initial about:blank (a third popup, FRAME_ORIGIN page) does not discard: back returns to the same pipeline as A (live, a fresh identity in it) and the state still reads blankKept 'kept' (the window and the document were kept). (8) A sandboxed popup's initial about:blank (the sandboxed-source embedder load cases, whose first load is cross-site and whose second is same-site from a document that is not an initial about:blank) is not discarded: back twice to its initial about:blank returns its own pipeline with a fresh identity and the inherited state null|undefined|true. (9) Step 36's frame-blank-parent-history-failure passes unchanged (its third-site load never reuses the window). (10) History length stays 2 at every point after the load. Negative control: replacing the new discard condition by false (the sender stays) restores the baseline, so the changed case fails at the assertion that names the rebuilt about:blank, after the earlier cases of the part pass, in both modes. Timing: the case replaces the stuck-state checks by a rebuild, adds two cheap popups' worth of work (the cross-site contrast), and should add less than 1 s to documents-lifecycle (multiprocess 46.6 s of 80, single-process 14.5 s of 30). Risks: the exit of the old pipeline may emit an extra Active lifecycle event or a revocation that the stuck_back event check does not expect; the host's identity of a rebuilt top-level document may need a settle; the discard message may reach the constellation after a traversal that the host already issued (the host waits for the load marker first, so this is not expected).",
+  "recorded_utc": "2026-12-18T06:45:01+00:00",
+  "provenance": "The file was created with only the prediction and recorded_utc fields (sha256 29316b8e\u2026 at that time; reproducible as json.dumps(indent=2) of those two fields plus a trailing newline), before any edit, build, or run. The fields below were added after the runs.",
+  "scope": "Next step 44 of the handoff, from the owner's 2026-12-17 decision (option 3 of step 37's question): the engine discards a popup's initial about:blank entry when a same-site load reuses its window, so back rebuilds an empty about:blank and the host can read the restored document.",
+  "baseline": {
+    "head": "5f8dc3f",
+    "patch_sha256_before": "1645a5aa220c9fabf98607c8422dffe6bfd8170b4670aafab12d10d86b6a26b3",
+    "patch_sha256_after": "666e2d6a8aa98ec03e38a837e63bfbf27de82ea857a3ca25c93a1047f181f4ee",
+    "patch_changed": true
+  },
+  "implementation": {
+    "file": "servo-script/event_loop/script_thread.rs (the patch's only changed file)",
+    "change": "In ScriptThread::load, the arm of window_for_replacement that reuses a window records window.pipeline_id() (the pipeline of the document that the window still serves) when the load's browsing context is top-level (incomplete.parent_info is none). After the ActivateDocument message of the new pipeline, it sends ScriptToConstellationMessage::DiscardDocument for the recorded pipeline on the same channel. The constellation did not change: handle_discard_document marks the entry NeedsToReload::Yes with the pipeline's load data (without a javascript: result) and closes the pipeline. The existing exit path already skips layout and the JavaScript runtime for a document whose window is detached.",
+    "why_after_activation": "The push that the activation makes leaves the old entry in the history diffs, so the constellation can mark it. A discard sent before would find no diff. A replaced entry (a script navigation) is closed by the replace, and by source reading the later discard only repeats an exit that the constellation and the script thread ignore (upstream's own unload discard already does this for a replaced entry).",
+    "scope_limits": "Top-level browsing contexts only. A frame's initial about:blank is not discarded. A cross-site load and a sandboxed popup (opaque origin) never reuse a window.",
+    "line_shift": "The patch adds 18 lines to script_thread.rs before line 4264 of the prepared source, so the hunk header of experiments/phase3/controls/popup-crash-keeps-opener-origin.diff moved from -4264,13 +4264,7 to -4282,13 +4282,7 (header only)."
+  },
+  "prediction_held": true,
+  "prediction_notes": "Held on the first native run at every point that it named, with three exceptions in detail. (1) The first run used the unchanged fixture and failed at the baseline assertion with the observation that the prediction expects: active was a new pipeline and the events were Active(A2), Active(A2), LoadComplete(A2). (2) Origin of the rebuilt about:blank (named uncertain): the opener's origin https://bulwark.invalid, history length 2, marker and blankKept gone. (3) Events after back (named uncertain): three, Active(A2), Active(A2), LoadComplete(A2), and the generation advanced once, in all 30 runs of the part. The prediction did not name the cached identity: on the second back (a live entry) the events are Active of the cached identity twice and then Active of the fresh one, as for any live reactivation, so the case allows the cached and the fresh identity there. The prediction's question whether the rebuilt about:blank keeps the initial flag was not observed. The sandboxed and cross-site contrasts were first runs that passed. The assertion that the old entry never reappears under its old pipeline held in every run.",
+  "observed": {
+    "after_the_load": "B reads https://bulwark.invalid/initial-blank-back-next|https://bulwark.invalid|/initial-blank-back-next|2|kept; A is stale; the retained reply is rejected (unchanged).",
+    "first_back": "The delegate's active document is a fresh identity A2 in a new pipeline (not A's, not B's); events Active(A2), Active(A2), LoadComplete(A2); generation +1; the identity request succeeds; state about:blank|https://bulwark.invalid|undefined|2|undefined; a scoped evaluation reaches allocation; A and B are stale; no crash notification, frame notice, or close.",
+    "forward": "B's live pipeline with a fresh identity, state ...|2|kept (the window was the initial document's, so the property survives).",
+    "second_back": "A2's own pipeline under a fresh identity, no rebuild (the page mark window.rebuiltKept survives), events: the cached identity twice and then the fresh one.",
+    "recovery_load": "A new pipeline, ...|2|undefined (unchanged).",
+    "script_navigation_contrast": "...|1|kept (unchanged: the entry is replaced and the window is reused; by source reading the new discard message then names an already replaced pipeline and its second close is ignored, which no probe observes).",
+    "cross_site_contrast": "A third popup's cross-site embedder load (https://frame-site.invalid/initial-blank-back-cross) reads ...|2|undefined; back reactivates the initial about:blank's own pipeline under a fresh identity and the property blankKept is still 'kept': nothing is discarded.",
+    "sandboxed_popups": "The sandboxed-source popups of inherited-sandbox-embedder-load (the frame source and the CSP source, which open an initial about:blank with an opaque origin) went back twice after their two embedder loads: their own initial pipeline under a fresh identity, state null|undefined|true: nothing is discarded. The link source has no initial about:blank.",
+    "frame_blank_parent": "frame-blank-parent-history-failure (step 36) passed unchanged: 5 of 5 isolated single-process and 5 of 5 isolated multiprocess direct runs, and in the runner (frame-paths-results, three repeats of each mode)."
+  },
+  "case_changes": {
+    "case": "initial-blank-same-site-back",
+    "changed": "From the recorded baseline to the new rule. The stuck-back checks (only the identity from before the load, WebViewNotReady for the identity request and a scoped evaluation) became a rebuild check; forward and a second back changed accordingly; a cross-site contrast popup was added to the case; inherited-sandbox-embedder-load (frame and CSP sources) gained two back traversals. No new case: the counts stay 127 and 214.",
+    "named_assertion_for_the_control": "Back to the initial about:blank after a same-site load did not rebuild an empty about:blank"
+  },
+  "control": {
+    "id": "blank-reuse-keeps-entry",
+    "diff": "experiments/phase3/controls/blank-reuse-keeps-entry.diff",
+    "edit": "`false &&` before the top-level condition that records the reused window's old pipeline, so no entry is discarded (the pre-step-44 behavior)",
+    "result": "10 of 10 runs (--control blank-reuse-keeps-entry --repeat 5, single-process and multiprocess) failed documents-lifecycle at the named assertion, after inherited-sandbox-csp-crash-reload passed, with 'Caused by: Identity: WebViewNotReady'; exit 0, 5:58.86 including the build",
+    "control_mode_full": "28 of 28 controls, 106 runs, exit 0, 25:55.69 (the 27 earlier controls and the new one, on the final build and the final manifest, sha256 6a703492\u2026)"
+  },
+  "runs": {
+    "binary_sha256_prefix": "0702cc9e",
+    "fixture_sha256_prefix": "025db1f1",
+    "patch_sha256_prefix": "666e2d6a",
+    "preparation": "fresh preparation in target/phase3-document-backend, patch applied without fuzz or offset report, exit 0; build 48 s",
+    "runner_single": "3 repeats, exit 0, 127 cases per repeat, 3:25 of wall time",
+    "runner_multiprocess": "3 repeats, exit 0, 214 cases per repeat, 14:05.89 of wall time",
+    "part_times_multiprocess_seconds": {
+      "documents-lifecycle": "46.6 to 46.8",
+      "documents-failures": "26.4 to 26.4",
+      "frames-core": "38.8 to 38.9",
+      "frames-javascript-url": "33.0 to 33.1",
+      "frame-paths-core": "34.0 to 34.1",
+      "frame-paths-results": "33.0 to 33.2",
+      "processes-core": "22.3 to 22.4",
+      "processes-nested": "44.7 to 44.8"
+    },
+    "part_times_single_seconds": {
+      "documents-lifecycle": "14.5 (17.3 for the cold first run)",
+      "documents-failures": "5.5 to 5.6",
+      "frames-core": "13.4",
+      "frames-javascript-url": "9.8",
+      "frame-paths-core": "10.2",
+      "frame-paths-results": "11.2 to 11.4"
+    },
+    "direct_runs": "documents-lifecycle: 10 of 10 single-process (14 to 15 s) and 5 of 5 multiprocess (47 s), exit 0, 56 PASS lines each, '(3 events)' twice in the case's line in all 15 runs. frame-blank-parent-history-failure with S1_ONLY_CASE: 5 of 5 each mode (3 to 4 s).",
+    "runner_tests": "26 tests passed (python3 -m unittest discover -s experiments -p test_document_scope_runner.py -v, 172.1 s, exit 0)",
+    "clippy": "cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the isolated candidate: exit 0, 1:02",
+    "rustfmt_pycompile_diffcheck": "rustfmt --edition 2024 --check of the fixture, py_compile of the runner, its tests, and the preparation script, and git diff --check: all exit 0"
+  },
+  "not_observed": [
+    "Whether the rebuilt about:blank keeps the initial about:blank flag, so that a later same-site load reuses its window and discards it again (not observable by the case; the recovery load reads the same either way).",
+    "A frame's initial about:blank (not discarded by design: the patch records only top-level contexts).",
+    "A view that the embedder creates at about:blank (its opaque origin means no reuse by source reading).",
+    "An exit or kill while the discarded entry is current.",
+    "The origin of the rebuilt about:blank for a popup whose opener has another origin than the next document (only same-site loads reach the discard)."
+  ]
+}

@@ -1,0 +1,11 @@
+--- a/sources/servo-script/event_loop/script_thread.rs
++++ b/sources/servo-script/event_loop/script_thread.rs
+@@ -3667,7 +3667,7 @@
+             &origin,
+         ) {
+             Some(window) => {
+-                if incomplete.parent_info.is_none() {
++                if false && incomplete.parent_info.is_none() {
+                     discarded_blank = Some(window.pipeline_id());
+                 }
+                 window.set_up_a_window_environment_settings_object(
