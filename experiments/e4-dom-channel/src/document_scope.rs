@@ -12162,6 +12162,346 @@ fn frame_inactive_parent_failure(
     ))
 }
 
+// The frame's error page fails while its parent is an inactive history entry. The named
+// pipeline probe reaches the error page through its pipeline id, not through the active
+// document. Recovery stops, as for an active parent: one notice, no crash load, and the
+// closed error page stays the frame's current pipeline when back reactivates the parent.
+fn frame_inactive_parent_error_page_failure(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    engine_errors: &BackendErrors,
+    survivor: (&WebView, DocumentIdentity),
+) -> Result<String> {
+    let failure = ParseFailure::ScriptThread;
+    let reason = failure.reason();
+    let path = FramePath::ErrorPage;
+    let parent_path = path.parent_path();
+    let view_script = path.view();
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((parent_path.into(), path.markup()));
+    let view = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse(&format!("{ORIGIN}{parent_path}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &view, deadline, parent_path)?;
+    let parent = identity(servo, &view, deadline)?;
+    wait_text(servo, &view, deadline, parent, view_script, &path.before())?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, parent).contains(&"load-complete")
+    })?;
+    // Step 1: the frame fails once, and its error page 1 is live in a separate event loop.
+    let before = child_frames(&view);
+    ensure!(
+        before.len() == 1 && before[0].live && before[0].crash.is_none() && !before[0].pending,
+        "Unexpected child frames before the first failure: {before:?}"
+    );
+    let frame_context = before[0].context;
+    let original_pipeline = before[0].pipeline;
+    ensure!(
+        view.crash_frame_script_thread_for_document_scope_probe() == Some(true),
+        "Step 1 probe did not reach the frame in a separate event loop"
+    );
+    let barrier = deadline.min(Instant::now() + Duration::from_secs(10));
+    drive_until(servo, barrier, || {
+        !delegate.frame_failures.borrow().is_empty()
+    })?;
+    settle(servo, deadline, 2000)?;
+    let frames = child_frames(&view);
+    ensure!(
+        frames.len() == 1
+            && frames[0].context == frame_context
+            && frames[0].pipeline != original_pipeline
+            && frames[0].live
+            && frames[0]
+                .crash
+                .as_deref()
+                .is_some_and(|crash| crash.starts_with(reason))
+            && !frames[0].pending
+            && frames[0].event_loop.is_some()
+            && frames[0].event_loop != before[0].event_loop,
+        "Step 1 did not leave one live error page in a separate event loop: {frames:?}"
+    );
+    let error_page = frames[0].clone();
+    frame_notice(
+        &delegate.frame_failures.borrow(),
+        parent,
+        &frame_at(parent, true, &[(frame_context, original_pipeline)]),
+        failure,
+    )?;
+    ensure!(
+        delegate.active.get() == Some(parent)
+            && readiness(&delegate, parent) == path.readiness_after()
+            && !delegate.crashed.get()
+            && delegate.crash_reasons.borrow().is_empty(),
+        "Step 1 changed the parent: active={:?}, readiness={:?}, crashes={:?}",
+        delegate.active.get(),
+        readiness(&delegate, parent),
+        delegate.crash_reasons.borrow()
+    );
+    // Step 2: navigating away leaves the error page live, and the parent stale.
+    load(servo, &view, deadline, INACTIVE_NEXT)?;
+    let second = identity(servo, &view, deadline)?;
+    ensure!(
+        second != parent,
+        "Step 2 kept the parent's scope as the active document"
+    );
+    stale(scoped(servo, &view, deadline, parent, "'obsolete'")?)?;
+    ensure!(
+        same_frames(&child_frames(&view), std::slice::from_ref(&error_page))
+            && view.frame_state_for_document_scope_probe().is_none(),
+        "Step 2 changed the inactive parent's live error page: {:?}",
+        child_frames(&view)
+    );
+    let ticket = delegate.ticket(second)?;
+    let reply = scoped(
+        servo,
+        &view,
+        deadline,
+        second,
+        "'before-inactive-error-page-failure'",
+    )?;
+    ensure!(reply.is_ok(), "Step 2 active-document control failed");
+    let second_readiness = readiness(&delegate, second);
+    // Step 3: fail error page 1 by named pipeline while its parent is inactive.
+    let errors_before = engine_errors.0.borrow().len();
+    ensure!(
+        view.crash_pipeline_script_thread_for_document_scope_probe(error_page.pipeline)
+            == Some(true),
+        "Named probe did not reach error page 1 in a separate event loop"
+    );
+    let barrier = deadline.min(Instant::now() + Duration::from_secs(10));
+    drive_until(servo, barrier, || {
+        delegate.frame_failures.borrow().len() == 2
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Step 3 failure of error page 1 was not reported: {error}; frames={:?}, notices={:?}",
+            child_frames(&view),
+            delegate.frame_failures.borrow()
+        )
+    })?;
+    settle(servo, deadline, 2000)?;
+    let expected = frame_at(parent, false, &[(frame_context, error_page.pipeline)]);
+    {
+        let notices = delegate.frame_failures.borrow();
+        ensure!(
+            notices.len() == 2
+                && notices[1].document == Some(second)
+                && notices[1].frames.as_slice() == std::slice::from_ref(&expected)
+                && expected.path.is_complete()
+                && failure.reported(&notices[1].reason),
+            "Step 3 notice did not name the inactive parent's error page 1: {notices:?}; expected {expected:?} for {second:?}"
+        );
+    }
+    let closed = ChildFrame {
+        context: frame_context,
+        parent: error_page.parent,
+        pipeline: error_page.pipeline,
+        live: false,
+        crash: None,
+        pending: false,
+        event_loop: None,
+    };
+    ensure!(
+        child_frames(&view) == [closed.clone()],
+        "Step 3 did not leave error page 1 as the frame's closed pipeline with no crash load: {:?}",
+        child_frames(&view)
+    );
+    ensure!(
+        delegate.active.get() == Some(second)
+            && delegate.generation.get() == ticket.generation
+            && readiness(&delegate, second) == second_readiness
+            && !delegate.crashed.get()
+            && delegate.crash_reasons.borrow().is_empty()
+            && view.pending_evaluations_for_document_scope_probe() == 0,
+        "Step 3 changed the active document: active={:?}, readiness={:?}, crashes={:?}",
+        delegate.active.get(),
+        readiness(&delegate, second),
+        delegate.crash_reasons.borrow()
+    );
+    ensure!(
+        delegate.deliver(ticket, reply),
+        "Step 3 revoked the active document's retained reply"
+    );
+    let late_errors = engine_errors.0.borrow()[errors_before..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "Step 3 raised engine errors: {late_errors:?}"
+    );
+    // Step 4: back reactivates the parent as-is. Its frame stays the closed error page.
+    let errors_before_traversal = engine_errors.0.borrow().len();
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    wait_marker(servo, &view, deadline, parent_path)?;
+    let restored = identity(servo, &view, deadline)?;
+    ensure!(
+        restored != parent && restored != second,
+        "Step 4 traversal to the parent kept an old scope"
+    );
+    stale(scoped(servo, &view, deadline, parent, "'obsolete'")?)?;
+    stale(scoped(servo, &view, deadline, second, "'obsolete'")?)?;
+    // A rebuild would be a pending change that lands after the traversal: settle first.
+    settle(servo, deadline, 2000)?;
+    ensure!(
+        child_frames(&view) == [closed.clone()]
+            && delegate.frame_failures.borrow().len() == 2
+            && delegate.crash_reasons.borrow().is_empty()
+            && !delegate.crashed.get(),
+        "Back to the inactive parent rebuilt the failed error page: frames={:?}, notices={:?}",
+        child_frames(&view),
+        delegate.frame_failures.borrow()
+    );
+    text(
+        scoped(servo, &view, deadline, restored, "'restored'")?,
+        restored,
+        "restored",
+    )?;
+    // Step 5: navigating the frame loads a new page, back rebuilds an error page,
+    // forward restores the navigated page, and reload recovers.
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            restored,
+            &format!(
+                "document.querySelector('iframe').src = {:?}; 'navigating'",
+                path.frame_src()
+            ),
+        )?,
+        restored,
+        "navigating",
+    )?;
+    let mut navigated = None;
+    drive_until(servo, deadline, || {
+        navigated = frame_state(&view).ok().filter(|state| {
+            state.0 != error_page.pipeline && state.1 && state.2.is_none() && !state.3
+        });
+        navigated.is_some()
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Step 5 navigation of the frame did not load a new page: {error}; frame={:?}",
+            frame_state(&view).ok()
+        )
+    })?;
+    let navigated = navigated.unwrap();
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        restored,
+        view_script,
+        &format!("{FRAME_SEND_CHILD}|3|2|SecurityError"),
+    )?;
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    let mut rebuilt = None;
+    let barrier = deadline.min(Instant::now() + Duration::from_secs(10));
+    drive_until(servo, barrier, || {
+        rebuilt = frame_state(&view)
+            .ok()
+            .filter(|state| state.0 != navigated.0);
+        rebuilt.is_some()
+    })?;
+    let rebuilt = rebuilt.unwrap();
+    ensure!(
+        rebuilt.0 != error_page.pipeline
+            && rebuilt.0 != navigated.0
+            && rebuilt.1
+            && !rebuilt.3
+            && rebuilt
+                .2
+                .as_deref()
+                .is_some_and(|crash| crash.starts_with(reason)),
+        "Step 5 back over the closed entry did not rebuild an error page: {rebuilt:?}, closed error page {error_page:?}"
+    );
+    let frames = child_frames(&view);
+    ensure!(
+        frames.len() == 1
+            && frames[0].pipeline == rebuilt.0
+            && frames[0].live
+            && frames[0].event_loop.is_some()
+            && frames[0].event_loop != error_page.event_loop,
+        "Step 5 rebuilt error page is not live in a new event loop: {frames:?}"
+    );
+    let traversal = view.go_forward(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    let mut forward = None;
+    let barrier = deadline.min(Instant::now() + Duration::from_secs(10));
+    drive_until(servo, barrier, || {
+        forward = frame_state(&view).ok().filter(|state| state.0 != rebuilt.0);
+        forward.is_some()
+    })?;
+    ensure!(
+        forward.as_ref() == Some(&navigated),
+        "Step 5 forward did not restore the navigated page: {forward:?}, expected {navigated:?}"
+    );
+    let late_errors = engine_errors.0.borrow()[errors_before_traversal..].to_vec();
+    ensure!(
+        late_errors.is_empty(),
+        "Step 5 traversals raised engine errors: {late_errors:?}"
+    );
+    ensure!(
+        delegate.frame_failures.borrow().len() == 2
+            && delegate.active.get() == Some(restored)
+            && !delegate.crashed.get()
+            && delegate.crash_reasons.borrow().is_empty()
+            && view.pending_evaluations_for_document_scope_probe() == 0,
+        "Step 5 traversals changed the notices or the restored parent: notices={:?}",
+        delegate.frame_failures.borrow()
+    );
+    view.reload();
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != restored)
+    })?;
+    wait_marker(servo, &view, deadline, parent_path)?;
+    let reloaded = identity(servo, &view, deadline)?;
+    ensure!(
+        reloaded != restored,
+        "Step 5 reload kept the restored parent's scope"
+    );
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        reloaded,
+        view_script,
+        &path.before(),
+    )?;
+    ensure!(
+        frame_state(&view)?.2.is_none(),
+        "Step 5 reload kept the frame's error page"
+    );
+    load(
+        servo,
+        &view,
+        deadline,
+        "/after-frame-inactive-error-page-failure",
+    )?;
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'inactive-error-page-survivor'",
+        )?,
+        survivor_document,
+        "inactive-error-page-survivor",
+    )?;
+    Ok("script-thread unwind, error page 1 failed once in a separate event loop, navigation away kept it live, the named-pipeline probe failed it while its parent was inactive with one notice naming the inactive parent and no crash load, back restored the parent with the closed error page, frame navigation loaded a new page, back rebuilt an error page, forward restored the navigated page, reload and new URL recover, survivor usable".to_owned())
+}
+
 const TRAVERSAL_PARENT: &str = "/frame-traversal-parent";
 
 // A history traversal inside a frame that is pending when the event loop of its target fails.
@@ -18451,6 +18791,17 @@ fn frame_core_cases(
         )?;
         println!("S1 frame-error-page-failure: PASS ({detail})");
     }
+    // The frame's error page fails while its parent is an inactive history entry.
+    if case_selected("frame-inactive-parent-error-page-failure") {
+        let detail = frame_inactive_parent_error_page_failure(
+            servo,
+            context.clone(),
+            deadline,
+            engine_errors,
+            (failure, recovered),
+        )?;
+        println!("S1 frame-inactive-parent-error-page-failure: PASS ({detail})");
+    }
     // The frame's error page fails before its load event, while the parent's load waits.
     if case_selected("frame-error-page-load-blocker") {
         EARLY_ERROR_PAGE_FAILURE.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -20559,7 +20910,7 @@ fn process_nested_cases(
 // Case counts of each part. The runner checks each part and the total.
 const DOCUMENT_LIFECYCLE_CASES: usize = 55;
 const DOCUMENT_FAILURE_CASES: usize = 22;
-const FRAME_CORE_CASES: usize = 12;
+const FRAME_CORE_CASES: usize = 13;
 const FRAME_JAVASCRIPT_URL_CASES: usize = 13;
 const FRAME_PATH_CORE_CASES: usize = 11;
 const FRAME_PATH_RESULT_CASES: usize = 14;

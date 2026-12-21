@@ -1,6 +1,6 @@
 --- a/sources/servo-constellation/constellation.rs
 +++ b/sources/servo-constellation/constellation.rs
-@@ -3735,7 +3735,7 @@
+@@ -3758,7 +3758,7 @@
              let Some(context) = self.browsing_contexts.get(&pipeline.browsing_context_id) else {
                  continue;
              };

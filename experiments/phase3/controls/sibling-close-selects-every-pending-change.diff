@@ -1,6 +1,6 @@
 --- a/sources/servo-constellation/constellation.rs
 +++ b/sources/servo-constellation/constellation.rs
-@@ -3877,7 +3877,10 @@
+@@ -3900,7 +3900,10 @@
                  .iter()
                  .filter_map(|webview_id| self.webviews.get(webview_id))
                  .flat_map(|webview| webview.pending_changes.iter())

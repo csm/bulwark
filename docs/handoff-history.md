@@ -5,6 +5,34 @@ Completed rounds, newest first. Each entry preserves what left
 as required by the handoff-hygiene section of `AGENTS.md`.
 `docs/handoff.md` itself keeps only the most recent round.
 
+### 2026-12-21 — Step 45: frame error page fails under an inactive parent
+
+Former next step 1. A frame's error page runs in its own unshared
+event loop (`SandboxingFlagSet::all()`), so the popup trick of
+`frame-inactive-parent-failure` cannot fail it. Added a test-only
+probe `crash_pipeline_script_thread_for_document_scope_probe`
+(patch `666e2d6a…` → `9b078fdf…`, no engine behavior change; hunk
+headers of 18 controls shifted +23) and the case
+`frame-inactive-parent-error-page-failure` in `frames-core` (counts
+127/214 → 128/215). Prediction held (sha256 `f9349553…`, written
+before any edit): one notice rooted at the inactive parent
+(`active` false), no crash load, and back reactivates the parent with
+its frame still the closed error page, empty; a frame navigation then
+consumes `failed_frame_pages` and back rebuilds an error page. The step
+43 controls `error-page-failure-recovers-again` and
+`error-page-entry-not-marked-for-reload` gained runs of the new case.
+Work was delegated to `muse-glimmer-1.5` in three phases. The parent
+review added a settle before the key assertion, a fresh barrier,
+and formatting.
+
+Verification: runner three repeats per mode (128 and 215 cases), full
+control mode 28/28 controls, 110/110 runs, 27:06; 26 runner tests;
+clippy `-D warnings`; rustfmt; `py_compile`; `git diff --check`.
+Binary `2e45b680…`, fixture `e3b6f2ec…`. Evidence:
+`experiments/phase3/document-frame-error-page-inactive-parent-evidence-2026-12-21.json`.
+Head: step 45 commit on `f8c80fc`. Open: owner decision on rebuilding
+the error page at reactivation (next step 5).
+
 ### 2026-12-20 — Handoff-hygiene rule
 
 Added a "Handoff hygiene" section to `AGENTS.md`: unless instructed
