@@ -2020,6 +2020,8 @@ The popup trick of `frame-inactive-parent-failure` cannot reach an error page. I
 
 The case `frame-inactive-parent-error-page-failure` (in `frames-core`) reads the error page's pipeline id from `child_frames`, navigates away so the parent is inactive, and fails error page 1 by name. One notice arrives, rooted at the inactive parent with `active` false and naming the active second page as the document; the frame stays the closed error page with no crash load. Back reactivates the parent as-is, with the frame still the closed error page and empty: `failed_frame_pages` is read only when the frame itself navigates, and back to the parent never reads it. A navigation of the frame then consumes the mark, and back over the closed entry rebuilds an error page; forward restores the navigated page.
 
+The owner decided on 2026-12-21 to keep this behavior: the frame stays empty after back, and the engine does not rebuild the error page when the parent is reactivated. See the [recorded decisions](phase-3-plan.md#recorded-decisions-2026-12-21). The case's assertion "Back to the inactive parent rebuilt the failed error page" checks that rule. A host that wants content in the frame navigates it or reloads the view.
+
 The case and its two control runs are recorded in the [evidence](../experiments/phase3/document-frame-error-page-inactive-parent-evidence-2026-12-21.json). The runner expects 128 cases in single-process mode and 215 in multiprocess mode.
 
 ## Sibling frame with a pending navigation in a third event loop

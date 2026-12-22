@@ -67,5 +67,10 @@
     "prediction_only": "f93495538eae198dc1fc0aed0e5975be92728700e9a352cc8d82bf211e40ba3b"
   },
   "not_covered": "Process-exit and process-kill variants of the named-pipeline probe (only the script-thread variant was designed and added). Reload of the view from the inactive state as the recovery path (the case reloads only after step 5's traversals). A forward traversal from step 4 back to the second page (the case uses go_forward only in step 5). A failure of the rebuilt error page again in this inactive-parent shape.",
-  "review": "Parent review after phase 2a: a 2-second settle was added before the step 4 key assertion (a rebuild would land as a later pending change), the step 5 forward wait got its own 10-second barrier, a needless clippy allow was removed, and the new function was formatted. All runs recorded here are after that review. The parent also checked that all 28 control diffs apply with the runner's apply_control, that a fresh preparation reproduces the edited sources, and that the patch diff adds only the probe."
+  "review": "Parent review after phase 2a: a 2-second settle was added before the step 4 key assertion (a rebuild would land as a later pending change), the step 5 forward wait got its own 10-second barrier, a needless clippy allow was removed, and the new function was formatted. All runs recorded here are after that review. The parent also checked that all 28 control diffs apply with the runner's apply_control, that a fresh preparation reproduces the edited sources, and that the patch diff adds only the probe.",
+  "owner_decision": {
+    "date": "2026-12-21",
+    "decision": "Keep the empty frame and document it (option 1 of 3). Back to the inactive parent keeps the frame's closed error page; no rebuild at reactivation and no reload of the parent. The step 4 assertion of the case is the decided rule.",
+    "engine_change": false
+  }
 }

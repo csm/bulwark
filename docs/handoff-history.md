@@ -5,6 +5,21 @@ Completed rounds, newest first. Each entry preserves what left
 as required by the handoff-hygiene section of `AGENTS.md`.
 `docs/handoff.md` itself keeps only the most recent round.
 
+### 2026-12-21 — Owner decision: keep the empty frame (step 45)
+
+The owner chose option 1 of former next step 5: when a frame's error
+page fails while its parent is inactive, back to the parent keeps the
+frame empty (its closed error page); no rebuild at reactivation and no
+reload of the parent. Recorded in `docs/phase-3-plan.md` (Recorded
+decisions, 2026-12-21), `docs/phase-3-document-scope.md` (Error page
+failure in an inactive parent), and the step 45 evidence
+(`owner_decision`). No code changed; the step 45 case's assertion
+"Back to the inactive parent rebuilt the failed error page" is the
+decided rule.
+
+Verification: `git diff --check`; evidence JSON parses with its
+prediction hash unchanged. Head before this change: `f6ba360`.
+
 ### 2026-12-21 — Step 45: frame error page fails under an inactive parent
 
 Former next step 1. A frame's error page runs in its own unshared

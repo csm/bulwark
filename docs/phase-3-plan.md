@@ -384,5 +384,9 @@ The review needs these decisions:
 - When a same-site load reuses the window of a popup's initial `about:blank`, the engine discards the `about:blank` entry's document. Back then rebuilds an empty `about:blank` that the host can use. The history keeps both entries. The loss of content that script put in the old document is accepted.
 - The intermittent failure of `close-release-interruption` gets no engine change now. Measurement continues with the instrumented scratch build until a run fails. The repeated interrupt request and the explicit cancel message are not chosen.
 
+### Recorded decisions, 2026-12-21
+
+- When a frame's error page fails while its parent is an inactive history entry, back to the parent keeps the frame empty. The frame's current pipeline stays the closed error page, and the engine does not rebuild it when the parent is reactivated. The step 43 history mark still applies when the frame itself next navigates, so a later back over that entry rebuilds an error page. The rebuild at reactivation and a reload of the whole parent are not chosen. [Error page failure in an inactive parent](phase-3-document-scope.md#error-page-failure-in-an-inactive-parent)
+
 The contract review produces concrete ADRs and bounded schemas in P3.1.
 No new extension trust claim, engine pin, display scope, or failed acceptance criterion changes without a recorded decision.

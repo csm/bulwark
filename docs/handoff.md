@@ -1,7 +1,7 @@
 # Development handoff
 
 Status: Phase 3, P3.1 document-scope prototype — steps 1–45 done.
-Head: step 45 commit on `f8c80fc` (2026-12-21).
+Head: `f6ba360` (2026-12-21, step 45; decision recorded after it).
 Previous handoff, archived verbatim (1,384 lines, sha256 `977f2eb1…`):
 [handoff-2026-12-17.md](handoff-2026-12-17.md). It contains the full
 per-step record, evidence links, and control history. This file keeps
@@ -61,31 +61,22 @@ not product code:
 
 ## Last completed
 
-2026-12-21 — Step 45 (former next step 1): a frame's error page fails
-while its parent is an inactive history entry. The popup trick cannot
-reach an error page (its own unshared event loop), so the patch gained
-a test-only named-pipeline crash probe (no engine behavior change;
-18 control headers shifted). New case
-`frame-inactive-parent-error-page-failure` (`frames-core`). Observed,
-as predicted (prediction sha256 `f9349553…`, written before any edit):
-one notice rooted at the inactive parent, no crash load, and back
-reactivates the parent with the frame still the closed error page,
-empty — `failed_frame_pages` is read only when the frame itself
-navigates. A frame navigation then consumes the mark and back rebuilds
-an error page. Verification: three runner repeats per mode (128/215),
-full control mode 28/28 controls, 110/110 runs (the two step 43
-controls catch the new case), 26 runner tests, clippy `-D warnings`,
-rustfmt, `py_compile`, `git diff --check`. Evidence:
-[document-frame-error-page-inactive-parent-evidence-2026-12-21.json](../experiments/phase3/document-frame-error-page-inactive-parent-evidence-2026-12-21.json),
-[phase-3-document-scope.md](phase-3-document-scope.md#error-page-failure-in-an-inactive-parent).
-Open: whether reactivation should rebuild the error page is an owner
-decision (new next step 5).
+2026-12-21 — Owner decision on step 45 (former next step 5): keep the
+empty frame. When a frame's error page fails while its parent is
+inactive, back to the parent keeps the frame's closed error page; the
+engine does not rebuild it at reactivation. Recorded in
+[phase-3-plan.md](phase-3-plan.md#recorded-decisions-2026-12-21),
+[phase-3-document-scope.md](phase-3-document-scope.md#error-page-failure-in-an-inactive-parent),
+and the step 45 evidence (`owner_decision`). No code changed: the
+step 45 case already asserts this rule. Verification: `git diff
+--check`; evidence JSON parses and its prediction hash is unchanged.
+Step 45 itself: [handoff-history.md](handoff-history.md).
 
 ## Next steps (in order)
 
-Items 1–4 are the unordered items left by step 44; item 5 is left
-by step 45. Write the prediction to the new evidence file before any
-edit, build, or run, as in prior steps. Run the affected parts in both modes; a patch or fixture change
+All four are the unordered items left by step 44. Write the prediction
+to the new evidence file before any edit, build, or run, as in prior
+steps. Run the affected parts in both modes; a patch or fixture change
 needs three runner repeats per mode, the 26 runner tests, and
 `rustfmt` / `clippy -D warnings` / `py_compile` / `git diff --check`.
 Commands: [phase-3-document-scope.md, Reproduction](phase-3-document-scope.md#reproduction).
@@ -128,14 +119,3 @@ Commands: [phase-3-document-scope.md, Reproduction](phase-3-document-scope.md#re
    scratch build on an idle host until a failure is captured with
    traces; do not choose the repeated-interrupt or explicit-cancel
    hardening without an owner decision.
-
-5. **Owner decision: frame error page after an inactive parent's reactivation.**
-   Step 45 recorded that back to a parent whose frame's error page
-   failed while the parent was inactive shows an empty frame (the
-   closed error page), not an error page. Options: (1) keep it and
-   document it; (2) read `failed_frame_pages` when a parent is
-   reactivated and rebuild the frame's error page; (3) mark the parent's
-   own entry for reload so back rebuilds the whole parent. The case's
-   named assertion "Back to the inactive parent rebuilt the failed
-   error page" records the current behavior and must change with any
-   option other than (1). Do not implement without the decision.
