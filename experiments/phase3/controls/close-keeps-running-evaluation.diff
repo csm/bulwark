@@ -1,6 +1,6 @@
 --- a/sources/servo-constellation/constellation.rs
 +++ b/sources/servo-constellation/constellation.rs
-@@ -4406,10 +4406,5 @@
+@@ -4429,10 +4429,5 @@
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
          debug!("{webview_id}: Closing");
 -        self.constellation_to_embedder_proxy
