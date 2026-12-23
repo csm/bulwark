@@ -1,7 +1,8 @@
 # Development handoff
 
-Status: Phase 3, P3.1 document-scope prototype — steps 1–44 done.
-Head: `0c4a77e` (2026-12-17, step 44).
+Status: Phase 3, P3.1 document-scope prototype — steps 1–45 done.
+Head: `f8c80fc` (2026-12-20, merge of the handoff rewrite; step 45
+work is uncommitted on top of it).
 Previous handoff, archived verbatim (1,384 lines, sha256 `977f2eb1…`):
 [handoff-2026-12-17.md](handoff-2026-12-17.md). It contains the full
 per-step record, evidence links, and control history. This file keeps
@@ -35,14 +36,14 @@ What P3.1 has produced so far is the isolated document-scope
 prototype in `experiments/` ([phase-3-document-scope.md](phase-3-document-scope.md)),
 not product code:
 
-- Steps 1–44 done. Latest: step 44 discarded a popup's initial
-  `about:blank` entry when a same-site load reuses its window, so back
-  rebuilds an empty, host-readable `about:blank` (2026-12-17 decision).
-- Counts at head: 127 cases single-process, 214 multiprocess, across
+- Steps 1–45 done. Latest: step 45 rebuilt a frame's error page on
+  back when the error page had failed while its parent document was
+  inactive, closing the only known predicted defect left by step 43.
+- Counts: 128 cases single-process, 215 multiprocess, across
   `documents-lifecycle`, `documents-failures`, `frames-core`,
   `frames-javascript-url`, `frame-paths-core`, `frame-paths-results`,
-  `processes-core`, `processes-nested`. 28 negative controls,
-  106 runs. Patch hash `666e2d6a…`.
+  `processes-core`, `processes-nested`. 29 negative controls,
+  108 runs. Patch hash `23594cfd…`.
 - All four 2026-12-17 owner decisions are implemented: the
   `frames`/`frame-paths` split (step 42), stopping recovery when a
   frame's error page fails (step 43), the `about:blank` discard
@@ -61,33 +62,35 @@ not product code:
 
 ## Last completed
 
-2026-12-20 — Added a "Handoff hygiene" section to `AGENTS.md` and
-created [handoff-history.md](handoff-history.md) (newest first),
-preserving this round's and the handoff-rewrite round's entries.
-No code or next-step item was changed. Head: `0c4a77e`.
+2026-12-22 — Step 45: a frame's error page fails while its parent
+document is inactive. The prediction was written to
+[document-inactive-parent-error-page-evidence-2026-12-22.json](../experiments/phase3/document-inactive-parent-error-page-evidence-2026-12-22.json)
+before any edit, build, or run. The unchanged patch confirmed it in
+both modes: back restored the parent but left the frame on the closed
+error-page pipeline. Added a by-browsing-context crash probe and the
+`frame-inactive-parent-error-page-failure` case in `frame-paths-core`
+(both modes), then a traversal-time rebuild of marked descendant
+frames in `apply_session_history_traversal_request`. The case passes
+in both modes (10 direct runs each); the new control
+`inactive-error-page-not-rebuilt-on-back` fails it at the named
+assertion in both modes. Verification: three runner repeats per mode
+(128 / 215 cases), 26 runner tests, full control mode 29 of 29
+(108 runs), `rustfmt`, `clippy -D warnings`, `py_compile`, and
+`git diff --check` — all exit 0. Patch hash `23594cfd…`. Left open:
+exit/kill variants, and a marked frame whose ancestor itself rebuilds
+(kept marked, by design).
 
 ## Next steps (in order)
 
-All five are the unordered items left by step 44. Write the prediction
-to the new evidence file before any edit, build, or run, as in prior
-steps. Run the affected parts in both modes; a patch or fixture change
-needs three runner repeats per mode, the 26 runner tests, and
-`rustfmt` / `clippy -D warnings` / `py_compile` / `git diff --check`.
+All four are the unordered items left by step 44 (step 45, the
+first, is done). Write the prediction to the new evidence file
+before any edit, build, or run, as in prior steps. Run the affected
+parts in both modes; a patch or fixture change needs three runner
+repeats per mode, the 26 runner tests, and `rustfmt` /
+`clippy -D warnings` / `py_compile` / `git diff --check`.
 Commands: [phase-3-document-scope.md, Reproduction](phase-3-document-scope.md#reproduction).
 
-1. **Frame error page fails while its parent is inactive.**
-   Only known predicted defect after step 43. By source reading, the
-   `failed_frame_pages` mark is read only by `change_session_history`,
-   so back to an inactive parent reactivates a document whose frame
-   stays closed with no error page. First add a fixture in the layout
-   of `frame-in-inactive-parent` (a popup of the frame's site fails
-   the frame's event loop after the view navigated away), then fail
-   the error page and check back. Record what actually happens before
-   deciding whether the mark must live where reactivation can read it;
-   do not fix first. Add a negative control if a plausible one-line
-   regression exists.
-
-2. **Frame history under a frame document at `about:blank`.**
+1. **Frame history under a frame document at `about:blank`.**
    Unblocked by the step 42 split (the four frame parts now run
    33–47 s of their 80 s deadline, instead of ~70 s). Step 35 covered a `javascript:`
    URL parent and step 36 a popup's initial `about:blank` parent;
@@ -99,7 +102,7 @@ Commands: [phase-3-document-scope.md, Reproduction](phase-3-document-scope.md#re
    cover a sandboxed frame explicitly navigated to `about:blank` if
    the layout extends cleanly.
 
-3. **Fix `lifecycle-callback-panics` message masking.**
+2. **Fix `lifecycle-callback-panics` message masking.**
    When that case's check fails, `Servo`'s `Drop` resumes a callback
    panic and the process exits 101 before the assertion message
    prints (seen under the `close-keeps-running-evaluation` control).
@@ -109,18 +112,18 @@ Commands: [phase-3-document-scope.md, Reproduction](phase-3-document-scope.md#re
    before the first panic is resumed. Acceptance: the control run
    prints the named assertion instead of exiting silently at 101.
 
-4. **Check whether a rebuilt `about:blank` keeps its initial-document flag.**
+3. **Check whether a rebuilt `about:blank` keeps its initial-document flag.**
    Step 44's case cannot observe this. From a rebuilt `about:blank`,
    do a second same-site embedder load and check whether the window
    is reused and the entry discarded again (or a new pipeline/window
    is used). Small `documents-lifecycle` check; no engine change
    expected unless the outcome contradicts the step 44 rule.
 
-5. **Keep measuring `close-release-interruption` (background, idle host only).**
+4. **Keep measuring `close-release-interruption` (background, idle host only).**
    Owner decision 2026-12-17: keep measuring, no engine change.
    Last recorded rate: 1 failure in 294 whole-part multiprocess runs
    at the step 32 diagnosis, 0 in 220 instrumented scratch runs; no
-   recurrence in steps 33–44 runner repeats. Run the instrumented
+   recurrence in steps 33–45 runner repeats. Run the instrumented
    scratch build on an idle host until a failure is captured with
    traces; do not choose the repeated-interrupt or explicit-cancel
    hardening without an owner decision.

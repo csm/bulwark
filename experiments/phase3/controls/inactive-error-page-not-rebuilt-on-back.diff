@@ -1,0 +1,14 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -5707,10 +5707,7 @@
+                             change.browsing_context_id == browsing_context_id
+                         })
+                     });
+-                    rebuild = descendant
+-                        && ancestors_live
+-                        && !activated_contexts.contains(&browsing_context_id)
+-                        && !frame_pending;
++                    rebuild = false;
+                 }
+             }
+             if rebuild {

@@ -1,6 +1,6 @@
 --- a/sources/servo-constellation/constellation.rs
 +++ b/sources/servo-constellation/constellation.rs
-@@ -4045,7 +4045,7 @@
+@@ -4069,7 +4069,7 @@
              .map(|context| context.pipeline_id);
          if let Some(webview) = self.webviews.get_mut(&webview_id) {
              for pipeline_id in Self::javascript_url_documents(&webview.session_history, top) {

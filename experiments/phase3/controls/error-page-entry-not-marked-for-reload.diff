@@ -1,6 +1,6 @@
 --- a/sources/servo-constellation/constellation.rs
 +++ b/sources/servo-constellation/constellation.rs
-@@ -6580,9 +6580,7 @@
+@@ -6680,9 +6680,7 @@
                  // closed error page whose recovery stopped. Its entry is marked for reload.
                  let old_reloader = match self.failed_frame_pages.remove(&change.browsing_context_id)
                  {

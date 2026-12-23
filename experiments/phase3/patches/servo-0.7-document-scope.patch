@@ -111,9 +111,13 @@
 
 -    pub(crate) fn finish_evaluation(
 +    pub(crate) fn take_cancelled(
-+        &mut self,
+         &mut self,
 +        webview_id: WebViewId,
-+        evaluation_id: JavaScriptEvaluationId,
+         evaluation_id: JavaScriptEvaluationId,
+-        result: Result<JSValue, JavaScriptEvaluationError>,
+-    ) {
+-        (self
+-            .pending_evaluations
 +    ) -> Option<EvaluationCallback> {
 +        // A view cannot cancel another view's request. Removal drops the engine permit
 +        // before user code runs. Late engine replies find no callback.
@@ -125,17 +129,16 @@
 +
 +    // Remove callbacks before invoking them. A callback can enqueue new engine work.
 +    pub(crate) fn take_finished(
-         &mut self,
-         evaluation_id: JavaScriptEvaluationId,
--        result: Result<JSValue, JavaScriptEvaluationError>,
--    ) {
--        (self
++        &mut self,
++        evaluation_id: JavaScriptEvaluationId,
 +    ) -> Option<EvaluationCallback> {
 +        // A revoked request can still produce a late reply. Never invoke it twice.
 +        self.pending_evaluations
-+            .remove(&evaluation_id)
+             .remove(&evaluation_id)
+-            .expect("Received request to finish unknown JavaScript evaluation.")
+-            .callback)(result)
 +            .map(|pending| pending.callback)
-+    }
+     }
 +
 +    pub(crate) fn take_revoked(
 +        &mut self,
@@ -146,10 +149,7 @@
 +            return Vec::new();
 +        };
 +        let ids: Vec<_> = self
-             .pending_evaluations
--            .remove(&evaluation_id)
--            .expect("Received request to finish unknown JavaScript evaluation.")
--            .callback)(result)
++            .pending_evaluations
 +            .iter()
 +            .filter_map(|(id, pending)| {
 +                (pending.webview_id == webview_id
@@ -177,7 +177,7 @@
 +            .values()
 +            .filter(|pending| pending.webview_id == webview_id)
 +            .count()
-     }
++    }
  }
 --- a/servo/servo.rs
 +++ b/servo/servo.rs
@@ -240,10 +240,12 @@
              self.delegate
                  .borrow()
                  .notify_error(ServoError::LostConnectionWithBackend);
-@@ -406,6 +419,48 @@
+@@ -404,6 +417,48 @@
+         self.webviews
+             .borrow_mut()
              .retain(|_webview_id, webview| webview.strong_count() > 0);
-     }
-
++    }
++
 +    fn start_shutting_down(&self) {
 +        if self.shutdown_state.get() != ShutdownState::NotShuttingDown {
 +            return;
@@ -284,15 +286,15 @@
 +        if let Err(payload) = revocation {
 +            std::panic::resume_unwind(payload);
 +        }
-+    }
-+
+     }
+
      fn finish_shutting_down(&self) {
-         debug!("Servo received message that Constellation shutdown is complete");
-         self.shutdown_state.set(ShutdownState::FinishedShuttingDown);
-@@ -811,15 +866,47 @@
+@@ -809,17 +864,49 @@
+             ConstellationToEmbedderMsg::AllowOpeningWebView(webview_id, response_sender) => {
+                 if let Some(webview) = self.get_webview_handle(webview_id) {
                      webview.request_create_new(response_sender);
-                 }
-             },
++                }
++            },
 +            ConstellationToEmbedderMsg::DocumentLifecycle(webview_id, event) => {
 +                // Queued activation/readiness messages cannot reactivate a stopped engine.
 +                if self.shutdown_state.get() != ShutdownState::NotShuttingDown {
@@ -309,9 +311,9 @@
 +                    crate::javascript_evaluator::attempt_revocation(&mut first_panic, || {
 +                        webview.delegate().notify_document_lifecycle(webview, event);
 +                    });
-+                }
+                 }
 +                crate::javascript_evaluator::deliver_revoked(first_panic, callbacks);
-+            },
+             },
 +            ConstellationToEmbedderMsg::FrameFailure(webview_id, failure) => {
 +                // A stopped engine has revoked every view, so no notice may claim live scope.
 +                if self.shutdown_state.get() != ShutdownState::NotShuttingDown {
@@ -431,13 +433,13 @@
      }
  }
 
-@@ -733,8 +744,434 @@
+@@ -733,10 +744,459 @@
          script: T,
          callback: impl FnOnce(Result<JSValue, JavaScriptEvaluationError>) + 'static,
      ) {
 -        self.servo().javascript_evaluator_mut().evaluate(
 +        self.servo().evaluate_javascript(
-             self.id(),
++            self.id(),
 +            None,
 +            script.to_string(),
 +            Box::new(move |result| callback(result.map(|result| result.value))),
@@ -521,6 +523,29 @@
 +        );
 +        let Ok(reply) = reply.try_recv_timeout(std::time::Duration::from_secs(5)) else {
 +            panic!("Constellation did not acknowledge the pending frame crash probe");
++        };
++        reply
++    }
++
++    /// Experimental instrumentation: unwind the script thread of the current pipeline of the
++    /// given child browsing context, whether or not its parent document is active. Returns
++    /// `None` without such a context. Otherwise returns whether that frame runs in an event
++    /// loop other than the active top-level document's.
++    #[doc(hidden)]
++    pub fn crash_child_frame_script_thread_for_document_scope_probe(
++        &self,
++        browsing_context_id: servo_base::id::BrowsingContextId,
++    ) -> Option<bool> {
++        let (sent, reply) = servo_base::generic_channel::channel().unwrap();
++        self.servo().constellation_proxy().send(
++            EmbedderToConstellationMessage::CrashChildFrameScriptThreadForDocumentScopeProbe(
++                self.id(),
++                browsing_context_id,
++                sent,
++            ),
++        );
++        let Ok(reply) = reply.try_recv_timeout(std::time::Duration::from_secs(5)) else {
++            panic!("Constellation did not acknowledge the child frame crash probe");
 +        };
 +        reply
 +    }
@@ -814,10 +839,10 @@
 +        callback: impl FnOnce(Result<DocumentJavaScriptResult, JavaScriptEvaluationError>) + 'static,
 +    ) -> Option<JavaScriptEvaluationId> {
 +        self.servo().evaluate_javascript(
-+            self.id(),
+             self.id(),
 +            Some(expected_document),
-+            script.to_string(),
-+            Box::new(callback),
+             script.to_string(),
+             Box::new(callback),
 +        )
 +    }
 +
@@ -864,9 +889,11 @@
 +        self.servo().evaluate_javascript(
 +            self.id(),
 +            Some(expected_document),
-             script.to_string(),
-             Box::new(callback),
++            script.to_string(),
++            Box::new(callback),
          );
+     }
+
 --- a/servo/webview_delegate.rs
 +++ b/servo/webview_delegate.rs
 @@ -8,11 +8,12 @@
@@ -923,11 +950,10 @@
      JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
      MediaSessionEvent, MediaSessionPlaybackState, MouseButtonAction, MouseButtonEvent,
      NewWebViewDetails, PaintHitTestResult, Theme, ViewportDetails, WakeLockDelegate, WakeLockType,
-@@ -189,6 +191,30 @@
- use crate::pipeline::Pipeline;
+@@ -190,6 +192,30 @@
  use crate::serviceworker::ServiceWorkerUnprivilegedContent;
  use crate::session_history::{NeedsToReload, SessionHistoryChange, SessionHistoryDiff};
-+
+
 +/// Experimental S1 record of a failed child frame in a view that keeps its document.
 +struct ContainedFrame {
 +    webview_id: WebViewId,
@@ -951,9 +977,10 @@
 +    /// still holds its load blocker for that pipeline.
 +    load_pending: bool,
 +}
-
++
  struct PendingApprovalNavigation {
      load_data: LoadData,
+     history_behaviour: NavigationHistoryBehavior,
 @@ -346,6 +372,12 @@
 
      /// Bookkeeping data for all webviews in the constellation.
@@ -1034,7 +1061,7 @@
                  );
              },
              // Create a new top level browsing context. Will use response_chan to return
-@@ -1342,6 +1402,296 @@
+@@ -1342,6 +1402,320 @@
                  self.handle_new_top_level_browsing_context(url, new_webview_details);
              },
              // Close a top level browsing context.
@@ -1317,6 +1344,30 @@
 +                });
 +                let _ = sent.send(reply);
 +            }
++            EmbedderToConstellationMessage::CrashChildFrameScriptThreadForDocumentScopeProbe(
++                webview_id,
++                browsing_context_id,
++                sent,
++            ) => {
++                let active = self
++                    .browsing_contexts
++                    .get(&BrowsingContextId::from(webview_id))
++                    .and_then(|context| self.pipelines.get(&context.pipeline_id))
++                    .map(|pipeline| pipeline.event_loop.id());
++                let reply = self
++                    .browsing_contexts
++                    .get(&browsing_context_id)
++                    .filter(|context| context.webview_id == webview_id)
++                    .and_then(|context| self.pipelines.get(&context.pipeline_id))
++                    .and_then(|pipeline| {
++                        pipeline
++                            .event_loop
++                            .send(ScriptThreadMessage::CrashForDocumentScopeProbe(pipeline.id))
++                            .ok()
++                            .map(|_| active != Some(pipeline.event_loop.id()))
++                    });
++                let _ = sent.send(reply);
++            }
 +            EmbedderToConstellationMessage::CrashConstellationForDocumentScopeProbe => {
 +                // No constellation code reports this unwind. The embedder only observes disconnection.
 +                panic!("S1 probe constellation panic");
@@ -1331,7 +1382,7 @@
              EmbedderToConstellationMessage::CloseWebView(webview_id) => {
                  self.handle_close_top_level_browsing_context(webview_id);
              },
-@@ -1408,10 +1758,18 @@
+@@ -1408,10 +1782,18 @@
              EmbedderToConstellationMessage::EvaluateJavaScript(
                  webview_id,
                  evaluation_id,
@@ -1352,7 +1403,7 @@
              EmbedderToConstellationMessage::CreateMemoryReport(sender) => {
                  self.mem_profiler_chan.send(ProfilerMsg::Report(sender));
              },
-@@ -1576,6 +1934,8 @@
+@@ -1576,6 +1958,8 @@
          &mut self,
          webview_id: WebViewId,
          evaluation_id: JavaScriptEvaluationId,
@@ -1361,7 +1412,7 @@
          script: String,
      ) {
          let browsing_context_id = BrowsingContextId::from(webview_id);
-@@ -1591,12 +1951,22 @@
+@@ -1591,12 +1975,22 @@
              return;
          };
 
@@ -1384,7 +1435,7 @@
                  script,
              ))
              .is_err()
-@@ -1795,8 +2165,37 @@
+@@ -1795,8 +2189,37 @@
                  self.handle_joint_session_history_length(webview_id, response_sender);
              },
              // Notification that the new document is ready to become active
@@ -1423,7 +1474,7 @@
              },
              // Update pipeline url after redirections
              ScriptToConstellationMessage::SetFinalUrl(final_url) => {
-@@ -2025,6 +2424,20 @@
+@@ -2025,6 +2448,20 @@
                      .send(mem::ProfilerMsg::Report(sender));
              },
              ScriptToConstellationMessage::FinishJavaScriptEvaluation(evaluation_id, result) => {
@@ -1444,7 +1495,7 @@
                  self.handle_finish_javascript_evaluation(evaluation_id, result)
              },
              ScriptToConstellationMessage::ForwardKeyboardScroll(pipeline_id, scroll) => {
-@@ -2569,7 +2982,7 @@
+@@ -2569,7 +3006,7 @@
 
                      if let Ok(process) = content.spawn_multiprocess() {
                          let crossbeam_receiver = receiver.route_preserving_errors();
@@ -1453,7 +1504,7 @@
                      } else {
                          return warn!("Failed to spawn process for SW manager.");
                      }
-@@ -2968,10 +3381,20 @@
+@@ -2968,10 +3405,20 @@
      fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
          debug!("{}: Exited", pipeline_id);
          self.remove_worker_animation_frame_providers_for_pipeline(pipeline_id);
@@ -1474,10 +1525,12 @@
 
          // Clean up any registered interests for this pipeline.
          self.pipeline_interests.retain(|_, set| {
-@@ -2989,6 +3412,34 @@
+@@ -2987,6 +3434,34 @@
+             pipeline.id,
+             exit_source,
          ));
-     }
-
++    }
++
 +    /// A lifeline error must revoke scope even if the host sends no more work.
 +    #[cfg(feature = "multiprocess")]
 +    fn handle_content_process_disconnected(&mut self, id: ScriptEventLoopId) {
@@ -1504,12 +1557,10 @@
 +                self.handle_pipeline_exited(id, PipelineExitSource::all());
 +            }
 +        }
-+    }
-+
+     }
+
      #[servo_tracing::instrument(skip_all)]
-     fn handle_send_error(&mut self, pipeline_id: PipelineId, error: SendError) {
-         error!("Error sending message to {pipeline_id:?}: {error}",);
-@@ -2997,13 +3448,19 @@
+@@ -2997,13 +3472,19 @@
          let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
              return;
          };
@@ -1534,7 +1585,7 @@
      }
 
      #[servo_tracing::instrument(skip_all)]
-@@ -3024,17 +3481,44 @@
+@@ -3024,17 +3505,44 @@
              return;
          };
          debug!("Panic handler for {event_loop_id:?}: {reason:?}",);
@@ -1581,7 +1632,7 @@
              self.handle_panic_in_webview(webview_id, &reason, &backtrace);
          }
 
-@@ -3050,15 +3534,533 @@
+@@ -3050,15 +3558,533 @@
              // confirmation from the event loop.
              self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
          }
@@ -1673,8 +1724,8 @@
 +                TargetSnapshotParams::default(),
 +            ));
 +        }
-+    }
-+
+     }
+
 +    /// Experimental S1 helper: the path from the top-level document that contains a frame tree
 +    /// down to one frame. The root document may be an inactive back or forward entry, so it is
 +    /// not the view's active document. Its identity is the last one that the engine issued
@@ -1954,8 +2005,8 @@
 +            load_data.headers.remove("content-type");
 +        }
 +        load_data
-     }
-
++    }
++
 +    /// Experimental S1 helper: the history documents of a browsing context whose reload data
 +    /// keeps a `javascript:` URL result.
 +    fn javascript_url_documents(
@@ -2115,7 +2166,7 @@
              .send(ConstellationToEmbedderMsg::Panic(
                  webview_id,
                  reason.clone(),
-@@ -3104,7 +4106,8 @@
+@@ -3104,7 +4130,8 @@
                      .unwrap_or_else(|| reason.clone()),
              ),
              creation_sandboxing_flag_set: SandboxingFlagSet::all(),
@@ -2125,7 +2176,7 @@
          };
 
          let is_private = false;
-@@ -3402,6 +4405,11 @@
+@@ -3402,6 +4429,11 @@
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
          debug!("{webview_id}: Closing");
@@ -2137,7 +2188,7 @@
          let browsing_context_id = BrowsingContextId::from(webview_id);
          // Step 5. Remove traversable from the user agent's top-level traversable set.
          let browsing_context =
-@@ -3471,7 +4479,7 @@
+@@ -3471,7 +4503,7 @@
      fn handle_finish_javascript_evaluation(
          &mut self,
          evaluation_id: JavaScriptEvaluationId,
@@ -2146,7 +2197,7 @@
      ) {
          self.constellation_to_embedder_proxy.send(
              ConstellationToEmbedderMsg::FinishJavaScriptEvaluation(evaluation_id, result),
-@@ -3707,6 +4715,10 @@
+@@ -3707,6 +4739,10 @@
              opener_pipeline_id,
              response_sender,
          } = load_info;
@@ -2157,20 +2208,111 @@
 
          let Some((webview_id_sender, webview_id_receiver)) = generic_channel::channel() else {
              warn!("Failed to create channel");
-@@ -3779,6 +4791,8 @@
-             new_browsing_context_id,
+@@ -3780,6 +4816,8 @@
              user_content_manager_id,
          );
-+
-+        new_webview.popup_sandboxing_flag_set = popup_sandboxing_flag_set;
 
++        new_webview.popup_sandboxing_flag_set = popup_sandboxing_flag_set;
++
          // Inherit the opener's theme, which is also what script does. This
          // ensures that the two states are in sync.
-@@ -4738,6 +5752,15 @@
-                 let opener = match self.pipelines.get(&old_pipeline_id) {
+         let opener_theme = self
+@@ -4597,7 +5635,8 @@
+             }
+         }
+
+-        let pipelines_awaiting_activation: FxHashSet<_> = browsing_context_changes
++        let activated_contexts: Vec<_> = browsing_context_changes.keys().copied().collect();
++        let mut pipelines_awaiting_activation: FxHashSet<_> = browsing_context_changes
+             .drain()
+             .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
+                 if let NeedsToReload::Yes(pipeline_id, ref mut load_data) = pipeline_reloader &&
+@@ -4611,6 +5650,81 @@
+                 )
+             })
+             .collect();
++        // Experimental S1 change: a frame whose error page failed while its parent was
++        // inactive has its entry marked in `failed_frame_pages`, but no history diff names
++        // it, so this traversal would leave its browsing context on the closed error page.
++        // Rebuild such a frame only when this traversal reactivates an ancestor in place:
++        // the ancestor pipeline must still be the current pipeline of its browsing context,
++        // so a traversal to a different document in the same top-level context does not
++        // rebuild a frame whose parent is still inactive. The pending change removes the
++        // mark when the rebuilt pipeline activates. Do not rebuild a frame that this
++        // traversal already activates, or that has a pending change, or whose ancestor
++        // has a pending change: a second pipeline would compete with the one under way,
++        // and a frame rebuilt under a parent that is itself reloading would name a
++        // parent pipeline that is about to close (closing it closes child contexts and
++        // drops the mark).
++        for (browsing_context_id, (pipeline_id, load_data)) in
++            std::mem::take(&mut self.failed_frame_pages)
++        {
++            let mut rebuild = false;
++            if let Some(context) = self.browsing_contexts.get(&browsing_context_id) {
++                if context.webview_id == webview_id && context.pipeline_id == pipeline_id {
++                    let mut ancestor = context.parent_pipeline_id;
++                    let mut descendant = false;
++                    let mut ancestors_live = true;
++                    while let Some(parent_pipeline_id) = ancestor {
++                        let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id)
++                        else {
++                            ancestors_live = false;
++                            break;
++                        };
++                        if self
++                            .browsing_contexts
++                            .get(&parent_pipeline.browsing_context_id)
++                            .is_none_or(|parent| parent.pipeline_id != parent_pipeline_id)
++                        {
++                            ancestors_live = false;
++                            break;
++                        }
++                        if self.webviews.get(&webview_id).is_some_and(|webview| {
++                            webview.pending_changes.iter().any(|change| {
++                                change.browsing_context_id
++                                    == parent_pipeline.browsing_context_id
++                            })
++                        }) {
++                            ancestors_live = false;
++                            break;
++                        }
++                        descendant |=
++                            activated_contexts.contains(&parent_pipeline.browsing_context_id);
++                        ancestor = self
++                            .browsing_contexts
++                            .get(&parent_pipeline.browsing_context_id)
++                            .and_then(|parent| parent.parent_pipeline_id);
++                    }
++                    let frame_pending = self.webviews.get(&webview_id).is_some_and(|webview| {
++                        webview.pending_changes.iter().any(|change| {
++                            change.browsing_context_id == browsing_context_id
++                        })
++                    });
++                    rebuild = descendant
++                        && ancestors_live
++                        && !activated_contexts.contains(&browsing_context_id)
++                        && !frame_pending;
++                }
++            }
++            if rebuild {
++                if let Some(new_pipeline_id) = self.activate_history_entry_in_browsing_context(
++                    browsing_context_id,
++                    NeedsToReload::Yes(pipeline_id, load_data),
++                ) {
++                    pipelines_awaiting_activation.insert(new_pipeline_id);
++                }
++            } else {
++                self.failed_frame_pages
++                    .insert(browsing_context_id, (pipeline_id, load_data));
++            }
++        }
+
+         for (pipeline_id, (history_state_id, url)) in pipeline_changes.drain() {
+             self.update_pipeline_history_state(pipeline_id, history_state_id, url);
+@@ -4739,6 +5853,15 @@
                      Some(pipeline) => pipeline.opener,
                      None => None,
-+                };
+                 };
 +                // Experimental S1: crash recovery and document discard close a pipeline that
 +                // history keeps, so the rebuilt entry must keep its own sandboxing: a popup's
 +                // inherited flags, or the flags of a frame's sandbox attribute.
@@ -2179,10 +2321,11 @@
 +                        .target_snapshot_sandboxing_flag_set
 +                        .unwrap_or(SandboxingFlagSet::empty()),
 +                    ..TargetSnapshotParams::default()
-                 };
++                };
                  let new_pipeline_id = PipelineId::new();
                  self.new_pipeline(
-@@ -4752,7 +5775,7 @@
+                     new_pipeline_id,
+@@ -4752,7 +5875,7 @@
                      // TODO(jdm): We need to store the original target snapshot params
                      // with the pipeline when it's created, so we can support reloading
                      // a discarded document properly.
@@ -2191,7 +2334,7 @@
                      None,
                  );
 
-@@ -4947,6 +5970,37 @@
+@@ -4947,6 +6070,37 @@
                  return warn!("{}: Got reload event after closure", browsing_context_id);
              },
          };
@@ -2229,7 +2372,7 @@
          self.send_message_to_pipeline(
              pipeline_id,
              ScriptThreadMessage::Reload(pipeline_id),
-@@ -5522,6 +6576,15 @@
+@@ -5522,6 +6676,15 @@
                  self.update_activity(change.new_pipeline_id);
              },
              Some(old_pipeline_id) => {
@@ -2245,7 +2388,7 @@
                  // Deactivate the old pipeline, and activate the new one.
                  let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
                      change.replace
-@@ -5539,7 +6602,7 @@
+@@ -5539,7 +6702,7 @@
                      let diff = SessionHistoryDiff::BrowsingContext {
                          browsing_context_id: change.browsing_context_id,
                          new_reloader: NeedsToReload::No(change.new_pipeline_id),
@@ -2254,7 +2397,7 @@
                      };
 
                      let mut pipelines_to_close = vec![];
-@@ -5698,7 +6761,7 @@
+@@ -5698,7 +6861,7 @@
                  continue;
              };
 
@@ -2263,10 +2406,12 @@
              self.close_pipeline(
                  evicted_id,
                  DiscardBrowsingContext::No,
-@@ -5840,10 +6903,65 @@
+@@ -5838,12 +7001,67 @@
+                 }
+             }
          }
-     }
-
++    }
++
 +    /// Experimental probe target: the newest top-level pipeline that has not activated a document.
 +    fn pending_top_level_pipeline(&self, webview_id: WebViewId) -> Option<&Pipeline> {
 +        let top = BrowsingContextId::from(webview_id);
@@ -2310,8 +2455,8 @@
 +            .browsing_contexts
 +            .get(&BrowsingContextId::from(webview_id))?;
 +        self.document_identities.get(&context.pipeline_id).copied()
-+    }
-+
+     }
+
      /// Update the current activity of a pipeline.
      #[servo_tracing::instrument(skip_all)]
      fn update_activity(&self, pipeline_id: PipelineId) {
@@ -2329,7 +2474,7 @@
      }
 
      /// Handle updating the size of a browsing context.
-@@ -5954,6 +7072,7 @@
+@@ -5954,6 +7172,7 @@
          exit_mode: ExitPipelineMode,
      ) -> Option<BrowsingContext> {
          debug!("{}: Closing", browsing_context_id);
@@ -2337,7 +2482,7 @@
 
          self.close_browsing_context_children(
              webview_id,
-@@ -6059,7 +7178,7 @@
+@@ -6059,7 +7278,7 @@
              Some(webview) => {
                  webview.session_history.replace_reloader(
                      NeedsToReload::No(pipeline_id),
@@ -2408,7 +2553,7 @@
      /// Whether or not to allow a pipeline to load a url.
 --- a/servo-constellation/tracing.rs
 +++ b/servo-constellation/tracing.rs
-@@ -61,6 +61,54 @@
+@@ -61,6 +61,57 @@
                  Self::LogEntry(..) => target!("LogEntry"),
                  Self::NewWebView(..) => target!("NewWebView"),
                  Self::CloseWebView(..) => target!("CloseWebView"),
@@ -2423,6 +2568,9 @@
 +                }
 +                Self::CrashPendingFrameScriptThreadForDocumentScopeProbe(..) => {
 +                    target!("CrashPendingFrameScriptThreadForDocumentScopeProbe")
++                }
++                Self::CrashChildFrameScriptThreadForDocumentScopeProbe(..) => {
++                    target!("CrashChildFrameScriptThreadForDocumentScopeProbe")
 +                }
 +                Self::CrashForDocumentScopeProbe(..) => target!("CrashForDocumentScopeProbe"),
 +                Self::CrashConstellationForDocumentScopeProbe => {
@@ -2463,7 +2611,7 @@
                  Self::SetWebViewHasSystemFocus(..) => target!("SetWebViewHasSystemFocus"),
                  Self::ForwardInputEvent(_webview_id, event, ..) => event.log_target(),
                  Self::RefreshCursor(..) => target!("RefreshCursor"),
-@@ -181,7 +229,8 @@
+@@ -181,7 +232,8 @@
                  Self::ScriptLoadedURLInIFrame(..) => target!("ScriptLoadedURLInIFrame"),
                  Self::ScriptNewIFrame(..) => target!("ScriptNewIFrame"),
                  Self::CreateAuxiliaryWebView(..) => target!("ScriptNewAuxiliary"),
@@ -2500,7 +2648,7 @@
      /// Destination, used for CSP checks
      pub destination: Destination,
      /// The "creation sandboxing flag set" that this Pipeline should use when it is created.
-@@ -178,6 +182,8 @@
+@@ -178,6 +185,8 @@
              srcdoc: String::new(),
              inherited_secure_context,
              crash: None,
@@ -2509,7 +2657,7 @@
              inherited_insecure_requests_policy,
              has_trustworthy_ancestor_origin,
              destination: Destination::Document,
-@@ -774,7 +779,9 @@
+@@ -774,7 +783,9 @@
      /// Script has opened a new auxiliary browsing context.
      CreateAuxiliaryWebView(AuxiliaryWebViewCreationRequest),
      /// Mark a new document as active
@@ -2520,7 +2668,7 @@
      /// Update the pipeline Url, which can change after redirections.
      SetFinalUrl(ServoUrl),
      /// A log entry, with the top-level browsing context id and thread name
-@@ -810,7 +817,7 @@
+@@ -810,7 +821,7 @@
      /// Return the result of the evaluated JavaScript with the given [`JavaScriptEvaluationId`].
      FinishJavaScriptEvaluation(
          JavaScriptEvaluationId,
@@ -2544,16 +2692,20 @@
  };
  pub use from_script_message::*;
  use malloc_size_of_derive::MallocSizeOf;
-@@ -30,7 +30,7 @@
+@@ -30,8 +30,10 @@
  use profile_traits::mem::MemoryReportResult;
  use rustc_hash::FxHashMap;
  use serde::{Deserialize, Serialize};
 -use servo_base::generic_channel::GenericCallback;
+-use servo_base::id::{LCPCandidateID, MessagePortId, PipelineId, ScriptEventLoopId, WebViewId};
 +use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender};
- use servo_base::id::{LCPCandidateID, MessagePortId, PipelineId, ScriptEventLoopId, WebViewId};
++use servo_base::id::{
++    BrowsingContextId, LCPCandidateID, MessagePortId, PipelineId, ScriptEventLoopId, WebViewId,
++};
  use servo_config::prefs::PrefValue;
  use servo_url::{ImmutableOrigin, ServoUrl};
-@@ -72,6 +72,90 @@
+ pub use structured_data::*;
+@@ -72,6 +74,99 @@
      NewWebView(ServoUrl, NewWebViewDetails),
      /// Close a top level browsing context.
      CloseWebView(WebViewId),
@@ -2573,6 +2725,15 @@
 +    /// child frame in this view. The reply is `None` without such a pipeline. Otherwise it reports
 +    /// whether that pipeline runs in an event loop other than the active top-level document's.
 +    CrashPendingFrameScriptThreadForDocumentScopeProbe(WebViewId, GenericSender<Option<bool>>),
++    /// Experimental failure injection into the script thread of the current pipeline of the
++    /// given child browsing context, whether or not its parent document is active. The reply
++    /// is `None` without such a context. Otherwise it reports whether the frame runs in an
++    /// event loop other than the active top-level document's.
++    CrashChildFrameScriptThreadForDocumentScopeProbe(
++        WebViewId,
++        BrowsingContextId,
++        GenericSender<Option<bool>>,
++    ),
 +    /// Experimental failure injection that unwinds the constellation thread itself.
 +    CrashConstellationForDocumentScopeProbe,
 +    /// Experimental process exit or kill barrier. This never runs in single-process mode.
@@ -2644,7 +2805,7 @@
      /// Set whether a WebView has system focus. This corresponds to the [HTML
      /// specification's] concept of "system focus" and is distinct from the browsing
      /// context or element that has focus within the WebView.
-@@ -97,7 +181,13 @@
+@@ -97,7 +192,13 @@
      PaintMetric(PipelineId, PaintMetricEvent),
      /// Evaluate a JavaScript string in the context of a `WebView`. When execution is complete or an
      /// error is encountered, a correpsonding message will be sent to the embedding layer.
@@ -2661,10 +2822,11 @@
      /// Sends the generated image key to the image cache associated with this pipeline.
 --- a/servo-embedder-traits/lib.rs
 +++ b/servo-embedder-traits/lib.rs
-@@ -1033,6 +1033,132 @@
+@@ -1032,7 +1032,133 @@
+ /// evaluation from the embedding layer to the script layer and then back.
  #[derive(Clone, Copy, Deserialize, Eq, Hash, PartialEq, Serialize)]
  pub struct JavaScriptEvaluationId(pub usize);
-
++
 +/// Engine identity for one document incarnation. This is scope, not an authority grant.
 +/// Same-document URL changes preserve it. Document replacement and successful
 +/// document.open() and top-document reactivation reset it. Lifecycle snapshots revoke host generations.
@@ -2740,7 +2902,7 @@
 +    /// the same frame and pipeline as `browsing_context_id` and `pipeline_id`.
 +    pub path: FramePath,
 +}
-+
+
 +/// Experimental S1 location of a frame: the top-level document that contains the frame tree,
 +/// then each frame from that document down to the frame. It is plain data for the host to map
 +/// into its own model. It grants no scope, and it never revokes or replaces anything.
@@ -2852,18 +3014,20 @@
      /// <https://html.spec.whatwg.org/multipage/#concept-document-about-base-url>
      #[no_trace]
      about_base_url: DomRefCell<Option<ServoUrl>>,
-@@ -1050,6 +1063,21 @@
-         self.content_type.matches(APPLICATION, "xhtml+xml")
-     }
+@@ -1048,8 +1061,23 @@
 
+     pub(crate) fn is_xhtml_document(&self) -> bool {
+         self.content_type.matches(APPLICATION, "xhtml+xml")
++    }
++
 +    /// Identity for embedder evaluation scope, independent of page-controlled state.
 +    pub(crate) fn evaluation_identity(&self) -> DocumentIdentity {
 +        DocumentIdentity::new(
 +            self.window().pipeline_id(),
 +            self.evaluation_incarnation.get(),
 +        )
-+    }
-+
+     }
+
 +    fn notify_document_lifecycle(&self, event: DocumentLifecycle) {
 +        if self.window().is_top_level() {
 +            self.window()
@@ -2916,18 +3080,18 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
-@@ -6873,6 +6915,11 @@
+@@ -6872,6 +6914,11 @@
+         if self.window.Document() == DomRoot::from_ref(self) {
              self.window.upcast::<EventTarget>().remove_all_listeners(cx);
          }
-
++
 +        // Invalidate references before clearing the DOM, including reentrant callbacks.
 +        self.evaluation_incarnation
 +            .set(next_evaluation_incarnation());
 +        self.notify_document_lifecycle(DocumentLifecycle::Active(Some(self.evaluation_identity())));
-+
+
          // Step 11. Replace all with null within document.
          Node::replace_all(cx, None, self.upcast::<Node>());
-
 --- a/servo-script/event_loop/script_thread.rs
 +++ b/servo-script/event_loop/script_thread.rs
 @@ -25,8 +25,8 @@
@@ -2962,25 +3126,24 @@
  use servo_base::id::{
      BrowsingContextId, HistoryStateId, PipelineId, PipelineNamespace, ScriptEventLoopId, WebViewId,
  };
-@@ -321,6 +321,10 @@
+@@ -320,6 +320,10 @@
+     background_hang_monitor: Box<dyn BackgroundHangMonitor>,
      /// A flag set to `true` by the BHM on exit, and checked from within the interrupt handler.
      closing: Arc<AtomicBool>,
-
++
 +    /// Experimental S1 instrumentation, created by the first embedder evaluation.
 +    #[no_trace]
 +    evaluation_interrupt: RefCell<Option<EvaluationInterrupt>>,
-+
+
      /// A [`TimerScheduler`] used to schedule timers for this [`ScriptThread`]. Timers are handled
      /// in the [`ScriptThread`] event loop.
-     #[no_trace]
-@@ -441,8 +445,95 @@
+@@ -441,10 +445,97 @@
      let res = ScriptThread::can_continue_running();
      if !res {
          ScriptThread::prepare_for_shutdown();
--    }
--    res
 +        return res;
-+    }
+     }
+-    res
 +    // Uncatchable termination of the active embedder evaluation only. The thread,
 +    // its other documents, and later tasks keep running.
 +    !ScriptThread::active_evaluation_interrupted()
@@ -3038,8 +3201,8 @@
 +            state.interrupted = false;
 +        }
 +    }
-+}
-+
+ }
+
 +fn watch_evaluations(
 +    state: Arc<Mutex<EvaluationInterruptState>>,
 +    requests: crossbeam_channel::Receiver<(JavaScriptEvaluationId, GenericReceiver<()>)>,
@@ -3068,9 +3231,11 @@
 +            }
 +        }
 +    }
- }
-
++}
++
  /// In the event of thread panic, all data on the stack runs its destructor. However, there
+ /// are no reachable, owning pointers to the DOM memory, so it never gets freed by default
+ /// when the script thread fails. The ScriptMemoryFailsafe uses the destructor bomb pattern
 @@ -559,6 +650,60 @@
          with_script_thread(|script_thread| script_thread.can_continue_running_inner())
      }
@@ -3205,7 +3370,7 @@
                  window.set_up_a_window_environment_settings_object(
                      self.layout_factory.create(layout_config),
                      creation_url,
-@@ -3766,10 +3945,22 @@
+@@ -3766,9 +3945,21 @@
              .send((
                  webview_id,
                  incomplete.pipeline_id,
@@ -3213,7 +3378,7 @@
 +                ScriptToConstellationMessage::ActivateDocument(document.evaluation_identity()),
              ))
              .unwrap();
-
++
 +        // Experimental S1 change: the old document is detached from its window, so the script
 +        // thread can no longer find it. The constellation keeps its entry for reload instead:
 +        // back rebuilds an empty `about:blank` from the entry's load data. The message follows
@@ -3225,10 +3390,9 @@
 +                ScriptToConstellationMessage::DiscardDocument,
 +            ));
 +        }
-+
+
          // Notify devtools that a new script global exists.
          let incomplete_browsing_context_id: BrowsingContextId = webview_id.into();
-         let is_top_level_global = incomplete_browsing_context_id == incomplete.browsing_context_id;
 @@ -4084,12 +4275,24 @@
          };
 
@@ -3266,10 +3430,11 @@
          script: String,
          cx: &mut js::context::JSContext,
      ) {
-@@ -4537,10 +4742,42 @@
+@@ -4536,11 +4741,43 @@
+             ));
              return;
          };
-
++
 +        // The host closes the permit when a callback is cancelled or revoked. Check on
 +        // the script thread rather than queueing a cancellation behind the work itself.
 +        if !matches!(cancellation.try_recv(), Err(TryReceiveError::Empty)) {
@@ -3298,7 +3463,7 @@
 +            ));
 +            return;
 +        }
-+
+
          let global_scope = window.as_global_scope();
          let mut realm = enter_auto_realm(cx, global_scope);
          let cx = &mut realm.current_realm();
@@ -3568,10 +3733,12 @@
          Some(response) => response,
 --- a/servo-constellation/session_history.rs
 +++ b/servo-constellation/session_history.rs
-@@ -104,6 +104,82 @@
+@@ -102,7 +102,83 @@
+                 ..
+             } => *browsing_context_id != context_id,
              _ => true,
-         });
-     }
++        });
++    }
 +
 +    /// Experimental S1 change: remove the entries in which `browsing_context_id` shows the
 +    /// document of `pipeline_id`, unless the current entry shows it. A diff between those
@@ -3616,7 +3783,7 @@
 +        let old = enters.and_then(|index| match &diffs[index] {
 +            SessionHistoryDiff::BrowsingContext { old_reloader, .. } => Some(old_reloader.clone()),
 +            _ => None,
-+        });
+         });
 +        let mut kept = Vec::with_capacity(diffs.len());
 +        let mut new_current = current;
 +        for (index, mut diff) in diffs.drain(..).enumerate() {
@@ -3647,10 +3814,9 @@
 +        self.future.reverse();
 +        self.past = kept;
 +        removable
-+    }
+     }
  }
 
- /// Represents a pending change in a session history, that will be applied
 --- a/servo/lib.rs
 +++ b/servo/lib.rs
 @@ -86,7 +86,8 @@

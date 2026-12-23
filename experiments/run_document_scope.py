@@ -88,7 +88,8 @@ FRAME_CASES = FRAME_CORE_CASES | FRAME_JAVASCRIPT_URL_CASES
 FRAME_PATH_CORE_CASES = {
     "frame-siblings-failure", "frame-nested-failure",
     "frame-nested-cross-failure", "frame-in-healthy-frame-failure",
-    "frame-inactive-parent-failure", "frame-future-parent-failure",
+    "frame-inactive-parent-failure", "frame-inactive-parent-error-page-failure",
+    "frame-future-parent-failure",
     "frame-child-navigation-failure",
     "frame-child-same-site-navigation-failure", "frame-traversal-failure",
     "frame-view-crash-history", "frame-three-step-path-failure",

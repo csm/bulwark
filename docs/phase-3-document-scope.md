@@ -1504,6 +1504,64 @@ Back then restores the first document with a fresh identity, which differs from 
 The first negative control in the [local evidence](#local-evidence) makes the crash navigation skip frames whose parent is not the active document.
 The case then fails, so it depends on the patch's handling of the inactive parent's frame.
 
+## Error page of a frame in an inactive parent
+
+The [failure of a frame's error page](#failure-of-a-frames-error-page) marks the
+frame's entry for reload in two places, but both serve a frame that next
+navigates. When the parent document is inactive, the frame cannot navigate,
+and back to the parent does not navigate it either: a top-level traversal
+drains only the top browsing context's diff, and the frame's current entry is
+in no diff, because the first failure's crash load replaced it. On the
+unchanged patch, back therefore reactivates the parent's live pipeline and
+leaves the frame's browsing context on the closed error page. The prediction
+was written before any edit, build, or run, and both modes confirmed it: after
+back, the frame was the closed error page pipeline, not live, with no crash
+details and no event loop.
+
+`frame-inactive-parent-error-page-failure` runs in `frame-paths-core` in both
+modes, with the script-thread probe only. It reuses the `Past` layout of
+`frame-inactive-parent-failure`. The error page's event loop is unregistered:
+its load data has every sandboxing flag, so a popup loading the same site
+cannot join it, and the frame probe reads only the active document's frames.
+A new probe by browsing context crashes the error page instead. The case
+requires the first failure and its notice as in the inactive parent case, then
+one more notice for the error page, with the inactive first document as the
+path root and `active` false, no crash load, and the active document
+unchanged. A third page then proves the rebuild waits for the parent: back
+to the second document leaves the frame on the closed error page, and only
+back to the first document rebuilds an error page: a new live pipeline, in a
+new event loop, with crash details starting with the failure's reason and
+load data for the frame's own URL with no result or header. The parent's
+load count after the rebuild is not asserted. Reload loads the child again,
+and a new URL recovers.
+
+The patch now rebuilds such a frame at traversal time. In
+`apply_session_history_traversal_request`, after the traversal's browsing
+context changes are activated, the constellation scans `failed_frame_pages`
+for a context that still has the stored pipeline as current, whose ancestor
+chain contains a browsing context this traversal activated, and whose every
+ancestor pipeline is still live *and still the current pipeline of its
+browsing context*, so a traversal to a different document in the same
+top-level context does not rebuild a frame whose parent is still inactive.
+It also skips a frame that this traversal already activates or that has a
+pending change, and an ancestor that has a pending change: a second
+pipeline would compete with the one under way, and a frame rebuilt under a
+parent that is itself reloading would name a parent pipeline that is about
+to close. Closing that parent closes its child contexts and drops the mark,
+so no mark is claimed to survive an ancestor rebuild. It activates the
+entry from the stored load data and waits for the new pipeline with the
+traversal. The pending change removes the mark when the new pipeline
+activates. No exit or kill variant is added; the process probes target the
+active document's frames.
+
+The negative control `inactive-error-page-not-rebuilt-on-back` disables the
+scan, and `inactive-error-page-rebuilt-while-parent-inactive` removes the
+current-pipeline check. The case then fails at "Back to the inactive parent
+did not rebuild an error page" and at "Back to the second document rebuilt
+the frame while its parent was still inactive" respectively, in both modes.
+The [evidence](../experiments/phase3/document-inactive-parent-error-page-evidence-2026-12-22.json)
+has the prediction, the unchanged-patch observation, and the runs.
+
 ## Navigation that a frame starts
 
 The [frame path audit](#frame-path-audit) starts a frame's navigation from the parent. This audit starts it from the child.
@@ -2010,7 +2068,7 @@ What the case can and cannot prove. The failure depends on a race: the probe is 
 
 The load count after back is not asserted. Before step 43, the cases failed the error page two or three times in turn and required a new error page each time (the baseline of step 41: no limit, each failure a notice and a new crash page, in a new event loop, with the frame's own URL in its load data). A step 41 scratch plain guard (no history mark) left the frame closed, and back returned to the closed pipeline with no error page. The step 43 control `error-page-entry-not-marked-for-reload` is that guard.
 
-Not covered: a failure of an error page before its load event in a layout other than `Initial`, or with an exit or kill probe, a nested frame's error page, a sandboxed frame (no layout, and no path reads a frame's `crash_reload_sandboxing_flag_set`), a failure of the rebuilt error page again (by source reading it takes the same guard), a healthy pending navigation at the time of the failure (left running, by source reading), and a frame whose parent document is inactive when its error page fails (by source reading, back to that parent reactivates a document whose frame stays closed with no error page, because the mark takes effect only when the frame itself navigates).
+Not covered: a failure of an error page before its load event in a layout other than `Initial`, or with an exit or kill probe, a nested frame's error page, a sandboxed frame (no layout, and no path reads a frame's `crash_reload_sandboxing_flag_set`), a failure of the rebuilt error page again (by source reading it takes the same guard), a healthy pending navigation at the time of the failure (left running, by source reading), and a frame whose ancestor itself rebuilds on traversal when its error page fails while inactive (the scan skips it while the ancestor has a pending change, and closing the old parent closes the child context and drops the mark; see [Error page of a frame in an inactive parent](#error-page-of-a-frame-in-an-inactive-parent)).
 
 Native runs, on one build (binary `9c88327b…`, fixture `411935dd…`, patch `1645a5aa…`): see the [evidence](../experiments/phase3/document-frame-error-page-guard-evidence-2026-12-17.json) for the direct runs, the runner repeats, the part times, and the controls.
 
@@ -3632,7 +3690,10 @@ The [evidence](../experiments/phase3/document-frame-sandboxed-discard-evidence-2
 
 ## Local evidence
 
-The [initial about:blank discard evidence](../experiments/phase3/document-initial-blank-discard-evidence-2026-12-17.json) records this checkpoint, from `5f8dc3f`. It implements the owner's 2026-12-17 decision that a popup's initial `about:blank` entry is discarded when a same-site load reuses its window, so back rebuilds an empty `about:blank`. The engine patch changed (hash `666e2d6a…`, was `1645a5aa…`): the script thread sends `DiscardDocument` for the reused window's old pipeline after the new pipeline's activation, for top-level browsing contexts. The fixture changed: `initial-blank-same-site-back` asserts the rebuild (with a cross-site contrast) and `inherited-sandbox-embedder-load` goes back twice for its blank sources. One control was added, `blank-reuse-keeps-entry` (28 in all, 106 runs). The runner and its tests did not change, and the counts stay 127 and 214. See [The discard](#the-discard-step-44).
+The [inactive-parent error page evidence](../experiments/phase3/document-inactive-parent-error-page-evidence-2026-12-22.json) records this checkpoint, from `f8c80fc`. It closes the gap left by step 43: a frame's error page fails while its parent document is inactive, and back to the parent must rebuild an error page. The prediction was written before any edit, build, or run, and the unchanged patch confirmed it in both modes: back restored the parent but left the frame on the closed error page pipeline (not live, no crash details, no event loop). The engine patch changed (hash `4b124243…`, was `666e2d6a…`): a by-browsing-context crash probe (instrumentation only), and a scan of `failed_frame_pages` in `apply_session_history_traversal_request` that rebuilds a marked frame only when this traversal reactivates an ancestor pipeline that is still the current pipeline of its browsing context, with no pending change for the frame or an ancestor. The fixture changed: one case, `frame-inactive-parent-error-page-failure`, in `frame-paths-core` in both modes, script-thread probe only, including a third page that must not rebuild the frame while its parent is still inactive; existing control diffs had their hunk headers rebased after patch regeneration, with no control edit text changed except the regenerated `inactive-error-page-not-rebuilt-on-back`. Two controls were added, `inactive-error-page-not-rebuilt-on-back` and `inactive-error-page-rebuilt-while-parent-inactive` (30 in all, 110 runs). The runner expects 128 cases in single-process mode and 215 in multiprocess mode. See [Error page of a frame in an inactive parent](#error-page-of-a-frame-in-an-inactive-parent).
+The native runs passed on the host in three repeats of each mode, on the final build, and in 10 direct runs of the new case in each mode. The full control mode passed 30 of 30 controls, 110 runs, exit 0. The 26 runner tests passed.
+
+The [initial about:blank discard evidence](../experiments/phase3/document-initial-blank-discard-evidence-2026-12-17.json) records the previous checkpoint, from `5f8dc3f`. It implements the owner's 2026-12-17 decision that a popup's initial `about:blank` entry is discarded when a same-site load reuses its window, so back rebuilds an empty `about:blank`. The engine patch changed (hash `666e2d6a…`, was `1645a5aa…`): the script thread sends `DiscardDocument` for the reused window's old pipeline after the new pipeline's activation, for top-level browsing contexts. The fixture changed: `initial-blank-same-site-back` asserts the rebuild (with a cross-site contrast) and `inherited-sandbox-embedder-load` goes back twice for its blank sources. One control was added, `blank-reuse-keeps-entry` (28 in all, 106 runs). The runner and its tests did not change, and the counts stay 127 and 214. See [The discard](#the-discard-step-44).
 The native runs passed on the host in three repeats of each mode, on the final build (binary `0702cc9e…`, fixture `025db1f1…`), and in direct runs. The full control mode passed 28 of 28 controls, 106 runs, exit 0, 25:55.69. The 26 runner tests passed.
 
 The previous checkpoint's [frame error page guard evidence](../experiments/phase3/document-frame-error-page-guard-evidence-2026-12-17.json) records the checkpoint from `1bb68e7`. It implements the owner's 2026-12-17 decision that recovery stops when a frame's error page fails. The engine patch changed (hash `1645a5aa…`, was `bb0ebd07…`): the notice, no crash load, the history entry marked for reload (with a new constellation field for the frame's current entry), and a release of the parent's load blocker. The fixture changed: the three `frame-error-page-failure` cases fail the error page once, and check the parent, a navigation by the parent, back over the closed entry, and forward. A fourth case, `frame-error-page-load-blocker`, fails the error page before its load event and requires the parent's load to complete. Three controls were added (27 in all). The runner expects 127 cases in single-process mode and 214 in multiprocess mode. See [Failure of a frame's error page](#failure-of-a-frames-error-page).

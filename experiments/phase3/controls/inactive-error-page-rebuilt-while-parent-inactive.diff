@@ -1,0 +1,17 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -5678,14 +5678,6 @@
+                             ancestors_live = false;
+                             break;
+                         };
+-                        if self
+-                            .browsing_contexts
+-                            .get(&parent_pipeline.browsing_context_id)
+-                            .is_none_or(|parent| parent.pipeline_id != parent_pipeline_id)
+-                        {
+-                            ancestors_live = false;
+-                            break;
+-                        }
+                         if self.webviews.get(&webview_id).is_some_and(|webview| {
+                             webview.pending_changes.iter().any(|change| {
+                                 change.browsing_context_id

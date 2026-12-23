@@ -1,6 +1,6 @@
 --- a/sources/servo-constellation/constellation.rs
 +++ b/sources/servo-constellation/constellation.rs
-@@ -3833,7 +3833,7 @@
+@@ -3857,7 +3857,7 @@
              // document's own diffs and those of frames inside it go with its entries.
              let frame = browsing_context_id != BrowsingContextId::from(webview_id);
              let nested = if javascript_url && frame {

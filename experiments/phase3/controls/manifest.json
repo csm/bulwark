@@ -1066,6 +1066,52 @@
           "after": "inherited-sandbox-csp-crash-reload"
         }
       ]
+    },
+    {
+      "id": "inactive-error-page-not-rebuilt-on-back",
+      "diff": "inactive-error-page-not-rebuilt-on-back.diff",
+      "steps": [
+        45
+      ],
+      "evidence": [
+        "document-inactive-parent-error-page-evidence-2026-12-22.json"
+      ],
+      "edit": "apply_session_history_traversal_request: the scan that rebuilds a frame whose error page failed while its parent was inactive never rebuilds, so back leaves the frame on the closed error page",
+      "runs": [
+        {
+          "part": "frame-paths-core",
+          "case": "frame-inactive-parent-error-page-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back to the inactive parent did not rebuild an error page"
+        }
+      ]
+    },
+    {
+      "id": "inactive-error-page-rebuilt-while-parent-inactive",
+      "diff": "inactive-error-page-rebuilt-while-parent-inactive.diff",
+      "steps": [
+        45
+      ],
+      "evidence": [
+        "document-inactive-parent-error-page-evidence-2026-12-22.json"
+      ],
+      "edit": "apply_session_history_traversal_request: the traversal scan no longer requires each ancestor pipeline to be the current pipeline of its browsing context, so back to an intermediate document rebuilds the frame while its parent is still inactive",
+      "runs": [
+        {
+          "part": "frame-paths-core",
+          "case": "frame-inactive-parent-error-page-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "Back to the second document rebuilt the frame while its parent was still inactive"
+        }
+      ]
     }
   ],
   "not_moved": [

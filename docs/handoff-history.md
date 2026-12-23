@@ -5,6 +5,31 @@ Completed rounds, newest first. Each entry preserves what left
 as required by the handoff-hygiene section of `AGENTS.md`.
 `docs/handoff.md` itself keeps only the most recent round.
 
+### 2026-12-22 — Step 45: inactive-parent error page rebuilt on back
+
+Added `frame-inactive-parent-error-page-failure` (frame-paths-core,
+both modes): the first failure gives the frame an error page while
+its parent is inactive, a new by-browsing-context crash probe fails
+that error page, and back must rebuild an error page. On the
+unchanged patch (probe only) the case failed at "Back to the
+inactive parent did not rebuild an error page" in both modes: the
+frame stayed on the closed error-page pipeline. Fixed by scanning
+`failed_frame_pages` in `apply_session_history_traversal_request`
+and rebuilding marked frames whose ancestor is reactivated in place
+with all ancestor pipelines live. Added the
+`inactive-error-page-not-rebuilt-on-back` control; rebased 18
+existing control diffs after patch regeneration. Counts: 128
+single-process / 215 multiprocess cases, 29 controls, 108 runs;
+patch hash `23594cfd…`.
+
+Verification: prediction written before any edit/build/run; case
+passed 10 of 10 isolated runs in each mode; three runner repeats
+per mode, 26 runner tests, full control mode 29 of 29, `rustfmt`,
+`clippy -D warnings`, `py_compile`, and `git diff --check` — all
+exit 0. Evidence:
+[document-inactive-parent-error-page-evidence-2026-12-22.json](../experiments/phase3/document-inactive-parent-error-page-evidence-2026-12-22.json).
+Head at time of writing: `f8c80fc` (step 45 uncommitted on top).
+
 ### 2026-12-20 — Handoff-hygiene rule
 
 Added a "Handoff hygiene" section to `AGENTS.md`: unless instructed
