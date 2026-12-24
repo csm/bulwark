@@ -6,10 +6,10 @@
   "baseline": {
     "head": "f8c80fc",
     "patch_sha256_before": "666e2d6a8aa98ec03e38a837e63bfbf27de82ea857a3ca25c93a1047f181f4ee",
-    "patch_sha256_after": "23594cfdc903b4ef27e669bdc4a8f42e02e2e5053399a4f0c5178b4464526719",
+    "patch_sha256_after": "4b1242436fee8f61c3b8e81471fe93947686de51c0f087f1176753e8bffad7df",
     "patch_changed": true,
-    "fixture_sha256": "e88b0634aa4b2db392d1e49599a3a4f6d18d00516b202cc6d79e1f4397ff28ba",
-    "binary_sha256": "526aa5a1c8e41c9850614e5617cfea557bf651e3594037eceb40366622e55f98"
+    "fixture_sha256": "1eb74341b1ac473f6f38b5bb94ae78cdd8d9a4df5564e73931e4422e2ae557a2",
+    "binary_sha256": "695a0cacb951e49c6764acdb2ef88ec1a724d84eb01cb0d242ddadd926bdca33"
   },
   "unchanged_patch_observation": {
     "build": "Probe only (no traversal fix): the new by-context crash probe, the new case, and the runner registration, on the unchanged patch plus instrumentation.",
@@ -19,14 +19,14 @@
   },
   "patch_change": {
     "probe": "EmbedderToConstellationMessage::CrashChildFrameScriptThreadForDocumentScopeProbe(WebViewId, BrowsingContextId, GenericSender<Option<bool>>), a handler in constellation.rs that crashes the current pipeline of the given browsing context of the view (whether or not its parent is active) and replies whether it runs in an event loop other than the active document's, a tracing arm, and WebView::crash_child_frame_script_thread_for_document_scope_probe. Instrumentation only; it sends the existing CrashForDocumentScopeProbe message.",
-    "fix": "apply_session_history_traversal_request (servo-constellation/constellation.rs only): after the traversal's browsing context changes are activated, scan failed_frame_pages for a context still current at the stored pipeline, whose ancestor chain contains a browsing context activated by this traversal, and whose every ancestor pipeline is still live; activate that entry from the stored load data and add the new pipeline to pipelines_awaiting_activation. The pending change removes the mark when the rebuilt pipeline activates (the existing change_session_history removal). A marked frame whose ancestor itself rebuilds keeps its mark, because its old parent pipeline is closed.",
+    "fix": "apply_session_history_traversal_request (servo-constellation/constellation.rs only): after the traversal's browsing context changes are activated, scan failed_frame_pages for a context still current at the stored pipeline, whose ancestor chain contains a browsing context activated by this traversal, and whose every ancestor pipeline is still live; activate that entry from the stored load data and add the new pipeline to pipelines_awaiting_activation. The pending change removes the mark when the rebuilt pipeline activates (the existing change_session_history removal). As first written this matched ancestors by browsing context; the review follow-up (see review_fix) requires each ancestor pipeline to be current in its context and skips pending or already-activated frames and ancestors.",
     "regeneration": "The patch was regenerated with diff -u from the pristine registry sources and the prepared sources, then empty lines were normalized to git style (bare empty lines, no hunk suffixes). Hunk alignment in some unchanged hunks changed shape (same edits), so 18 existing control diffs in constellation.rs had their hunk headers rebased by searching for each hunk's old lines in the new prepared source; no control edit text changed."
   },
   "fixture_change": "New case frame-inactive-parent-error-page-failure in frame-paths-core (both modes, script-thread probe only), in the Past layout of frame-inactive-parent-failure. After the first failure and error page 1, it fails the error page by browsing context, requires one more notice (active document as context, inactive first document as root, active false), no crash load after a 2 s settle, and the active document unchanged. Back must rebuild an error page in a new pipeline and event loop with load data for the frame's own URL and no result or header; the parent's load count after the rebuild is not asserted. Reload and a new URL recover. Runner FRAME_PATH_CORE_CASES and the fixture constant went from 11 to 12; shared and multiprocess counts from 127 and 214 to 128 and 215; the runner tests' counts were updated.",
   "observed": {
-    "first_fixed_run": "Passed on the first run with the fix, in both modes (S1_ONLY_CASE, isolated).",
-    "direct_runs": "10 of 10 single-process and 10 of 10 multiprocess isolated runs of the new case, exit 0.",
-    "behavior": "As predicted for the fix: two notices (inactive root, active false), no crash load, active document unchanged, back rebuilds an error page in a new pipeline and event loop with crash details starting with the failure reason and load data (rebuilt pipeline, frame's own URL, no result, no header), no engine error, reload and new URL recover."
+    "first_fixed_run": "Passed on the first run with the review fix, in both modes (S1_ONLY_CASE, isolated), including the third-page step.",
+    "direct_runs": "10 of 10 single-process and 10 of 10 multiprocess isolated runs of the new case with the final build, exit 0.",
+    "behavior": "As predicted for the fix, plus the review fix: two notices (inactive root, active false), no crash load, active document unchanged, back to the second document leaves the closed error page, back to the first rebuilds an error page in a new pipeline and event loop with crash details starting with the failure reason and load data (rebuilt pipeline, frame's own URL, no result, no header), no engine error, reload and new URL recover."
   },
   "prediction_held": {
     "held": "Items (1), (2), (3) and (4) held, including the unchanged-patch observation and the post-fix rebuild. The scan restriction to in-place ancestor reactivation was implemented as hypothesized.",
@@ -37,14 +37,22 @@
     "diff": "experiments/phase3/controls/inactive-error-page-not-rebuilt-on-back.diff",
     "edit": "rebuild = false in the traversal scan, so the scan never rebuilds.",
     "result": "Failed the new case at \"Back to the inactive parent did not rebuild an error page\" in both modes (runner --control, 2 of 2 runs).",
-    "full_control_mode": "29 of 29 controls, 108 runs, exit 0, on the final patch, manifest and fixture (1640 s of control time). The 18 rebased control diffs all apply and still detect their edits."
+    "full_control_mode": "30 of 30 controls, 110 runs, exit 0, on the final patch, manifest and fixture (1663 s of control time). A first full run had one flake: error-page-failure-recovers-again in multiprocess failed at an earlier barrier (4.7 s, deadline exceeded while handling the first unwind); it passed on immediate rerun of that control and in the clean full rerun. Both step 45 controls pass individually and in the full run.",
+    "second_control": "inactive-error-page-rebuilt-while-parent-inactive: removing the current-pipeline check fails the case at \"Back to the second document rebuilt the frame while its parent was still inactive\" in both modes."
   },
   "runner": {
-    "single_process": "3 repeats, exit 0, 128 cases per repeat. Part times: documents-lifecycle 14.6 to 14.9, documents-failures 5.4, frames-core 13.1, frames-javascript-url 9.5 to 9.6, frame-paths-core 12.3, frame-paths-results 10.9 (each against 30).",
-    "multiprocess": "3 repeats, exit 0, 215 cases per repeat. Part times: documents-lifecycle 46.9 to 47.0, documents-failures 26.3, frames-core 38.3 to 38.5, frames-javascript-url 32.6, frame-paths-core 39.9 to 40.0, frame-paths-results 32.6 to 32.7, processes-core 21.6 to 21.7, processes-nested 43.7 (each against 80). frame-paths-core grew by about 6 seconds from the new case.",
-    "tests": "26 runner tests passed in 161.1 s, exit 0.",
+    "single_process": "3 repeats, exit 0, 128 cases per repeat. Repeat-3 part times: documents-lifecycle 14.6, documents-failures 5.4, frames-core 13.1, frames-javascript-url 9.5, frame-paths-core 14.2, frame-paths-results 10.9 (each against 30).",
+    "multiprocess": "3 repeats, exit 0, 215 cases per repeat. Repeat-3 part times: documents-lifecycle 46.7, documents-failures 26.2, frames-core 38.3, frames-javascript-url 32.5, frame-paths-core 42.0, frame-paths-results 32.6, processes-core 21.5, processes-nested 43.7 (each against 80).",
+    "tests": "26 runner tests passed in 159.0 s, exit 0.",
     "checks": "rustfmt --edition 2024 --check of the fixture, py_compile of the runner, its tests and the preparation script, git diff --check, and cargo clippy --offline --locked --no-deps -p bulwark-experiment-e4 --features document-scope-multiprocess -- -D warnings on the candidate: all exit 0."
   },
-  "not_covered": "Exit and kill variants of the new case. A marked frame whose ancestor itself rebuilds (NeedsToReload::Yes) on traversal: the mark is kept and the frame is not rebuilt by the scan. Nested frames whose ancestor frame is itself marked. A failure of the rebuilt error page again (by source reading it takes the same guard and mark, then the same scan on the next ancestor reactivation).",
-  "next": "Next steps 1-4 of the handoff (renumbered after step 45): frame history under a frame document at about:blank; lifecycle-callback-panics message masking; whether a rebuilt about:blank keeps its initial-document flag; keep measuring close-release-interruption on an idle host."
+  "not_covered": "Exit and kill variants of the new case. A marked frame whose ancestor itself rebuilds (NeedsToReload::Yes) on traversal: the scan skips it while the ancestor has a pending change; closing the old parent then closes the child context and drops the mark, so the frame does not survive in a rebuildable state. Nested frames whose ancestor frame is itself marked. A failure of the rebuilt error page again (by source reading it takes the same guard and mark, then the same scan on the next ancestor reactivation). The pending-change / already-activated guards have no dedicated case (see review_fix.pending_guard).",
+  "next": "Next steps 1-4 of the handoff (renumbered after step 45): frame history under a frame document at about:blank; lifecycle-callback-panics message masking; whether a rebuilt about:blank keeps its initial-document flag; keep measuring close-release-interruption on an idle host.",
+  "review_fix": {
+    "finding": "Review of the step 45 change found the traversal scan matched ancestors by browsing context, so any top-level traversal qualified: a back to an intermediate document rebuilt the frame while its parent was still inactive (confirmed by a scratch run before fixing).",
+    "fix": "In apply_session_history_traversal_request, the scan now requires each ancestor pipeline to be the current pipeline of its browsing context (is_none_or check on browsing_contexts), skips a frame this traversal already activates or that has a pending change, and skips an ancestor with a pending change. The comment no longer claims a marked frame whose ancestor rebuilds keeps its mark: closing the old parent closes child contexts and drops the mark in close_browsing_context.",
+    "fixture": "frame-inactive-parent-error-page-failure now loads a third page, goes back to the second, and requires the frame to stay on the closed error page (settle 2 s), before going back to the first and requiring the rebuild. History-length expectations go from 2 to 3.",
+    "controls": "Second control inactive-error-page-rebuilt-while-parent-inactive removes the current-pipeline check and fails the case at the new named assertion in both modes. The first control was regenerated against the new condition (rebuild = false). Existing control diffs were rebased by hunk-header search; no control edit text changed except the regenerated first control.",
+    "pending_guard": "The activated_contexts and pending-change guards are defensive and have no dedicated fixture case: a pending navigation is started by the parent or the frame, both inactive or closed by the time the error page fails, so no fixture layout reaches the guard. The current-pipeline check is covered by the third-page step."
+  }
 }

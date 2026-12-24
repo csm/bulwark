@@ -1,8 +1,8 @@
 # Development handoff
 
 Status: Phase 3, P3.1 document-scope prototype — steps 1–45 done.
-Head: `f8c80fc` (2026-12-20, merge of the handoff rewrite; step 45
-work is uncommitted on top of it).
+Head: `8ae21ed` (2026-12-22, step 45 with the review follow-up;
+handoff/evidence edits for that round are uncommitted on top).
 Previous handoff, archived verbatim (1,384 lines, sha256 `977f2eb1…`):
 [handoff-2026-12-17.md](handoff-2026-12-17.md). It contains the full
 per-step record, evidence links, and control history. This file keeps
@@ -38,12 +38,15 @@ not product code:
 
 - Steps 1–45 done. Latest: step 45 rebuilt a frame's error page on
   back when the error page had failed while its parent document was
-  inactive, closing the only known predicted defect left by step 43.
+  inactive. A review follow-up then required the ancestor pipeline
+  to be the current pipeline of its browsing context, so back to an
+  intermediate document no longer rebuilds the frame while its
+  parent is still inactive.
 - Counts: 128 cases single-process, 215 multiprocess, across
   `documents-lifecycle`, `documents-failures`, `frames-core`,
   `frames-javascript-url`, `frame-paths-core`, `frame-paths-results`,
-  `processes-core`, `processes-nested`. 29 negative controls,
-  108 runs. Patch hash `23594cfd…`.
+  `processes-core`, `processes-nested`. 30 negative controls,
+  110 runs. Patch hash `4b124243…`.
 - All four 2026-12-17 owner decisions are implemented: the
   `frames`/`frame-paths` split (step 42), stopping recovery when a
   frame's error page fails (step 43), the `about:blank` discard
@@ -62,23 +65,31 @@ not product code:
 
 ## Last completed
 
-2026-12-22 — Step 45: a frame's error page fails while its parent
-document is inactive. The prediction was written to
+2026-12-22 — Step 45 (plus review follow-up): a frame's error page
+fails while its parent document is inactive. The prediction was
+written to
 [document-inactive-parent-error-page-evidence-2026-12-22.json](../experiments/phase3/document-inactive-parent-error-page-evidence-2026-12-22.json)
 before any edit, build, or run. The unchanged patch confirmed it in
 both modes: back restored the parent but left the frame on the closed
-error-page pipeline. Added a by-browsing-context crash probe and the
+error-page pipeline. Added a by-browsing-context crash probe, the
 `frame-inactive-parent-error-page-failure` case in `frame-paths-core`
-(both modes), then a traversal-time rebuild of marked descendant
-frames in `apply_session_history_traversal_request`. The case passes
-in both modes (10 direct runs each); the new control
-`inactive-error-page-not-rebuilt-on-back` fails it at the named
-assertion in both modes. Verification: three runner repeats per mode
-(128 / 215 cases), 26 runner tests, full control mode 29 of 29
-(108 runs), `rustfmt`, `clippy -D warnings`, `py_compile`, and
-`git diff --check` — all exit 0. Patch hash `23594cfd…`. Left open:
-exit/kill variants, and a marked frame whose ancestor itself rebuilds
-(kept marked, by design).
+(both modes), and a traversal-time rebuild of marked descendant
+frames in `apply_session_history_traversal_request`. Review found
+the scan matched ancestors by browsing context, so back to an
+intermediate document rebuilt the frame while its parent was still
+inactive; the scan now requires the ancestor pipeline to be current
+in its context, and skips frames or ancestors with a pending change.
+The case now also loads a third page and requires back to the second
+document to leave the closed error page. Two controls cover the
+scan: `inactive-error-page-not-rebuilt-on-back` and
+`inactive-error-page-rebuilt-while-parent-inactive`. Verification:
+case 10 of 10 direct runs in each mode; three runner repeats per
+mode (128 / 215 cases); 26 runner tests; full control mode 30 of 30
+(110 runs, after one flake rerun); `rustfmt`, `clippy -D warnings`,
+`py_compile`, and `git diff --check` — all exit 0. Patch hash
+`4b124243…`. Left open: exit/kill variants, and a marked frame
+whose ancestor itself rebuilds (scan skips it; closing the old
+parent drops the mark).
 
 ## Next steps (in order)
 

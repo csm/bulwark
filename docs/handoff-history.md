@@ -5,6 +5,30 @@ Completed rounds, newest first. Each entry preserves what left
 as required by the handoff-hygiene section of `AGENTS.md`.
 `docs/handoff.md` itself keeps only the most recent round.
 
+### 2026-12-22 — Step 45 review follow-up: rebuild only on reaching the parent
+
+Review found the step 45 traversal scan matched ancestors by
+browsing context, so back to an intermediate document rebuilt the
+frame while its parent was still inactive. The scan now requires
+each ancestor pipeline to be the current pipeline of its browsing
+context, and skips a frame this traversal already activates, a
+frame with a pending change, and an ancestor with a pending change.
+The fixture loads a third page and requires back to the second
+document to leave the closed error page; a second control,
+`inactive-error-page-rebuilt-while-parent-inactive`, removes the
+current-pipeline check and fails the case at the new named
+assertion in both modes. The "keeps its mark" claim for an ancestor
+rebuild was removed: closing the old parent closes child contexts
+and drops the mark. Counts: 128 / 215 cases, 30 controls, 110 runs;
+patch hash `4b124243…`.
+
+Verification: case 10 of 10 isolated runs in each mode; three
+runner repeats per mode; 26 runner tests; full control mode 30 of
+30 (110 runs; a first full run had one flake in
+`error-page-failure-recovers-again` multiprocess, passing on
+rerun); `rustfmt`, `clippy -D warnings`, `py_compile`, and
+`git diff --check` — all exit 0. Committed as `8ae21ed`.
+
 ### 2026-12-22 — Step 45: inactive-parent error page rebuilt on back
 
 Added `frame-inactive-parent-error-page-failure` (frame-paths-core,
