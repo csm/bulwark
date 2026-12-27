@@ -262,6 +262,7 @@ These paths need no engine change. Back inside the frame rebuilds a closed histo
 A frame's error page that itself fails is not recovered again, as the top-level path does not recover its crash page. The frame gets the notice and no crash load, and its history entry is marked for reload, so that back rebuilds an error page. The frame stays empty until its parent navigates it or the view reloads.
 The same holds when the top-level parent is itself a `javascript:` URL result: recovery of the frame never reads the parent's load data, so the result renders once and is not rendered again by the frame's recovery, back, or forward.
 It holds too when the top-level parent is a popup's initial `about:blank` that script filled: the parent pipeline stays alive in its opener's event loop, and back after a top-level load reactivates it, so its load data, which cannot rebuild the frame, is never used.
+It holds too when the parent of the failed frame is itself a frame at `about:blank`, initial or navigated there under a sandbox that keeps its origin: that frame keeps its document through the failure, traversal inside the inner frame, and a top-level load and back.
 A contained failure now sends one frame failure notice for the surviving view. The notice revokes nothing.
 The notice names each failed frame by a path from the document that holds the frame tree, which can be an inactive back or forward entry. The path grants no scope.
 A failed send to a frame's pipeline now stays inside that frame. Servo's send-error path had replaced the whole view.

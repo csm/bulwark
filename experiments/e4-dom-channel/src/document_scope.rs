@@ -11675,6 +11675,556 @@ fn frame_in_healthy_frame_failure(
     })
 }
 
+// The `History` layout, but the parent of the failed frame is itself a frame, whose document is at
+// `about:blank`: the top-level page holds an iframe, the host builds that frame's document as in
+// the `about:blank` parent layout, and the cross-site frame is inside it. The frame's script
+// thread unwinds. The top-level document and the `about:blank` frame must keep their documents,
+// and no traversal may build the `about:blank` frame again. With `sandboxed`, the middle iframe
+// has a sandbox attribute that keeps its origin, and the host navigates it to `about:blank`.
+const BLANK_FRAME_PARENT: &str = "/frame-blank-frame-parent";
+const SANDBOXED_BLANK_FRAME_PARENT: &str = "/frame-sandboxed-blank-frame-parent";
+
+#[allow(clippy::too_many_arguments)]
+fn frame_in_blank_frame_history_failure(
+    servo: &Servo,
+    context: Rc<dyn RenderingContext>,
+    deadline: Instant,
+    multiprocess: bool,
+    survivor: (&WebView, DocumentIdentity),
+    sandboxed: bool,
+) -> Result<String> {
+    let failure = ParseFailure::ScriptThread;
+    let (parent_path, sandbox) = if sandboxed {
+        (
+            SANDBOXED_BLANK_FRAME_PARENT,
+            "sandbox='allow-scripts allow-same-origin' ",
+        )
+    } else {
+        (BLANK_FRAME_PARENT, "")
+    };
+    let delegate = Rc::new(Delegate::default());
+    *delegate.frame_markup.borrow_mut() = Some((
+        parent_path.into(),
+        format!("<iframe {sandbox}{FRAME_LOADS}></iframe>"),
+    ));
+    let view = WebViewBuilder::new(servo, context.clone())
+        .url(url::Url::parse(&format!("{ORIGIN}{parent_path}"))?)
+        .delegate(delegate.clone())
+        .build();
+    drive_until(servo, deadline, || delegate.active.get().is_some())?;
+    wait_marker(servo, &view, deadline, parent_path)?;
+    let parent = identity(servo, &view, deadline)?;
+    drive_until(servo, deadline, || {
+        readiness(&delegate, parent).contains(&"load-complete")
+    })?;
+    // The host evaluates only in the top-level document, so it reaches the middle frame's
+    // document through `eval` in that frame's window.
+    let in_frame = |script: &str| format!("frames[0].eval({script:?})");
+    let frame_of = |context: BrowsingContextId| {
+        child_frames(&view)
+            .into_iter()
+            .find(|frame| frame.context == context)
+    };
+    let (middle_context, _) = frame_ids(&view)?;
+    let initial = frame_of(middle_context).context("The middle frame is missing")?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &in_frame(BLANK_PARENT_STATE),
+        )?,
+        parent,
+        &format!("about:blank|{ORIGIN}|undefined|undefined|1"),
+    )
+    .context("The frame's initial about:blank before the build")?;
+    // The top-level document counts the middle iframe's load events. A rebuilt frame would add one.
+    let middle_loads = if sandboxed { "2" } else { "1" };
+    if sandboxed {
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                parent,
+                "document.querySelector('iframe').src = 'about:blank'; 'navigating'",
+            )?,
+            parent,
+            "navigating",
+        )?;
+        drive_until(servo, deadline, || {
+            frame_of(middle_context).is_some_and(|frame| {
+                frame.pipeline != initial.pipeline && frame.live && !frame.pending
+            })
+        })
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "The sandboxed frame did not navigate to about:blank: {error}; frames={:?}",
+                child_frames(&view)
+            )
+        })?;
+    }
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        "String(window.frameLoads)",
+        middle_loads,
+    )?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &in_frame(&FramePath::BlankParent.blank_build()),
+        )?,
+        parent,
+        "built",
+    )?;
+    let middle = frame_of(middle_context).context("The about:blank frame is missing")?;
+    ensure!(
+        (middle.pipeline != initial.pipeline) == sandboxed
+            && middle.live
+            && middle.crash.is_none()
+            && !middle.pending
+            && middle.event_loop == initial.event_loop,
+        "Unexpected about:blank frame: initial={initial:?}, built={middle:?}"
+    );
+    // The middle frame's own view of its frame, as the other history layouts read their parent's.
+    let view_script = in_frame(FRAME_VIEW);
+    let (first_page, second_page) = FramePath::History.history_pages();
+    let first_url = format!("{first_page}|1|1|SecurityError");
+    wait_text(servo, &view, deadline, parent, &view_script, &first_url)?;
+    let inner_context = child_frames(&view)
+        .into_iter()
+        .find(|frame| frame.parent == Some(middle_context))
+        .context("The inner frame is missing")?
+        .context;
+    let first = frame_of(inner_context).context("The inner frame's first page is missing")?;
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            parent,
+            &in_frame(&format!(
+                "document.querySelector('iframe').src = '{FRAME_ORIGIN}{second_page}'; 'navigating'"
+            )),
+        )?,
+        parent,
+        "navigating",
+    )?;
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        &view_script,
+        &format!("{second_page}|2|2|SecurityError"),
+    )?;
+    let inner = frame_of(inner_context).context("The inner frame's second page is missing")?;
+    ensure!(
+        child_frames(&view).len() == 2
+            && inner.pipeline != first.pipeline
+            && inner.live
+            && !inner.pending
+            && inner.event_loop.is_some()
+            && inner.event_loop != middle.event_loop,
+        "Unexpected frames before the failure: {:?}",
+        child_frames(&view)
+    );
+    let requests = |paths: &[&str]| -> Vec<(String, bool)> {
+        paths.iter().map(|path| (path.to_string(), false)).collect()
+    };
+    ensure!(
+        *delegate.frame_requests.borrow() == requests(&[first_page, second_page]),
+        "Unexpected frame requests before the failure: {:?}",
+        delegate.frame_requests.borrow()
+    );
+    // The sandbox attribute applies to the navigated `about:blank`: it blocks popups.
+    if sandboxed {
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                parent,
+                &in_frame("String(window.open())"),
+            )?,
+            parent,
+            "null",
+        )
+        .context("The sandboxed about:blank frame opened a popup")?;
+        ensure!(
+            delegate.popups.borrow().is_empty(),
+            "The sandboxed about:blank frame asked for a popup"
+        );
+    }
+    // The `about:blank` frame has the same pipeline, document content, and load count.
+    let middle_kept = |document: DocumentIdentity, history: u32, when: &str| -> Result<()> {
+        ensure!(
+            frame_of(middle_context).as_ref() == Some(&middle),
+            "The about:blank frame changed {when}: {:?}",
+            child_frames(&view)
+        );
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                document,
+                &in_frame(BLANK_PARENT_STATE),
+            )?,
+            document,
+            &format!("about:blank|{ORIGIN}|{BLANK_PARENT_MARKER}|{BLANK_PARENT_TEXT}|{history}"),
+        )
+        .with_context(|| format!("The about:blank frame lost its content {when}"))?;
+        text(
+            scoped(
+                servo,
+                &view,
+                deadline,
+                document,
+                "String(window.frameLoads)",
+            )?,
+            document,
+            middle_loads,
+        )
+        .with_context(|| format!("The about:blank frame loaded again {when}"))
+    };
+    middle_kept(parent, 2, "before the failure")?;
+
+    let (parent_loop, parent_loop_delegate, parent_loop_document) =
+        open_popup(servo, &view, &delegate, context.clone(), deadline, parent)?;
+    if multiprocess {
+        let host = std::process::id();
+        let parent_process = view.content_process_id_for_document_scope_probe();
+        ensure!(
+            parent_process != host
+                && view.frame_content_process_id_for_document_scope_probe() == parent_process
+                && parent_loop.content_process_id_for_document_scope_probe() == parent_process
+                && survivor.0.content_process_id_for_document_scope_probe() != parent_process,
+            "The about:blank frame did not share the parent's process"
+        );
+    }
+    let ticket = delegate.ticket(parent)?;
+    // A retained reply that read the `about:blank` frame.
+    let reply = scoped(servo, &view, deadline, parent, &in_frame("window.marker"))?;
+    ensure!(reply.is_ok(), "Blank frame control failed");
+    let parent_loop_ticket = parent_loop_delegate.ticket(parent_loop_document)?;
+    let parent_loop_reply = scoped(
+        servo,
+        &parent_loop,
+        deadline,
+        parent_loop_document,
+        "'parent-loop-retained'",
+    )?;
+    ensure!(
+        parent_loop_reply.is_ok(),
+        "Parent-loop popup control failed"
+    );
+    let failed_frame = frame_at(
+        parent,
+        true,
+        &[
+            (middle_context, middle.pipeline),
+            (inner_context, inner.pipeline),
+        ],
+    );
+    let gone = |frames: &[ChildFrame]| {
+        frames.iter().any(|frame| {
+            frame.context == inner_context && frame.pipeline == inner.pipeline && !frame.live
+        })
+    };
+    // Hold the script thread of the parent and the `about:blank` frame until the constellation
+    // has handled the failure.
+    let (audit, separate, handled, held) = view.with_paused_script_for_document_scope_probe(|| {
+        let audit = CleanupAudit::queue(&view, Some(parent), &delegate, true);
+        let separate = view.crash_child_frame_script_thread_for_document_scope_probe(inner_context);
+        let barrier = deadline.min(Instant::now() + Duration::from_secs(4));
+        let handled = drive_until(servo, barrier, || {
+            gone(&child_frames(&view)) || audit.calls.get() > 0 || delegate.crashed.get()
+        })
+        .and_then(|()| settle(servo, barrier, 200));
+        let held = (
+            audit.calls.get(),
+            delegate.active.get(),
+            delegate.crash_reasons.borrow().clone(),
+            delegate.frame_failures.borrow().clone(),
+            child_frames(&view),
+        );
+        (audit, separate, handled, held)
+    });
+    ensure!(
+        separate == Some(true),
+        "Probe did not reach a frame pipeline in a separate event loop: {separate:?}"
+    );
+    handled.map_err(|error| {
+        anyhow::anyhow!(
+            "The inner frame's failure was not handled within the barrier: {error}; frames={:?}",
+            child_frames(&view)
+        )
+    })?;
+    let (calls, active, crashes, notices, frames_held) = held;
+    ensure!(
+        (calls, active, crashes.as_slice()) == (0, Some(parent), &[][..]),
+        "The inner frame's failure revoked the parent: calls={calls}, active={active:?}, crashes={crashes:?}"
+    );
+    frame_notice(&notices, parent, &failed_frame, failure)?;
+    ensure!(
+        gone(&frames_held) && frames_held.contains(&middle),
+        "The inner frame was not closed, or the about:blank frame changed: {frames_held:?}"
+    );
+    drive_until(servo, deadline, || audit.calls.get() == 8)?;
+    audit.check_completed(parent)?;
+    let mut crashed = None;
+    drive_until(servo, deadline, || {
+        crashed = frame_of(inner_context).filter(|frame| {
+            frame.pipeline != inner.pipeline
+                && frame.live
+                && !frame.pending
+                && frame.crash.is_some()
+        });
+        crashed.is_some()
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "The inner frame did not activate a crash page: {error}; frames={:?}",
+            child_frames(&view)
+        )
+    })?;
+    let crashed = crashed.unwrap();
+    ensure!(
+        crashed
+            .crash
+            .as_deref()
+            .is_some_and(|crash| crash.starts_with(failure.reason()))
+            && crashed.pipeline != first.pipeline
+            && crashed.parent == Some(middle_context)
+            && crashed.event_loop != inner.event_loop
+            && child_frames(&view).len() == 2,
+        "Unexpected crash page: {:?}",
+        child_frames(&view)
+    );
+    ensure!(
+        readiness(&delegate, parent) == ["dom-ready", "load-complete"]
+            && delegate.active.get() == Some(parent)
+            && delegate.generation.get() == ticket.generation
+            && !delegate.crashed.get()
+            && view.pending_evaluations_for_document_scope_probe() == 0,
+        "The parent did not keep its document: readiness={:?}, active={:?}, crashes={:?}",
+        readiness(&delegate, parent),
+        delegate.active.get(),
+        delegate.crash_reasons.borrow()
+    );
+    ensure!(
+        delegate.deliver(ticket, reply),
+        "The retained reply lost its scope"
+    );
+    ensure!(
+        parent_loop_delegate.active.get() == Some(parent_loop_document)
+            && parent_loop_delegate.generation.get() == parent_loop_ticket.generation
+            && !parent_loop_delegate.crashed.get()
+            && parent_loop_delegate.deliver(parent_loop_ticket, parent_loop_reply),
+        "The failure revoked a document in the parent's event loop"
+    );
+    wait_text(
+        servo,
+        &view,
+        deadline,
+        parent,
+        &view_script,
+        &format!("{second_page}|3|2|SecurityError"),
+    )?;
+    middle_kept(parent, 2, "after the frame failure")?;
+
+    // Back rebuilds only the inner frame's first page, under the same `about:blank` frame.
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Back within the inner frame did not finish: {error}; frames={:?}",
+            child_frames(&view)
+        )
+    })?;
+    let mut back = None;
+    drive_until(servo, deadline, || {
+        back = frame_of(inner_context).filter(|frame| {
+            frame.pipeline != crashed.pipeline && frame.live && !frame.pending
+        });
+        back.is_some()
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Back did not rebuild the inner frame under the about:blank frame: {error}; frames={:?}",
+            child_frames(&view)
+        )
+    })?;
+    let back = back.unwrap();
+    ensure!(
+        back.pipeline != first.pipeline
+            && back.pipeline != inner.pipeline
+            && back.parent == Some(middle_context)
+            && back.crash.is_none()
+            && back.event_loop != inner.event_loop
+            && child_frames(&view).len() == 2,
+        "Back did not rebuild the inner frame under the about:blank frame: {:?}",
+        child_frames(&view)
+    );
+    let back_view = format!("{first_page}|3|2|SecurityError");
+    // The rebuilt page reports to the `about:blank` frame, and its load event counts there. A page
+    // that the engine built for another parent reaches neither, so the wait has its own bound.
+    let barrier = deadline.min(Instant::now() + Duration::from_secs(10));
+    wait_text(servo, &view, barrier, parent, &view_script, &back_view).with_context(|| {
+        format!(
+            "The about:blank frame did not load the rebuilt first page: view={:?}",
+            scoped(servo, &view, deadline, parent, &view_script)
+        )
+    })?;
+    ensure!(
+        *delegate.frame_requests.borrow() == requests(&[first_page, second_page, first_page]),
+        "Back requested an unexpected page: {:?}",
+        delegate.frame_requests.borrow()
+    );
+    middle_kept(parent, 2, "after back")?;
+
+    let traversal = view.go_forward(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    drive_until(servo, deadline, || {
+        frame_of(inner_context).as_ref() == Some(&crashed)
+    })
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "Forward did not restore the inner frame's crash page: {error}; frames={:?}",
+            child_frames(&view)
+        )
+    })?;
+    text(
+        scoped(servo, &view, deadline, parent, &view_script)?,
+        parent,
+        &back_view,
+    )?;
+    middle_kept(parent, 2, "after forward")?;
+    ensure!(
+        delegate.active.get() == Some(parent)
+            && delegate.generation.get() == ticket.generation
+            && !delegate.crashed.get(),
+        "Frame traversal changed the parent's scope"
+    );
+
+    // A top-level navigation and back reactivate the parent with the frame that the host built.
+    load(servo, &view, deadline, "/after-frame-history-failure")?;
+    let next = identity(servo, &view, deadline)?;
+    let traversal = view.go_back(1);
+    drive_until(servo, deadline, || {
+        delegate.traversals.borrow().contains(&traversal)
+    })?;
+    wait_marker(servo, &view, deadline, parent_path)?;
+    let restored = identity(servo, &view, deadline)?;
+    ensure!(
+        restored != parent && restored != next,
+        "Back to the parent kept an old scope"
+    );
+    stale(scoped(servo, &view, deadline, parent, "'obsolete'")?)?;
+    middle_kept(restored, 3, "after back to the parent")?;
+    ensure!(
+        frame_of(inner_context).as_ref() == Some(&crashed) && child_frames(&view).len() == 2,
+        "Back to the parent did not keep the inner frame's crash page: {:?}",
+        child_frames(&view)
+    );
+    text(
+        scoped(servo, &view, deadline, restored, &view_script)?,
+        restored,
+        &format!("{first_page}|3|3|SecurityError"),
+    )?;
+    settle(servo, deadline, 300)?;
+    ensure!(
+        *delegate.frame_requests.borrow() == requests(&[first_page, second_page, first_page]),
+        "Back to the parent requested an unexpected page: {:?}",
+        delegate.frame_requests.borrow()
+    );
+    ensure!(
+        delegate.frame_failures.borrow().len() == 1 && !delegate.crashed.get(),
+        "A later step raised another failure: {:?}",
+        delegate.frame_failures.borrow()
+    );
+
+    // The checks above can tell a built frame from a new one: reload builds the parent's iframe
+    // again, and its document has another pipeline and no marker.
+    view.reload();
+    drive_until(servo, deadline, || {
+        delegate.active.get().is_some_and(|id| id != restored)
+    })?;
+    wait_marker(servo, &view, deadline, parent_path)?;
+    let reloaded = identity(servo, &view, deadline)?;
+    drive_until(servo, deadline, || {
+        let frames = child_frames(&view);
+        frames.len() == 1 && frames[0].live && !frames[0].pending
+    })?;
+    ensure!(
+        child_frames(&view)[0].pipeline != middle.pipeline,
+        "Reload kept the about:blank frame's pipeline: {:?}",
+        child_frames(&view)
+    );
+    text(
+        scoped(
+            servo,
+            &view,
+            deadline,
+            reloaded,
+            &in_frame("String(window.marker)"),
+        )?,
+        reloaded,
+        "undefined",
+    )
+    .context("Reload kept the about:blank frame's content")?;
+
+    text(
+        scoped(
+            servo,
+            &parent_loop,
+            deadline,
+            parent_loop_document,
+            "'parent-loop-survivor'",
+        )?,
+        parent_loop_document,
+        "parent-loop-survivor",
+    )?;
+    let (survivor, survivor_document) = survivor;
+    text(
+        scoped(
+            servo,
+            survivor,
+            deadline,
+            survivor_document,
+            "'blank-frame-survivor'",
+        )?,
+        survivor_document,
+        "blank-frame-survivor",
+    )?;
+    ensure!(
+        audit.calls.get() == 8,
+        "Frame path recovery repeated callbacks"
+    );
+    let notice = &delegate.frame_failures.borrow()[0].reason;
+    let middle_frame = if sandboxed {
+        "a sandboxed (allow-scripts allow-same-origin) frame that the host navigated to about:blank and where popups are blocked,"
+    } else {
+        "a frame at its initial about:blank"
+    };
+    Ok(format!(
+        "{}, the failed frame was inside {middle_frame} with host-built content, parent kept its document, scope, and retained reply, one frame notice ({notice:?}) with two steps, 8 held parent callbacks completed, the crash page replaced the inner frame's second entry, back rebuilt only its first page with one new request, forward restored the same crash page, top-level back reactivated the parent with the same about:blank frame pipeline and content, reload built a new frame with no content, survivor usable",
+        failure.how()
+    ))
+}
+
 const INACTIVE_PARENT: &str = "/frame-inactive-parent";
 const INACTIVE_NEXT: &str = "/frame-inactive-next";
 const INACTIVE_CHILD: &str = "/frame-inactive-child";
@@ -19456,6 +20006,25 @@ fn frame_path_result_cases(
         )?;
         println!("S1 frame-blank-parent-history-failure: PASS ({detail})");
     }
+    // The History layout with a parent that is a frame at `about:blank`, which the host builds:
+    // first at the frame's initial `about:blank`, then at an `about:blank` that the host navigated
+    // a sandboxed frame to.
+    for (sandboxed, name) in [
+        (false, "frame-blank-frame-parent-history-failure"),
+        (true, "frame-sandboxed-blank-frame-parent-history-failure"),
+    ] {
+        if case_selected(name) {
+            let detail = frame_in_blank_frame_history_failure(
+                servo,
+                context.clone(),
+                deadline,
+                multiprocess,
+                (failure, recovered),
+                sandboxed,
+            )?;
+            println!("S1 {name}: PASS ({detail})");
+        }
+    }
     Ok(())
 }
 
@@ -21031,7 +21600,7 @@ const DOCUMENT_FAILURE_CASES: usize = 22;
 const FRAME_CORE_CASES: usize = 12;
 const FRAME_JAVASCRIPT_URL_CASES: usize = 13;
 const FRAME_PATH_CORE_CASES: usize = 12;
-const FRAME_PATH_RESULT_CASES: usize = 14;
+const FRAME_PATH_RESULT_CASES: usize = 16;
 const PROCESS_CORE_CASES: usize = 38;
 const PROCESS_NESTED_CASES: usize = 49;
 

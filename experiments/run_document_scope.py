@@ -102,7 +102,8 @@ FRAME_PATH_RESULT_CASES = {
     "frame-sandboxed-discarded-entry", "frame-javascript-url-discarded-entry",
     "frame-javascript-url-nested-third-failure", "frame-javascript-url-evicted-entry",
     "frame-javascript-url-discarded-failure", "frame-javascript-url-parent-history-failure",
-    "frame-blank-parent-history-failure",
+    "frame-blank-parent-history-failure", "frame-blank-frame-parent-history-failure",
+    "frame-sandboxed-blank-frame-parent-history-failure",
 }
 FRAME_PATH_CASES = FRAME_PATH_CORE_CASES | FRAME_PATH_RESULT_CASES
 # The processes part is two parts. The core part ends the content process of top-level documents and

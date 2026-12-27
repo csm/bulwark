@@ -1,0 +1,11 @@
+--- a/sources/servo-constellation/constellation.rs
++++ b/sources/servo-constellation/constellation.rs
+@@ -5840,7 +5840,7 @@
+                         Some(ctx) => (
+                             ctx.webview_id,
+                             ctx.pipeline_id,
+-                            ctx.parent_pipeline_id,
++                            ctx.parent_pipeline_id.map(|_| self.browsing_contexts[&BrowsingContextId::from(ctx.webview_id)].pipeline_id),
+                             ctx.viewport_details,
+                             ctx.is_private,
+                         ),

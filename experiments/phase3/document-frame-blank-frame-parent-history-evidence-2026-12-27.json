@@ -1,0 +1,124 @@
+{
+ "prediction": "Formed from source reading only, before any edit, build, or run of this step, against the prepared Servo source in target/phase3-document-backend/sources (patch 4b124243). LAYOUT A (frame-blank-frame-parent-history-failure): a top-level page on https://bulwark.invalid holds an iframe with no src, so its document is the frame's initial about:blank (htmliframeelement.rs create_nested_browsing_context, and step 2.3 of process_the_iframe_attributes: no navigation), with the creator's origin (navigation.rs determine_the_origin step 4) in the top document's event loop (constellation.rs get_event_loop_for_new_pipeline: about:blank shares the parent's loop). The host reaches it with frames[0].eval, adds the message listener, a marker, a heading, and a cross-site iframe for https://frame-site.invalid/frame-history-first, then sets the inner src to /frame-history-second. The inner frame's script thread unwinds through the existing by-browsing-context probe (crash_child_frame_script_thread_for_document_scope_probe), so no patch change is needed. Predicted: contained_failed_frames reads only the failed loop's pipelines; the inner context's parent_pipeline_id is the about:blank pipeline in a healthy loop, so only the inner frame is contained, and its inactive first entry is marked NeedsToReload::Yes. One notice for the top view with a two-step path (about:blank frame, then inner frame), complete, rooted at the active top document. The top document keeps identity, scope, generation, retained replies, readiness, and its 8 held callbacks complete. The about:blank frame keeps its pipeline, marker, and heading. The inner frame shows the crash page in a new event loop under the unchanged about:blank frame; the about:blank frame's view reads /frame-history-second|3|2|SecurityError. Back: activate_history_entry_in_browsing_context (NeedsToReload::Yes arm) rebuilds only the inner first page with parent_pipeline_id of the about:blank document: one new request (first, second, first), view /frame-history-first|3|2|SecurityError, not in the failed loop. Forward restores the same crash-page pipeline with no request. No history diff names the about:blank frame's browsing context (its document never navigated), so no traversal changes its pipeline. A same-site top-level load and back reactivate the live top pipeline with a new identity; its frame tree comes back with the same about:blank pipeline and marker (no rebuild), the same inner crash page, view /frame-history-first|3|3|SecurityError, and no new request. A final reload of the view is a positive control for the check: it builds the about:blank frame again, with a new pipeline and no marker. LAYOUT B (frame-sandboxed-blank-frame-parent-history-failure): the same, but the iframe has sandbox='allow-scripts allow-same-origin' and the host then sets its src to about:blank (process_the_iframe_attributes NotFirstTime, history handling Replace because the current document is the initial about:blank). The load has no sandboxed-origin flag, so the origin is the creator's (start_synchronous_page_load then determine_the_origin) and the document stays in the parent's event loop; the constellation gets a new pipeline, the joint history length stays 1, and the top counts a second iframe load. The host builds in it with frames[0].eval as in A. Its active sandboxing flags block popups (windowproxy.rs choose_a_navigable), so window.open() there returns null and asks the embedder for nothing. Everything after that matches A. SANDBOX WITHOUT allow-same-origin (sandbox='allow-scripts' only): the sandboxed-origin flag gives about:blank a new opaque origin (determine_the_origin step 1) and a new event loop (get_event_loop_for_new_pipeline returns None). The top cannot reach it: frames[0].eval and contentDocument are blocked as cross-origin, the host evaluation API addresses top-level documents only, a javascript: URL from the parent is refused for a cross-origin target, and about:blank runs no script of its own. So the host cannot build a marker or an inner frame in it, and that variant does not extend. A scratch probe will check this. NAMED UNCERTAINTIES: (1) whether frames[0].eval in an about:blank frame behaves as a normal same-origin call and postMessage from the cross-site inner frame reaches a listener added that way; (2) whether the inner frame's first navigation replaces and its second pushes under an about:blank frame, as under a served parent (history lengths and load counts); (3) whether the inactive top document's nested about:blank pipeline survives the top-level load and back, or is rebuilt; (4) in B, whether the explicit about:blank navigation reuses the window, replaces the pipeline as predicted, and fires one more load; (5) whether the crash load's NavigateIframe finds the inner iframe element in the about:blank document. REGRESSION CANDIDATE: in the NeedsToReload::Yes arm, naming the view's top-level pipeline instead of the context's parent_pipeline_id as the rebuilt frame's parent. Predicted to be invisible to frame-history-failure (the parent is the top document there) and detected by the new cases at the back traversal. No pass or fail of an existing case is expected to change.",
+ "recorded_utc": "2026-12-27T19:09:38+00:00",
+ "provenance": "The file was created with only the prediction and recorded_utc fields, before any edit, build, or run of this step (sha256 4590d1310143f4c5acf7d3244d55873d697ad5838ac8cf56919f56e5cd19eb8e at that time). The fields below were added after the runs. The prediction was not revised.",
+ "scope": "Next step 46 of the handoff: a cross-site frame with an earlier document in its history, inside a frame whose document is at about:blank, whose script thread unwinds.",
+ "baseline": {
+  "head": "01591c5",
+  "patch_sha256": "4b1242436fee8f61c3b8e81471fe93947686de51c0f087f1176753e8bffad7df",
+  "patch_changed": false
+ },
+ "prediction_held": true,
+ "prediction_notes": [
+  "Layout A and layout B held on the first native run in both modes, including all five named uncertainties: eval in the about:blank frame and messages to its listener work; the inner frame's first navigation replaced and its second pushed; the about:blank pipeline survived the top-level load and back; the explicit about:blank navigation gave a new pipeline, left history length 1, and fired one more load; the crash load reached the inner iframe in the about:blank document.",
+  "Sandbox without allow-same-origin held as predicted (scratch probe). Window reuse on the explicit navigation was not observed either way; the host builds after the navigation.",
+  "Regression candidate: detected by the new cases and not by frame-history-failure, as predicted. It was detected after the back traversal, by the view wait, not by the structural check: the constellation's frame probe still reported the about:blank frame as the parent context. The wait was then given a 10 s bound and a name; before that the case failed only with 'E4 process deadline exceeded'."
+ ],
+ "layout": "frame_in_blank_frame_history_failure in document_scope.rs, both cases last in frame-paths-results. Top page /frame-blank-frame-parent (or /frame-sandboxed-blank-frame-parent) holds <iframe> (or <iframe sandbox='allow-scripts allow-same-origin'>, then src='about:blank'). The host builds in the frame with frames[0].eval and FramePath::BlankParent.blank_build(). The failure uses the existing crash_child_frame_script_thread_for_document_scope_probe.",
+ "new_cases": {
+  "frame-paths-results": [
+   "frame-blank-frame-parent-history-failure",
+   "frame-sandboxed-blank-frame-parent-history-failure"
+  ],
+  "case_counts": {
+   "single_process_total": 130,
+   "was_single_process_total": 128,
+   "multiprocess_total": 217,
+   "was_multiprocess_total": 215,
+   "frame-paths-results": 16,
+   "was_frame-paths-results": 14
+  }
+ },
+ "opaque_sandbox_probe": {
+  "kept": false,
+  "method": "scratch copy: sandbox='allow-scripts', then src='about:blank', then a javascript: URL as src, both modes",
+  "observed": {
+   "eval_document_location_href": "SecurityError",
+   "contentDocument": "null",
+   "initial_event_loop": "new (ScriptEventLoopId 2)",
+   "after_about_blank_navigation": "new pipeline and event loop (ScriptEventLoopId 3), iframe load count 2, history length 1",
+   "after_javascript_url": "pipeline, load count, and history length unchanged"
+  }
+ },
+ "discrimination": {
+  "in_case": "after the traversals, reload of the view gives a middle frame with another pipeline and marker 'undefined'",
+  "scratch_mutation": "calling the case's middle_kept check after that reload failed both cases in single-process mode with 'The about:blank frame changed after reload (scratch mutation)'"
+ },
+ "control": {
+  "id": "rebuilt-frame-entry-under-top-document",
+  "diff_sha256": "1c28a70f27bb7f788025c5ccbb97bf92419076a38d9609baca05877c548111f1",
+  "expected": "The about:blank frame did not load the rebuilt first page",
+  "scratch_all_parts_with_edit": "both modes, every part run directly: all existing cases passed (128 single, 215 multiprocess); frame-paths-results passed its 14 existing cases and failed at the first new case. The second new case was run alone and failed the same way."
+ },
+ "runs": {
+  "binary_sha256": "1682b5969953aa09bff41c5c207902a2d138756a58b53c168c34e9e08280057d",
+  "fixture_sha256": "be0a695ee9b64bc81fd4f142a8d42011ff9eb4f1207a2a28b885503635a9fe0e",
+  "isolated": "each new case 10 of 10 in single-process and 10 of 10 in multiprocess mode",
+  "runner_single": {
+   "repeats": [
+    {
+     "repeat": 1,
+     "cases": 130,
+     "assertions_complete": true
+    },
+    {
+     "repeat": 2,
+     "cases": 130,
+     "assertions_complete": true
+    },
+    {
+     "repeat": 3,
+     "cases": 130,
+     "assertions_complete": true
+    }
+   ],
+   "frame_paths_results_seconds": [
+    12.4,
+    12.3,
+    12.0
+   ],
+   "exit": 0
+  },
+  "runner_multiprocess": {
+   "repeats": [
+    {
+     "repeat": 1,
+     "cases": 217,
+     "assertions_complete": true
+    },
+    {
+     "repeat": 2,
+     "cases": 217,
+     "assertions_complete": true
+    },
+    {
+     "repeat": 3,
+     "cases": 217,
+     "assertions_complete": true
+    }
+   ],
+   "frame_paths_results_seconds": [
+    38.9,
+    38.8,
+    38.2
+   ],
+   "exit": 0
+  },
+  "controls": {
+   "passed": true,
+   "controls": 31,
+   "runs": 114,
+   "manifest_sha256": "6d8653fde9d80ebecd06d14544c642f861a9cbdd7b6e65bd5832e73f19ce66bb",
+   "exit": 0
+  },
+  "static": "26 runner tests OK; rustfmt --check, clippy -D warnings, py_compile, git diff --check exit 0"
+ },
+ "not_covered": [
+  "exit and kill variants",
+  "a deeper or cross-site middle frame",
+  "an inactive parent document",
+  "an opaque-origin sandboxed middle frame",
+  "an about:blank filled by document.open() or document.write()",
+  "referrer, creator origin, and inherited sandbox flags of the rebuilt first page"
+ ]
+}

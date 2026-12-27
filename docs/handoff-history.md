@@ -5,6 +5,33 @@ Completed rounds, newest first. Each entry preserves what left
 as required by the handoff-hygiene section of `AGENTS.md`.
 `docs/handoff.md` itself keeps only the most recent round.
 
+### 2026-12-27 — Step 46: frame history under an about:blank frame
+
+Added `frame-blank-frame-parent-history-failure` and
+`frame-sandboxed-blank-frame-parent-history-failure`
+(`frame-paths-results`, both modes): a cross-site frame with an earlier
+document in history fails inside a frame at `about:blank`, initial or
+navigated there under `sandbox='allow-scripts allow-same-origin'`.
+The prediction was written before any edit, build, or run (sha256
+`4590d131…`) and held with the unchanged patch (`4b124243…`): only the
+inner frame is contained, back rebuilds only its first page, forward
+restores the crash page, and a top-level load and back reactivate the
+same middle frame. A reload at the end shows that the checks can tell
+a new frame from the built one. A `sandbox='allow-scripts'` frame
+cannot take the layout: its `about:blank` is cross-origin to the
+parent and runs no script (scratch probe). One control,
+`rebuilt-frame-entry-under-top-document` (the rebuild names the
+top-level pipeline as the frame's parent): all 128 / 215 earlier cases
+pass with it, and the new cases fail. Counts: 130 / 217 cases, 31
+controls, 114 runs.
+
+Verification: each new case 10 of 10 isolated runs in each mode; three
+runner repeats per mode; 26 runner tests; full control mode
+31 of 31 (114 runs); `rustfmt`, `clippy -D warnings`, `py_compile`, and
+`git diff --check`. Evidence:
+[document-frame-blank-frame-parent-history-evidence-2026-12-27.json](../experiments/phase3/document-frame-blank-frame-parent-history-evidence-2026-12-27.json).
+Head at time of writing: `01591c5` (step 46 uncommitted on top).
+
 ### 2026-12-22 — Step 45 review follow-up: rebuild only on reaching the parent
 
 Review found the step 45 traversal scan matched ancestors by

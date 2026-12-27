@@ -216,13 +216,13 @@ class DocumentScopeRunnerTests(unittest.TestCase):
         self.assertEqual(len(runner.FRAME_JAVASCRIPT_URL_CASES), 13)
         self.assertEqual(len(runner.FRAME_CASES), 25)
         self.assertEqual(len(runner.FRAME_PATH_CORE_CASES), 12)
-        self.assertEqual(len(runner.FRAME_PATH_RESULT_CASES), 14)
-        self.assertEqual(len(runner.FRAME_PATH_CASES), 26)
+        self.assertEqual(len(runner.FRAME_PATH_RESULT_CASES), 16)
+        self.assertEqual(len(runner.FRAME_PATH_CASES), 28)
         self.assertEqual(len(runner.PROCESS_CORE_CASES), 38)
         self.assertEqual(len(runner.PROCESS_NESTED_CASES), 49)
         self.assertEqual(len(runner.PROCESS_CASES), 87)
-        self.assertEqual(len(runner.SHARED_CASES), 128)
-        self.assertEqual(len(runner.MULTIPROCESS_CASES), 215)
+        self.assertEqual(len(runner.SHARED_CASES), 130)
+        self.assertEqual(len(runner.MULTIPROCESS_CASES), 217)
 
     def test_fixture_constants_match_runner(self):
         # The fixture prints these counts in each part's summary marker.

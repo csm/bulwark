@@ -1112,6 +1112,39 @@
           "expect": "Back to the second document rebuilt the frame while its parent was still inactive"
         }
       ]
+    },
+    {
+      "id": "rebuilt-frame-entry-under-top-document",
+      "diff": "rebuilt-frame-entry-under-top-document.diff",
+      "steps": [
+        46
+      ],
+      "evidence": [
+        "document-frame-blank-frame-parent-history-evidence-2026-12-27.json"
+      ],
+      "edit": "activate_history_entry_in_browsing_context: the NeedsToReload::Yes arm names the view's top-level pipeline, not the context's parent pipeline, as a rebuilt frame's parent, so a frame inside a frame is rebuilt for the wrong document",
+      "runs": [
+        {
+          "part": "frame-paths-results",
+          "case": "frame-blank-frame-parent-history-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The about:blank frame did not load the rebuilt first page"
+        },
+        {
+          "part": "frame-paths-results",
+          "case": "frame-sandboxed-blank-frame-parent-history-failure",
+          "modes": [
+            "single",
+            "multiprocess"
+          ],
+          "isolation": "case",
+          "expect": "The about:blank frame did not load the rebuilt first page"
+        }
+      ]
     }
   ],
   "not_moved": [
